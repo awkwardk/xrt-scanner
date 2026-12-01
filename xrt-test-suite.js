@@ -2083,10 +2083,10 @@ section('SELLER OPS — settings, offers, markdowns, payouts');
 (function(){
   var ops = require('./xrt-seller-ops');
   var settings = ops.defaultSettings({ min_threshold: 30 });
-  test('default auto-accept is 85 percent', settings.best_offer_accept_pct === 85 && settings.markdown_tiers.length === 4 && settings.markdown_tiers[3].action === 'decide');
+  test('default auto-accept is 80 percent', settings.best_offer_accept_pct === 80 && ops.normalizeSettings({}).best_offer_accept_pct === 80 && settings.floor_pct === 40 && settings.min_threshold === 30 && settings.markdown_tiers.length === 4 && settings.markdown_tiers[3].action === 'decide');
   var globalOffer = ops.acceptPriceFor({ listing: { suggested_price: 100 } }, settings);
   var itemOffer = ops.acceptPriceFor({ listing: { suggested_price: 100 }, best_offer_accept_pct: 70 }, settings);
-  test('auto-accept follows the setting and a per-item override', globalOffer.amount === 85 && itemOffer.amount === 70 && itemOffer.source === 'item');
+  test('auto-accept follows the setting and a per-item override', globalOffer.amount === 80 && itemOffer.amount === 70 && itemOffer.source === 'item');
   test('offer xml never sets an auto-decline price', ops.bestOfferXml(85).indexOf('BestOfferAutoAcceptPrice') > 0 && ops.bestOfferXml(85).indexOf('MinimumBestOfferPrice') < 0 && ops.revisePriceXml('9', 100, 85, 'FixedPriceItem').indexOf('<StartPrice') > 0);
   var now = Date.parse('2026-11-26T18:00:00.000Z');
   var rows = ops.staleRows([

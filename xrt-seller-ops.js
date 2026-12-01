@@ -10,7 +10,7 @@ function defaultSettings(opts){
   var floorDollar = parseFloat(opts.min_threshold);
   if(!(floorDollar > 0)) floorDollar = 30;
   return {
-    best_offer_accept_pct: 85,
+    best_offer_accept_pct: 80,
     floor_pct: 40,
     min_threshold: floorDollar,
     markdown_tiers: [
@@ -33,7 +33,7 @@ function clampPct(n, fallback){
 function normalizeSettings(raw, opts){
   var base = defaultSettings(opts);
   raw = raw || {};
-  base.best_offer_accept_pct = clampPct(raw.best_offer_accept_pct, 85);
+  base.best_offer_accept_pct = clampPct(raw.best_offer_accept_pct, 80);
   base.floor_pct = clampPct(raw.floor_pct, 40);
   var min = parseFloat(raw.min_threshold);
   base.min_threshold = (min > 0) ? Math.round(min * 100) / 100 : base.min_threshold;
