@@ -258,12 +258,12 @@ test('Ship to US only',               has('<ShipToLocations>US'));
 test('Flat shipping from weight',     has('function estimateShipCost(') && has('listed_weight'));
 test('ItemSpecifics XML',             has('<ItemSpecifics>') && has('NameValueList'));
 test('ItemSpecific value 65 cap',     has('String(v).slice(0,65)'));
-test('Photo upload to eBay CDN',      has('/commerce/media/v1_beta/image/create_image_from_url') && has('function uploadAllPhotos('));
+test('Photo upload to eBay CDN',      has('/commerce/media/v1_beta/image/create_image_from_file') && has('function uploadAllPhotos('));
 test('Photo multipart form-data',     has('function ebayTradingMultipart(') && has('multipart/form-data'));
 test('Photo sent as raw binary',      has('Buffer.concat([ Buffer.from(pre') && has(', imageBuffer, Buffer.from(post') && !has('Content-Transfer-Encoding: base64') && !has("imageBuffer.toString('base64')"));
 test('Photo Media API success',       has('photo uploaded to CDN:') && has('imageUrl'));
-test('Photo upload uses server URL',  has('create_image_from_url') && has('imageUrl: photoUrl'));
-test('Photo fallback to server URL',  has('Media API failed for') && has('/api/photo/'));
+test('Photo upload sends the file bytes', has('create_image_from_file') && has('fs.readFileSync(filePath)') && !has('urls.push(serverUrl)'));
+test('Photo upload failure blocks publish', has('Not published.') && has('photo upload failed for SKU'));
 test('PictureDetails from CDN URLs',  has('<PictureDetails>') && has('<PictureURL>'));
 test('Business policies routes',      has('/ebay-policies') && has('/ebay-setup-policies') && has('/ebay-setup-all'));
 test('fetchEbayPolicies helper',      has('function fetchEbayPolicies('));
@@ -315,7 +315,7 @@ test('Description uses cdataSafe',     has('cdataSafe(stripExternalLinks(listing
 test('Title truncated to 80',         has(".slice(0, 80); // truncate title to 80"));
 test('Duplicate SKU -> Revise',       has('ReviseFixedPriceItem') && has('reviseItemId') && has('switching to ReviseFixedPriceItem'));
 test('Revise XML root + ItemID',      has('ReviseFixedPriceItemRequest') && has("'<ItemID>' + xmlEscape(opts.reviseItemId)"));
-test('0-photo graceful + warning',    has('photo_warning') && has('has 0 photos'));
+test('0-photo blocks publish',        has('No photos on disk') && has('Not published.'));
 test('Photos filtered by existence',  has('stems.filter(function(s){ return fs.existsSync('));
 test('Token refresh + retry',         has('refreshEbayToken(function(rErr, nt){ if(!rErr && nt) token = nt; attempt(); })'));
 test('Category 87 -> 183446 fallback', has('CATEGORY ERROR for SKU') && has('falling back to 183446'));
@@ -2197,6 +2197,27 @@ section('SELLER OPS — server timers do not crash');
   }
   test('weekly job and Settings save run against fake eBay', !crashed && saved && calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; }) && fs.existsSync(path.join(dir, 'offer-run.json')));
   if(crashed) console.log('    crash: ' + crashed.message);
+})();
+
+section('PHOTO REPAIR');
+(function(){
+  var ops = require('./xrt-seller-ops');
+  var list = ops.photoRepairSkuList([
+    { sku: 4000, ebay_item_id: '9', listed_at: new Date().toISOString() },
+    { sku: 1, ebay_item_id: '8', listed_at: '2020-01-01T00:00:00.000Z' }
+  ], Date.now());
+  test('repair covers SKUs 3096-3106 and a listing from the last 3 days', list.indexOf('3096') >= 0 && list.indexOf('3106') >= 0 && list.length === 12 && list.indexOf('4000') >= 0 && list.indexOf('1') < 0);
+  var xml = ops.revisePicturesXml('55', ['https://i.ebayimg.com/a.jpg']);
+  test('photo repair revises pictures only', xml.indexOf('<PictureURL>') > 0 && xml.indexOf('StartPrice') < 0 && xml.indexOf('<Title>') < 0 && xml.indexOf('BestOffer') < 0);
+  test('only eBay-hosted pictures count as present', ops.ebayHostedPhotoCount('<PictureDetails><PictureURL>https://i.ebayimg.com/a.jpg</PictureURL><PictureURL>https://xrt-scanner.onrender.com/api/photo/1/photo_1</PictureURL></PictureDetails>') === 1);
+  test('repair endpoint is backup-token and dry-run capable', has("'/api/ops/repair-photos'") && has("query.apply === '1'") && fs.readFileSync('xrt-access.js','utf8').indexOf("'/api/ops/repair-photos'") > 0);
+  var pics = ops.classifyEbayPictures('<PictureDetails><PictureURL>https://xrt-scanner.onrender.com/api/photo/3096/photo_1</PictureURL></PictureDetails>');
+  test('a private photo URL is not an eBay picture', pics.kind === 'private-app-url' && pics.hosted === 0 && ops.classifyEbayPictures('<Item></Item>').kind === 'none');
+  var zipPath = require('path').join(require('os').tmpdir(), 'xrt-photo-zip-' + process.pid + '.zip');
+  fs.writeFileSync(zipPath, ops.zipStored([{ name: 'photo_1.jpg', data: Buffer.from('jpeg-bytes') }]));
+  var listed = require('child_process').execFileSync('python3', ['-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.read("photo_1.jpg").decode())', zipPath], { encoding: 'utf8' }).trim();
+  test('photo zip opens and contains the jpeg', listed === 'jpeg-bytes');
+  test('photo zip download is behind login or the backup token', has('/photos/') && fs.readFileSync('xrt-access.js','utf8').indexOf('ops\\/photos') > 0);
 })();
 
 section('SYNTAX CHECK');

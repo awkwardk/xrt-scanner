@@ -1152,5 +1152,100 @@ module.exports = {
   payoutsPageHtml: payoutsPageHtml,
   promotedPageHtml: promotedPageHtml,
   toolsNav: toolsNav,
-  rehearse: rehearse
+  rehearse: rehearse,
+  photoRepairSkuList: photoRepairSkuList,
+  revisePicturesXml: revisePicturesXml,
+  ebayHostedPhotoCount: ebayHostedPhotoCount,
+  classifyEbayPictures: classifyEbayPictures,
+  zipStored: zipStored
 };
+
+function photoRepairSkuList(records, now){
+  var ids = [];
+  var seen = {};
+  var s;
+  for(s = 3096; s <= 3106; s++){ ids.push(String(s)); seen[String(s)] = true; }
+  var cutoff = (now || Date.now()) - 3 * 24 * 60 * 60 * 1000;
+  (records || []).forEach(function(rec){
+    var sku = String(rec && rec.sku || '');
+    if(!sku || seen[sku] || !rec.ebay_item_id) return;
+    var when = Date.parse(rec.listed_at || rec.published_at || (rec.meta && rec.meta.timestamp) || '');
+    if(when >= cutoff){ ids.push(sku); seen[sku] = true; }
+  });
+  return ids;
+}
+function revisePicturesXml(itemId, urls){
+  var pics = (urls || []).map(function(url){ return '<PictureURL>' + xmlEscape(url) + '</PictureURL>'; }).join('');
+  return '<?xml version="1.0" encoding="utf-8"?><ReviseItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><Item><ItemID>'
+    + xmlEscape(itemId) + '</ItemID><PictureDetails>' + pics + '</PictureDetails></Item></ReviseItemRequest>';
+}
+function ebayHostedPhotoCount(xml){
+  return classifyEbayPictures(xml).hosted;
+}
+function classifyEbayPictures(xml){
+  var text = String(xml || '');
+  var block = (text.match(/<PictureDetails[\s\S]*?<\/PictureDetails>/) || [''])[0];
+  var tags = block.match(/<PictureURL>([^<]*)<\/PictureURL>/g) || [];
+  var urls = tags.map(function(tag){ return tag.replace(/<\/?PictureURL>/g, ''); });
+  var hosted = urls.filter(function(url){ return /ebayimg\.com|ebaystatic\.com/i.test(url); });
+  var ours = urls.filter(function(url){ return /\/api\/photo\//i.test(url); });
+  var kind = 'none';
+  if(hosted.length) kind = 'ebay-hosted';
+  else if(ours.length) kind = 'private-app-url';
+  else if(urls.length) kind = 'other';
+  return { kind: kind, count: urls.length, hosted: hosted.length, urls: urls.slice(0, 6) };
+}
+function crc32(buf){
+  if(!crc32.table){
+    var table = [];
+    for(var n = 0; n < 256; n++){
+      var c = n;
+      for(var k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      table[n] = c >>> 0;
+    }
+    crc32.table = table;
+  }
+  var crc = 0xffffffff;
+  for(var i = 0; i < buf.length; i++) crc = crc32.table[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function zipStored(files){
+  var parts = [];
+  var central = [];
+  var offset = 0;
+  (files || []).forEach(function(file){
+    var name = Buffer.from(String(file.name || 'photo.jpg'));
+    var data = Buffer.isBuffer(file.data) ? file.data : Buffer.from(file.data || '');
+    var sum = crc32(data);
+    var local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(sum, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    name.copy(local, 30);
+    parts.push(local, data);
+    var cen = Buffer.alloc(46 + name.length);
+    cen.writeUInt32LE(0x02014b50, 0);
+    cen.writeUInt16LE(20, 4);
+    cen.writeUInt16LE(20, 6);
+    cen.writeUInt32LE(sum, 16);
+    cen.writeUInt32LE(data.length, 20);
+    cen.writeUInt32LE(data.length, 24);
+    cen.writeUInt16LE(name.length, 28);
+    cen.writeUInt32LE(offset, 42);
+    name.copy(cen, 46);
+    central.push(cen);
+    offset += local.length + data.length;
+  });
+  var centralBuf = Buffer.concat(central);
+  var end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(centralBuf.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat(parts.concat([centralBuf, end]));
+}
