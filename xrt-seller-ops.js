@@ -1029,6 +1029,7 @@ module.exports = {
   suggestAdChanges: suggestAdChanges,
   reconnectNote: reconnectNote,
   parseActiveXml: parseActiveXml,
+  pullActiveListings: pullActiveListings,
   runBestOfferSync: runBestOfferSync,
   syncAutoAccept: syncAutoAccept,
   createMarkdownDrafts: createMarkdownDrafts,

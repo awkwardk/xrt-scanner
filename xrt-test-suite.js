@@ -2142,6 +2142,51 @@ section('SELLER OPS — settings, offers, markdowns, payouts');
   test('each auto-accept run logs updated and skipped counts', line === '[OFFER] auto-accept: updated 3, skipped 2 (2 In a markdown sale. Auto-accept will be set after the sale ends.)');
   test('settings shows the last auto-accept run', ops.settingsPageHtml(settings, 'admin', { at: '2026-12-01T04:36:00.000Z', updated: 0, skipped: [{ reason: 'In a markdown sale. Auto-accept will be set after the sale ends.' }] }).indexOf('Updated 0, skipped 1') > 0);
   test('payout page names the Monday-Sunday week', ops.payoutsPageHtml({ bounds: ending, summary: sheetSum }, 'admin', '').indexOf('Monday through Sunday') > 0);
+  var opsNames = {};
+  content.replace(/ops\.([A-Za-z0-9_]+)/g, function(_, name){ opsNames[name] = true; });
+  var missingOps = Object.keys(opsNames).filter(function(name){ return typeof ops[name] !== 'function'; });
+  if(missingOps.length) console.log('    missing ops exports: ' + missingOps.join(', '));
+  test('every ops call in server.js is exported', missingOps.length === 0 && typeof ops.pullActiveListings === 'function');
+})();
+
+section('SELLER OPS — server timers do not crash');
+(function(){
+  var fs = require('fs');
+  var os = require('os');
+  var path = require('path');
+  var https = require('https');
+  var dir = path.join(os.tmpdir(), 'xrt-offer-crash-' + process.pid);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'ebay-tokens.json'), JSON.stringify({ access_token: 'test-token', expires_at: Date.now() + 3600000 }));
+  process.env.DATA_DIR = dir;
+  process.env.PORT = '0';
+  var calls = [];
+  var origRequest = https.request;
+  https.request = function(options, cb){
+    var urlPath = options.path || '';
+    calls.push(urlPath);
+    var res = new (require('events').EventEmitter)();
+    res.statusCode = 200;
+    res.headers = { location: 'https://api.ebay.com/sell/marketing/v1/item_price_markdown/PROMO1' };
+    var body = urlPath.indexOf('/ws/api.dll') >= 0
+      ? '<Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult><Item><ItemID>1001</ItemID><Title>Monitor</Title><SKU>10</SKU><ListingType>FixedPriceItem</ListingType><QuantityAvailable>1</QuantityAvailable><WatchCount>1</WatchCount><StartTime>2026-11-01T00:00:00.000Z</StartTime><SellingStatus><CurrentPrice currencyID="USD">100.00</CurrentPrice></SellingStatus><PrimaryCategory><CategoryID>177</CategoryID></PrimaryCategory></Item></ActiveList>'
+      : '{"promotions":[],"reportTaskStatus":"PENDING"}';
+    var req = { on: function(){ return req; }, write: function(){ return req; }, end: function(){ cb(res); res.emit('data', Buffer.from(body)); res.emit('end'); } };
+    return req;
+  };
+  var crashed = null;
+  var saved = false;
+  try {
+    var app = require('./server');
+    app.weeklySellerOps();
+    app.applyAutoAcceptAll(function(err){ saved = !err; });
+  } catch(err){
+    crashed = err;
+  } finally {
+    https.request = origRequest;
+  }
+  test('weekly job and Settings save run against fake eBay', !crashed && saved && calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; }) && fs.existsSync(path.join(dir, 'offer-run.json')));
+  if(crashed) console.log('    crash: ' + crashed.message);
 })();
 
 section('SYNTAX CHECK');
