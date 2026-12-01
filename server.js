@@ -1371,14 +1371,14 @@ function recordOfferRun(client, result, cb){
 }
 function applyAutoAcceptAll(cb){
   cb = cb || function(){};
-  withSellerClient(function(err, client){
-    if(err){
-      console.log('[OFFER] auto-accept: failed — ' + (err.message || 'eBay is not connected'));
-      cb(err);
+  withSellerClient(safeJob('[OFFER] save', function(err, client){
+    if(err || !client){
+      console.log('[OFFER] auto-accept: failed — ' + ((err && err.message) || 'eBay is not connected'));
+      cb(err || new Error('eBay is not connected'));
       return;
     }
     var settings = readSellerSettings();
-    ops.syncAutoAccept(client, settings, function(e2, result){
+    ops.syncAutoAccept(client, settings, safeJob('[OFFER] save', function(e2, result){
       if(e2){
         console.log('[OFFER] auto-accept: failed — ' + (e2.message || 'could not read listings'));
         cb(e2);
@@ -1388,17 +1388,17 @@ function applyAutoAcceptAll(cb){
       try { writeSellerSettings(settings); } catch(w){}
       if(result.items) rememberActiveItems(result.items);
       recordOfferRun(client, result, function(e3, run){ cb(null, run || result); });
-    });
-  });
+    }));
+  }));
 }
 function retryDeferredOffers(){
   var run = readJsonFile(OFFER_RUN_FILE, null);
   if(!run || !(run.waiting || []).length) return;
   var due = run.waiting.filter(function(row){ return !row.retryAfter || Date.parse(row.retryAfter) <= Date.now(); });
   if(!due.length) return;
-  withSellerClient(function(err, client){
-    if(err) return;
-    ops.pullActiveListings(client, function(e2, items){
+  withSellerClient(safeJob('[OFFER] retry', function(err, client){
+    if(err || !client) return;
+    ops.pullActiveListings(client, safeJob('[OFFER] retry', function(e2, items){
       if(e2 || !items) return;
       var want = {};
       due.forEach(function(row){ want[String(row.itemId)] = true; });
@@ -1410,8 +1410,8 @@ function retryDeferredOffers(){
         result.skipped = (result.skipped || []).concat(notDue);
         recordOfferRun(client, result, function(){});
       });
-    });
-  });
+    }));
+  }));
 }
 function syncOrdersQuiet(cb){
   cb = cb || function(){};
@@ -1444,10 +1444,16 @@ function buildMarkdownNow(cb){
     });
   });
 }
+function safeJob(label, fn){
+  return function(){
+    try { return fn.apply(null, arguments); }
+    catch(err){ console.log(label + ' — ' + (err && err.message ? err.message : err)); }
+  };
+}
 function weeklySellerOps(){
-  withSellerClient(function(err, client){
-    if(err) return;
-    ops.pullActiveListings(client, function(e2, items){
+  withSellerClient(safeJob('[OFFER] weekly', function(err, client){
+    if(err || !client) return;
+    ops.pullActiveListings(client, safeJob('[OFFER] weekly', function(e2, items){
       if(e2 || !items) return;
       var prevItems = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] }).items || [];
       var oldPrice = {};
@@ -1464,11 +1470,11 @@ function weeklySellerOps(){
           try { fs.writeFileSync(MARKDOWN_FILE, JSON.stringify({ drafts: result.drafts, built_at: new Date().toISOString() }, null, 2)); } catch(w){}
         });
       }
-    });
+    }));
     var promo = readJsonFile(PROMOTED_FILE, {});
     var staleReport = promo.pending || (Date.now() - Date.parse(promo.at || 0) > 6 * 86400000);
     if(!staleReport) return;
-    ops.pullPromoted(client, promo.pending ? promo : null, Date.now(), function(e3, result){
+    ops.pullPromoted(client, promo.pending ? promo : null, Date.now(), safeJob('[OFFER] weekly', function(e3, result){
       if(e3 || !result) return;
       try {
         fs.writeFileSync(PROMOTED_FILE, JSON.stringify({
@@ -1476,13 +1482,13 @@ function weeklySellerOps(){
           suggestions: result.suggestions || promo.suggestions || [], reconnect: !!result.reconnect
         }, null, 2));
       } catch(w){}
-    });
-  });
+    }));
+  }));
 }
-setInterval(function(){ syncOrdersQuiet(function(){}); retryDeferredOffers(); }, 15 * 60 * 1000);
-setInterval(function(){ weeklySellerOps(); }, 6 * 60 * 60 * 1000);
-setTimeout(function(){ syncOrdersQuiet(function(){}); }, 2 * 60 * 1000);
-setTimeout(function(){ weeklySellerOps(); }, 5 * 60 * 1000);
+setInterval(safeJob('[OFFER] orders', function(){ syncOrdersQuiet(function(){}); retryDeferredOffers(); }), 15 * 60 * 1000);
+setInterval(safeJob('[OFFER] weekly', weeklySellerOps), 6 * 60 * 60 * 1000);
+setTimeout(safeJob('[OFFER] orders', function(){ syncOrdersQuiet(function(){}); }), 2 * 60 * 1000);
+setTimeout(safeJob('[OFFER] weekly', weeklySellerOps), 5 * 60 * 1000);
 function buddyAuth(req, res){
   var tok = access.backupTokenOk(req.headers.authorization || req.headers['x-backup-token'], process.env);
   if(!tok.ok){ sendJSON(res, tok.status, { error: tok.error }); return false; }
@@ -9342,3 +9348,5 @@ function generateHTML(results) {
 })();
 
 server.listen(PORT, function(){console.log('XRT Server running on port '+PORT);});
+
+module.exports = { weeklySellerOps: weeklySellerOps, applyAutoAcceptAll: applyAutoAcceptAll };
