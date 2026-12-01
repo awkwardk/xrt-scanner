@@ -1533,9 +1533,123 @@ function buddyAuth(req, res){
   if(!tok.ok){ sendJSON(res, tok.status, { error: tok.error }); return false; }
   return true;
 }
+function photoStemsForSku(sku, record){
+  var dir = path.join(DATA_DIR, 'items', String(sku));
+  if(!fs.existsSync(dir)) return [];
+  var stems = (record && record.outputPhotos && record.outputPhotos.length) ? record.outputPhotos.slice() : [];
+  if(!stems.length){
+    try {
+      fs.readdirSync(dir).forEach(function(name){
+        var m = String(name).match(/^(photo_\d+)\.jpg$/i);
+        if(m) stems.push(m[1]);
+      });
+    } catch(e){}
+    stems.sort(function(a, b){ return parseInt(String(a).split('_')[1], 10) - parseInt(String(b).split('_')[1], 10); });
+  }
+  return stems.map(function(s){ return String(s).replace(/\.jpg$/i, ''); }).filter(function(s){
+    return /^[a-z0-9_]+$/i.test(s) && fs.existsSync(path.join(dir, s + '.jpg'));
+  });
+}
+function runPhotoRepair(apply, callback){
+  var records = [];
+  try { records = loadListings(); } catch(e){ records = []; }
+  var bySku = {};
+  records.forEach(function(rec){ if(rec && rec.sku != null) bySku[String(rec.sku)] = rec; });
+  var skus = ops.photoRepairSkuList(records, Date.now());
+  var results = [];
+  var i = 0;
+  function finish(){ callback({ apply: !!apply, results: results }); }
+  function step(){
+    if(i >= skus.length){ finish(); return; }
+    var sku = skus[i++];
+    var rec = bySku[sku] || null;
+    var stems = photoStemsForSku(sku, rec);
+    var forced = Number(sku) >= 3096 && Number(sku) <= 3106;
+    var row = { sku: sku, itemId: rec && rec.ebay_item_id ? String(rec.ebay_item_id) : '', photosOnDisk: stems, uploaded: 0, revised: false, missing: stems.length === 0 };
+    if(!stems.length){
+      row.note = 'No photo files in items/' + sku;
+      results.push(row);
+      step();
+      return;
+    }
+    if(!row.itemId){
+      row.note = 'Photos are on disk. No eBay item id is stored, so the live listing was not changed.';
+      results.push(row);
+      step();
+      return;
+    }
+    if(!apply){
+      row.note = 'Dry run. Add ?apply=1 to upload these photos and revise the listing.';
+      results.push(row);
+      step();
+      return;
+    }
+    getEbayToken(function(err, token){
+      if(err || !token){
+        row.error = (err && err.message) || 'No eBay token on file. Reconnect eBay from the listings page.';
+        results.push(row);
+        step();
+        return;
+      }
+      function uploadAndRevise(){
+        uploadAllPhotos({ outputPhotos: stems }, sku, token, function(upErr, urls){
+          if(upErr || !urls || !urls.length){
+            row.error = upErr ? upErr.message : 'Photos did not upload.';
+            results.push(row);
+            step();
+            return;
+          }
+          row.uploaded = urls.length;
+          var xml = ops.revisePicturesXml(row.itemId, urls);
+          ebayTradingCall('ReviseItem', xml, token, function(e2, status, body){
+            var ack = (String(body || '').match(/<Ack>([^<]*)<\/Ack>/) || [])[1] || '';
+            if(!e2 && (ack === 'Success' || ack === 'Warning')){
+              row.revised = true;
+              row.note = 'Photos only. Price and title were not changed.';
+            } else {
+              var msg = (String(body || '').match(/<ShortMessage>([^<]*)<\/ShortMessage>/) || [])[1] || (e2 && e2.message) || ('HTTP ' + status);
+              row.error = msg;
+            }
+            results.push(row);
+            setTimeout(step, 200);
+          });
+        });
+      }
+      if(forced){ uploadAndRevise(); return; }
+      var getXml = '<?xml version="1.0" encoding="utf-8"?><GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ItemID>'
+        + String(row.itemId).replace(/[^0-9]/g, '') + '</ItemID><DetailLevel>ReturnAll</DetailLevel></GetItemRequest>';
+      ebayTradingCall('GetItem', getXml, token, function(gErr, gStatus, gBody){
+        if(!gErr && ops.ebayHostedPhotoCount(gBody) > 0){
+          row.note = 'Already has eBay photos. Left unchanged.';
+          results.push(row);
+          setTimeout(step, 150);
+          return;
+        }
+        uploadAndRevise();
+      });
+    });
+  }
+  step();
+}
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
   var query = require('url').parse(req.url, true).query;
+  if(req.method === 'GET' && pathOnly === '/api/ops/repair-photos'){
+    if(!buddyAuth(req, res)) return true;
+    runPhotoRepair(query.apply === '1', function(result){ sendJSON(res, 200, result); });
+    return true;
+  }
+  if(req.method === 'POST' && pathOnly === '/api/repair-photos'){
+    parseBody(req, function(err, body){
+      if(err || !body){ sendJSON(res, 400, { success:false, error:'Bad request' }); return; }
+      if(access.roleForPin(body.pin, process.env) !== 'admin'){
+        sendJSON(res, 403, { success:false, error:'Enter Kendall\'s PIN to repair photos.' });
+        return;
+      }
+      runPhotoRepair(body.apply !== false, function(result){ sendJSON(res, 200, result); });
+    });
+    return true;
+  }
   if(req.method === 'GET' && pathOnly === '/api/ops/offer-status'){
     if(!buddyAuth(req, res)) return true;
     sendJSON(res, 200, ops.publicOfferStatus(readJsonFile(OFFER_RUN_FILE, null)));
@@ -7861,44 +7975,68 @@ function ebayTradingMultipart(callName, xmlPayload, imageBuffer, token, callback
   req.write(body); req.end();
 }
 
-// Upload one photo to eBay via the Media API — TWO-STEP flow. eBay's create_image_from_url
-// only returns an API resource URI in the Location header; using that URI directly as a
-// PictureURL causes AddItem error 10124. We must then call getImage to obtain the real EPS
-// (i.ebayimg.com) URL. Uses the OAuth Bearer token; never reads the local file.
-//   STEP 1: POST create_image_from_url -> image_id (last segment of the Location header)
-//   STEP 2: GET image/{image_id}       -> response.imageUrl (the EPS URL to use as PictureURL)
+// Upload one photo by sending the JPEG bytes. eBay cannot download /api/photo (login required).
+// STEP 1: POST create_image_from_file. STEP 2: getImage for the i.ebayimg.com URL.
+// If the Media API rejects the file, UploadSiteHostedPictures sends the same bytes.
 function uploadPhotoToEbay(sku, stem, token, callback){
-  var photoUrl = EBAY_PHOTO_BASE + '/api/photo/' + sku + '/' + stem;
-  var bodyStr = JSON.stringify({ imageUrl: photoUrl });
+  var stemName = String(stem || '').replace(/\.jpg$/i, '');
+  var filePath = path.join(DATA_DIR, 'items', String(sku), stemName + '.jpg');
+  if(!fs.existsSync(filePath)){ callback(new Error('Photo file missing: ' + stemName)); return; }
+  var imageBuffer;
+  try { imageBuffer = fs.readFileSync(filePath); } catch(e){ callback(e); return; }
+  postMediaImageFile(imageBuffer, token, function(err, imageId){
+    if(!err && imageId){ getEbayImageEps(imageId, token, callback); return; }
+    uploadSiteHostedPicture(imageBuffer, sku, stemName, token, function(err2, url){
+      if(err2 || !url){ callback(err2 || err || new Error('Photo upload failed')); return; }
+      callback(null, url);
+    });
+  });
+}
+function postMediaImageFile(imageBuffer, token, callback){
+  var boundary = 'XRTMEDIA' + imageBuffer.length;
+  var pre = '--' + boundary + '\r\n'
+    + 'Content-Disposition: form-data; name="image"; filename="image.jpg"\r\n'
+    + 'Content-Type: image/jpeg\r\n\r\n';
+  var post = '\r\n--' + boundary + '--\r\n';
+  var body = Buffer.concat([ Buffer.from(pre, 'utf8'), imageBuffer, Buffer.from(post, 'utf8') ]);
   var options = {
     hostname: 'apim.ebay.com',
-    path: '/commerce/media/v1_beta/image/create_image_from_url',
+    path: '/commerce/media/v1_beta/image/create_image_from_file',
     method: 'POST',
     headers: {
       'Authorization': 'Bearer ' + token,
-      'Content-Type': 'application/json',
+      'Content-Type': 'multipart/form-data; boundary=' + boundary,
       'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
-      'Content-Length': Buffer.byteLength(bodyStr)
+      'Content-Length': body.length
     }
   };
   var req = https.request(options, function(resp){
     var d = ''; resp.on('data', function(c){ d += c; });
     resp.on('end', function(){
-      // STEP 1 result: the image resource id is the last path segment of the Location header
-      // (https://apim.ebay.com/commerce/media/v1_beta/image/{image_id}).
       var loc = (resp.headers && resp.headers.location) ? String(resp.headers.location) : '';
       var imageId = loc ? loc.split('?')[0].split('/').filter(Boolean).pop() : '';
       if(!imageId){ try { var cj = d ? JSON.parse(d) : {}; imageId = cj.imageId || (cj.image && cj.image.imageId) || ''; } catch(e){} }
       if(!(resp.statusCode >= 200 && resp.statusCode < 300) || !imageId){
-        callback(new Error('createImageFromUrl HTTP ' + resp.statusCode + (d ? (': ' + String(d).slice(0, 300)) : '')));
+        callback(new Error('createImageFromFile HTTP ' + resp.statusCode + (d ? (': ' + String(d).slice(0, 300)) : '')));
         return;
       }
-      // STEP 2: resolve the image id to its EPS (i.ebayimg.com) URL via getImage
-      getEbayImageEps(imageId, token, callback);
+      callback(null, imageId);
     });
   });
   req.on('error', function(e){ callback(e); });
-  req.write(bodyStr); req.end();
+  req.write(body); req.end();
+}
+function uploadSiteHostedPicture(imageBuffer, sku, stem, token, callback){
+  var xml = '<?xml version="1.0" encoding="utf-8"?><UploadSiteHostedPicturesRequest xmlns="urn:ebay:apis:eBLBaseComponents"><PictureName>'
+    + xmlEscape(String(sku) + '-' + String(stem)) + '</PictureName></UploadSiteHostedPicturesRequest>';
+  ebayTradingMultipart('UploadSiteHostedPictures', xml, imageBuffer, token, function(err, status, data){
+    if(err){ callback(err); return; }
+    var full = (String(data || '').match(/<FullURL>([^<]+)<\/FullURL>/) || [])[1] || '';
+    if(!full) full = (String(data || '').match(/<PictureURL>([^<]+)<\/PictureURL>/) || [])[1] || '';
+    var ack = (String(data || '').match(/<Ack>([^<]*)<\/Ack>/) || [])[1] || '';
+    if((ack === 'Success' || ack === 'Warning') && full){ callback(null, full); return; }
+    callback(new Error('UploadSiteHostedPictures HTTP ' + status));
+  });
 }
 
 // STEP 2 helper: GET the image resource and return its EPS imageUrl (https://i.ebayimg.com/...).
@@ -7929,28 +8067,37 @@ function getEbayImageEps(imageId, token, callback){
   req.end();
 }
 
-// Upload all output photos as base64 (weight photo already excluded from outputPhotos).
-// Skips photos missing on disk; falls back to our served photo URL if an upload fails.
+// Upload every listing photo from disk. A failed photo is an error. The private
+// /api/photo address is never sent to eBay, and a listing is not published without pictures.
 function uploadAllPhotos(record, sku, token, callback){
   var dir = path.join(DATA_DIR, 'items', String(sku));
   var stems = (record.outputPhotos && record.outputPhotos.length) ? record.outputPhotos.slice() : [];
   if(!stems.length && fs.existsSync(path.join(dir, 'photo_1.jpg'))) stems = ['photo_1'];
-  // keep only stems that actually exist on disk (handles 0-photo case gracefully)
-  stems = stems.filter(function(s){ return fs.existsSync(path.join(dir, String(s).replace(/\.jpg$/i,'') + '.jpg')); });
-  var urls = [], i = 0;
+  stems = stems.map(function(s){ return String(s).replace(/\.jpg$/i, ''); });
+  stems = stems.filter(function(s){ return fs.existsSync(path.join(dir, s + '.jpg')); });
+  if(!stems.length){
+    callback(new Error('No photos on disk for SKU ' + sku + '. Not published.'));
+    return;
+  }
+  var urls = [], i = 0, errors = [];
   function next(){
-    if(i >= stems.length){ callback(null, urls); return; }
+    if(i >= stems.length){
+      if(errors.length || urls.length !== stems.length){
+        callback(new Error('Photos did not upload for SKU ' + sku + ': ' + errors.join(' | ') + '. Not published.'));
+        return;
+      }
+      callback(null, urls);
+      return;
+    }
     var stem = stems[i];
-    var serverUrl = EBAY_PHOTO_BASE + '/api/photo/' + sku + '/' + stem;
     uploadPhotoToEbay(sku, stem, token, function(err, cdnUrl){
-      if(!err && cdnUrl){
+      if(!err && cdnUrl && cdnUrl.indexOf('/api/photo/') < 0){
         urls.push(cdnUrl);
         console.log('[EBAY] photo uploaded to CDN:', cdnUrl);
       } else {
-        urls.push(serverUrl); // fall back to our server URL so a failed upload never blocks AddItem
-        console.log('[EBAY] Media API failed for ' + serverUrl + ': ' + (err ? err.message : 'no imageUrl returned'));
+        errors.push(stem + ': ' + (err ? err.message : 'no eBay picture URL'));
+        console.log('[EBAY] photo upload failed for SKU ' + sku + ' ' + stem + ': ' + (err ? err.message : 'no imageUrl'));
       }
-      // FIX 1 rate limit: 150ms between Media API calls (eBay allows 50 per 5s)
       setTimeout(function(){ i++; next(); }, 150);
     });
   }
@@ -8401,11 +8548,12 @@ function createEbayListing(sku, callback, scheduleTime){
   function proceedCreate(token){
     // Upload photos to eBay CDN first (weight photo already excluded from outputPhotos)
     uploadAllPhotos(record, sku, token, function(upErr, cdnUrls){
-      var pictureUrls = cdnUrls || []; // photo failures fell back to server URLs
+      if(upErr){ callback(upErr); return; }
+      var pictureUrls = cdnUrls || [];
       var listing = record.listing || {};
       if(!pictureUrls.length){
-        record.photo_warning = 'No photos available — listing submitted without images (eBay requires at least 1).';
-        console.log('[EBAY] WARNING: SKU', sku, 'has 0 photos — submitting without images');
+        callback(new Error('No photos on disk for SKU ' + sku + '. Not published.'));
+        return;
       }
       var policies = readEbayPolicies();
       var condFallbacks = [ 3000, 1000 ];                            // invalid condition -> 3000, then 1000
@@ -9286,6 +9434,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function saveWeight(sku){var lb=document.getElementById("wtlb_"+sku);var oz=document.getElementById("wtoz_"+sku);var msg=document.getElementById("wtmsg_"+sku);var L=lb?parseInt(lb.value,10):0;if(isNaN(L))L=0;var O=oz?parseFloat(oz.value):0;if(isNaN(O))O=0;if(L<0||O<0||(L===0&&O===0)){if(msg){msg.style.color="#c62828";msg.textContent="Enter lb and/or oz";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/set-weight",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:parseInt(sku,10),lbs:L,oz:O})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713 Packed: "+d.final_lbs+"lb "+d.final_oz+"oz | Box: "+d.box_size;}setTimeout(function(){location.reload();},1200);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function applyPkgLabels(sku,d){var sp=document.getElementById("ship_"+sku);if(sp&&d.shipping_policy){sp.textContent=d.shipping_policy;if(d.manual){var mk=document.createElement("span");mk.style.color="#2e7d32";mk.style.fontWeight="bold";mk.textContent=" (actual pkg)";sp.appendChild(mk);}}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions){dm.textContent=d.box_dimensions;}var pk=document.getElementById("mppkg_"+sku);if(pk){if(d.manual){pk.innerHTML="&#128230; Actual Pkg: "+d.pkg_label;pk.style.display="";}else{pk.style.display="none";}}}function savePackage(sku){var g=function(id){var e=document.getElementById(id+"_"+sku);return e?e.value:"";};var msg=document.getElementById("mpmsg_"+sku);var body={sku:parseInt(sku,10),lbs:g("mplb"),oz:g("mpoz"),length:g("mpl"),width:g("mpw"),height:g("mph")};var neg=["lbs","oz","length","width","height"].some(function(k){var v=parseFloat(body[k]);return !isNaN(v)&&v<0;});if(neg){if(msg){msg.style.color="#c62828";msg.textContent="Values must be positive";}return;}if(msg){msg.style.color="#555";msg.textContent="Saving...";}fetch("/api/set-package",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent=d.manual_package?"Saved - overriding padding":"Cleared - automatic padding restored";}applyPkgLabels(sku,d);setTimeout(function(){location.reload();},1000);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function clearPackage(sku){["mplb","mpoz","mpl","mpw","mph"].forEach(function(p){var e=document.getElementById(p+"_"+sku);if(e)e.value="";});savePackage(sku);}'
+    +'function repairPhotos(){var pin=prompt("Kendall PIN. This uploads stored photos onto recent eBay listings. It does not change price or title.");if(!pin)return;fetch("/api/repair-photos",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,apply:true})}).then(function(r){return r.json();}).then(function(d){var lines=(d.results||[]).map(function(row){return "SKU "+row.sku+": "+(row.photosOnDisk?row.photosOnDisk.length:0)+" on disk, uploaded "+(row.uploaded||0)+", "+(row.revised?"revised":(row.error||row.note||"not revised"));});alert(lines.join("\\n")||d.error||"Done");}).catch(function(){alert("Could not repair photos");});}'
     +'function saveOfferPct(sku){var el=document.getElementById("bopct_"+sku);if(!el)return;var raw=String(el.value||"").trim();var body={best_offer_pct:raw===""?null:parseFloat(raw)};fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){el.style.borderColor=(d&&d.success)?"#2e7d32":"#c62828";}).catch(function(){el.style.borderColor="#c62828";});}'
     +'function editSuggest(sku){var span=document.getElementById("sug_"+sku);if(!span||span.dataset.editing)return;span.dataset.editing="1";var cur=parseFloat(span.textContent)||0;var inp=document.createElement("input");inp.type="number";inp.min="0";inp.step="0.01";inp.value=cur;inp.style.cssText="width:80px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=parseFloat(inp.value);var msg=document.getElementById("sugmsg_"+sku);if(isNaN(nv)||nv<=0){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="invalid";}return;}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({suggest_price:nv,reason:(document.getElementById("why_"+sku)||{}).value||""})}).then(function(r){return r.json();}).then(function(d){if(d.success){span.textContent=(d.suggested_price!=null?d.suggested_price:nv);if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},1500);}if(window.refreshListingAudit)refreshListingAudit(sku);}else{span.textContent=cur;if(msg){msg.style.color="#c62828";msg.textContent=d.error||"failed";}}span.removeAttribute("data-editing");}).catch(function(){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="error";}});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.textContent=cur;span.removeAttribute("data-editing");}});}'
     +'function deletePhoto(sku,name,btn){if(!confirm("Delete this photo from the listing?"))return;fetch("/api/listings/"+sku+"/photo/"+encodeURIComponent(name),{method:"DELETE"}).then(function(r){return r.json();}).then(function(d){if(d.success){var t=btn.parentNode;if(t&&t.parentNode){t.parentNode.removeChild(t);}}else{alert("Delete failed: "+(d.error||"unknown"));}}).catch(function(){alert("Network error deleting photo.");});}'
@@ -9356,6 +9505,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'</div>'
     +'</div>'
     +ops.toolsNav(role)
+    +(role === 'admin' ? '<p style="margin:-8px 0 14px;"><button type="button" onclick="repairPhotos()" style="padding:8px 12px;background:#6a1b9a;color:#fff;border:none;border-radius:4px;font-size:13px;font-weight:bold;cursor:pointer;">Fix missing photos</button></p>' : '')
     +ebayBar
     +(listings.some(function(x){ return !x.ebay_item_id; }) ?
        '<div id="bulkBar" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:#fff;border:1px solid #ddd;border-radius:6px;padding:10px 16px;margin-bottom:14px;">'

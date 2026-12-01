@@ -1152,5 +1152,35 @@ module.exports = {
   payoutsPageHtml: payoutsPageHtml,
   promotedPageHtml: promotedPageHtml,
   toolsNav: toolsNav,
-  rehearse: rehearse
+  rehearse: rehearse,
+  photoRepairSkuList: photoRepairSkuList,
+  revisePicturesXml: revisePicturesXml,
+  ebayHostedPhotoCount: ebayHostedPhotoCount
 };
+
+function photoRepairSkuList(records, now){
+  var ids = [];
+  var seen = {};
+  var s;
+  for(s = 3096; s <= 3106; s++){ ids.push(String(s)); seen[String(s)] = true; }
+  var cutoff = (now || Date.now()) - 3 * 24 * 60 * 60 * 1000;
+  (records || []).forEach(function(rec){
+    var sku = String(rec && rec.sku || '');
+    if(!sku || seen[sku] || !rec.ebay_item_id) return;
+    var when = Date.parse(rec.listed_at || rec.published_at || (rec.meta && rec.meta.timestamp) || '');
+    if(when >= cutoff){ ids.push(sku); seen[sku] = true; }
+  });
+  return ids;
+}
+function revisePicturesXml(itemId, urls){
+  var pics = (urls || []).map(function(url){ return '<PictureURL>' + xmlEscape(url) + '</PictureURL>'; }).join('');
+  return '<?xml version="1.0" encoding="utf-8"?><ReviseItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><Item><ItemID>'
+    + xmlEscape(itemId) + '</ItemID><PictureDetails>' + pics + '</PictureDetails></Item></ReviseItemRequest>';
+}
+function ebayHostedPhotoCount(xml){
+  var block = (String(xml || '').match(/<PictureDetails[\s\S]*?<\/PictureDetails>/) || [''])[0];
+  var tags = block.match(/<PictureURL>[^<]*<\/PictureURL>/g) || [];
+  var n = 0;
+  tags.forEach(function(tag){ if(/ebayimg\.com|ebaystatic\.com/i.test(tag)) n++; });
+  return n;
+}

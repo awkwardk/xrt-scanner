@@ -77,7 +77,7 @@ function isPublicPath(method, url){
   if(p === '/ping' || p === '/ping/') return true;
   if(p === '/login' || p === '/api/login' || p === '/api/logout') return true;
   if(p === '/api/backup') return true;
-  if(p === '/api/ops/orders' || p === '/api/ops/payouts' || p === '/api/ops/offer-status') return true;
+  if(p === '/api/ops/orders' || p === '/api/ops/payouts' || p === '/api/ops/offer-status' || p === '/api/ops/repair-photos') return true;
   if(/^\/(manifest-.*\.json|icon-.*\.png|pick-icon\.svg|pick-manifest\.json|favicon\.ico)$/.test(p)) return true;
   return false;
 }
@@ -88,7 +88,7 @@ function isAdminOnly(method, url){
   if(m === 'DELETE' && /^\/api\/listings\/\d+$/.test(p)) return true;
   if(m === 'DELETE' && /^\/api\/buyers\//.test(p)) return true;
   if(p === '/api/learning/accept' || p === '/api/learning/skip' || p === '/api/learning/sync-sales') return true;
-  if(p === '/api/settings' || p === '/api/best-offer/apply' || p === '/api/markdown/build' || p === '/api/markdown/approve') return true;
+  if(p === '/api/settings' || p === '/api/best-offer/apply' || p === '/api/markdown/build' || p === '/api/markdown/approve' || p === '/api/repair-photos') return true;
   return false;
 }
 function corsAllowOrigin(origin, host, proto){
