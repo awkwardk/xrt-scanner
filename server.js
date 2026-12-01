@@ -1550,6 +1550,35 @@ function photoStemsForSku(sku, record){
     return /^[a-z0-9_]+$/i.test(s) && fs.existsSync(path.join(dir, s + '.jpg'));
   });
 }
+function readSkuPhotoFiles(sku){
+  var dir = path.join(DATA_DIR, 'items', String(sku));
+  if(!/^\d+$/.test(String(sku)) || !fs.existsSync(dir)) return [];
+  var names = [];
+  try {
+    fs.readdirSync(dir).forEach(function(name){
+      if(/^(photo|test_photo)_\d+\.jpg$/i.test(name)) names.push(name);
+    });
+  } catch(e){}
+  names.sort();
+  return names.map(function(name){
+    return { name: name, data: fs.readFileSync(path.join(dir, name)) };
+  });
+}
+function sendPhotoZip(sku, res){
+  var files = readSkuPhotoFiles(sku);
+  if(!files.length){
+    sendJSON(res, 404, { error: 'No photo files in items/' + sku });
+    return;
+  }
+  var zip = ops.zipStored(files);
+  res.writeHead(200, {
+    'Content-Type': 'application/zip',
+    'Content-Disposition': 'attachment; filename="sku-' + sku + '-photos.zip"',
+    'Content-Length': zip.length,
+    'Cache-Control': 'no-store'
+  });
+  res.end(zip);
+}
 function runPhotoRepair(apply, callback){
   var records = [];
   try { records = loadListings(); } catch(e){ records = []; }
@@ -1558,41 +1587,35 @@ function runPhotoRepair(apply, callback){
   var skus = ops.photoRepairSkuList(records, Date.now());
   var results = [];
   var i = 0;
-  function finish(){ callback({ apply: !!apply, results: results }); }
-  function step(){
-    if(i >= skus.length){ finish(); return; }
-    var sku = skus[i++];
-    var rec = bySku[sku] || null;
-    var stems = photoStemsForSku(sku, rec);
-    var forced = Number(sku) >= 3096 && Number(sku) <= 3106;
-    var row = { sku: sku, itemId: rec && rec.ebay_item_id ? String(rec.ebay_item_id) : '', photosOnDisk: stems, uploaded: 0, revised: false, missing: stems.length === 0 };
-    if(!stems.length){
-      row.note = 'No photo files in items/' + sku;
-      results.push(row);
-      step();
-      return;
-    }
-    if(!row.itemId){
-      row.note = 'Photos are on disk. No eBay item id is stored, so the live listing was not changed.';
-      results.push(row);
-      step();
-      return;
-    }
-    if(!apply){
-      row.note = 'Dry run. Add ?apply=1 to upload these photos and revise the listing.';
-      results.push(row);
-      step();
-      return;
-    }
-    getEbayToken(function(err, token){
-      if(err || !token){
-        row.error = (err && err.message) || 'No eBay token on file. Reconnect eBay from the listings page.';
-        results.push(row);
-        step();
-        return;
-      }
-      function uploadAndRevise(){
-        uploadAllPhotos({ outputPhotos: stems }, sku, token, function(upErr, urls){
+  getEbayToken(function(tokenErr, token){
+    var ebayToken = (!tokenErr && token) ? token : '';
+    function finish(){ callback({ apply: !!apply, results: results }); }
+    function step(){
+      if(i >= skus.length){ finish(); return; }
+      var sku = skus[i++];
+      var rec = bySku[sku] || null;
+      var stems = photoStemsForSku(sku, rec);
+      var forced = Number(sku) >= 3096 && Number(sku) <= 3106;
+      var row = { sku: sku, itemId: rec && rec.ebay_item_id ? String(rec.ebay_item_id) : '', photosOnDisk: stems, uploaded: 0, revised: false, missing: stems.length === 0 };
+      function afterPictures(){
+        if(!stems.length) row.note = 'No photo files in items/' + sku;
+        else if(!row.itemId) row.note = 'Photos are on disk. No eBay item id is stored, so the live listing was not changed.';
+        else if(!apply) row.note = 'Dry run. Add ?apply=1 to upload these photos and revise the listing.';
+        if(!apply || !stems.length || !row.itemId){ results.push(row); step(); return; }
+        if(!ebayToken){
+          row.error = (tokenErr && tokenErr.message) || 'No eBay token on file. Reconnect eBay from the listings page.';
+          results.push(row);
+          step();
+          return;
+        }
+        var hosted = row.ebayPictures && row.ebayPictures.hosted;
+        if(!forced && hosted > 0){
+          row.note = 'Already has eBay photos. Left unchanged.';
+          results.push(row);
+          step();
+          return;
+        }
+        uploadAllPhotos({ outputPhotos: stems }, sku, ebayToken, function(upErr, urls){
           if(upErr || !urls || !urls.length){
             row.error = upErr ? upErr.message : 'Photos did not upload.';
             results.push(row);
@@ -1600,40 +1623,43 @@ function runPhotoRepair(apply, callback){
             return;
           }
           row.uploaded = urls.length;
-          var xml = ops.revisePicturesXml(row.itemId, urls);
-          ebayTradingCall('ReviseItem', xml, token, function(e2, status, body){
+          ebayTradingCall('ReviseItem', ops.revisePicturesXml(row.itemId, urls), ebayToken, function(e2, status, body){
             var ack = (String(body || '').match(/<Ack>([^<]*)<\/Ack>/) || [])[1] || '';
             if(!e2 && (ack === 'Success' || ack === 'Warning')){
               row.revised = true;
               row.note = 'Photos only. Price and title were not changed.';
             } else {
-              var msg = (String(body || '').match(/<ShortMessage>([^<]*)<\/ShortMessage>/) || [])[1] || (e2 && e2.message) || ('HTTP ' + status);
-              row.error = msg;
+              row.error = (String(body || '').match(/<ShortMessage>([^<]*)<\/ShortMessage>/) || [])[1] || (e2 && e2.message) || ('HTTP ' + status);
             }
             results.push(row);
             setTimeout(step, 200);
           });
         });
       }
-      if(forced){ uploadAndRevise(); return; }
+      if(!row.itemId || !ebayToken){ afterPictures(); return; }
       var getXml = '<?xml version="1.0" encoding="utf-8"?><GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ItemID>'
-        + String(row.itemId).replace(/[^0-9]/g, '') + '</ItemID><DetailLevel>ReturnAll</DetailLevel></GetItemRequest>';
-      ebayTradingCall('GetItem', getXml, token, function(gErr, gStatus, gBody){
-        if(!gErr && ops.ebayHostedPhotoCount(gBody) > 0){
-          row.note = 'Already has eBay photos. Left unchanged.';
-          results.push(row);
-          setTimeout(step, 150);
-          return;
-        }
-        uploadAndRevise();
+        + String(row.itemId).replace(/[^0-9]/g, '') + '</ItemID></GetItemRequest>';
+      ebayTradingCall('GetItem', getXml, ebayToken, function(gErr, gStatus, gBody){
+        if(gErr) row.ebayPictures = { kind: 'unread', count: 0, hosted: 0, urls: [], error: gErr.message };
+        else row.ebayPictures = ops.classifyEbayPictures(gBody);
+        afterPictures();
       });
-    });
-  }
-  step();
+    }
+    step();
+  });
 }
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
   var query = require('url').parse(req.url, true).query;
+  if(req.method === 'GET' && /^\/api\/ops\/photos\/\d+$/.test(pathOnly)){
+    if(!buddyAuth(req, res)) return true;
+    sendPhotoZip(pathOnly.split('/')[4], res);
+    return true;
+  }
+  if(req.method === 'GET' && /^\/photos\/\d+$/.test(pathOnly)){
+    sendPhotoZip(pathOnly.split('/')[2], res);
+    return true;
+  }
   if(req.method === 'GET' && pathOnly === '/api/ops/repair-photos'){
     if(!buddyAuth(req, res)) return true;
     runPhotoRepair(query.apply === '1', function(result){ sendJSON(res, 200, result); });
@@ -9236,6 +9262,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
         +'<div style="font-size:11px;font-weight:bold;color:#888;letter-spacing:0.08em;text-transform:uppercase;margin-bottom:6px;">Download</div>'
         +'<div style="display:flex;gap:8px;flex-wrap:wrap;">'+dlBtns
         +'<button onclick="dlAll(\''+skuStr+'\','+stemArr+',\''+safeTitle+'\')" style="padding:6px 14px;border:none;border-radius:4px;font-size:12px;font-weight:bold;background:#1565c0;color:#fff;cursor:pointer;">Download All Photos</button>'
+        +'<a href="/photos/'+skuStr+'" style="padding:6px 14px;border-radius:4px;font-size:12px;font-weight:bold;background:#37474f;color:#fff;text-decoration:none;">Download zip</a>'
         +'</div>';
     }
 
@@ -9505,7 +9532,10 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'</div>'
     +'</div>'
     +ops.toolsNav(role)
-    +(role === 'admin' ? '<p style="margin:-8px 0 14px;"><button type="button" onclick="repairPhotos()" style="padding:8px 12px;background:#6a1b9a;color:#fff;border:none;border-radius:4px;font-size:13px;font-weight:bold;cursor:pointer;">Fix missing photos</button></p>' : '')
+    +'<p style="margin:-8px 0 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">'
+    +(role === 'admin' ? '<button type="button" onclick="repairPhotos()" style="padding:8px 12px;background:#6a1b9a;color:#fff;border:none;border-radius:4px;font-size:13px;font-weight:bold;cursor:pointer;">Fix missing photos</button>' : '')
+    +'<input id="photoSku" placeholder="SKU" inputmode="numeric" style="width:90px;padding:8px;border:1px solid #bbb;border-radius:4px;">'
+    +'<button type="button" onclick="var s=(document.getElementById(\'photoSku\').value||\'\').replace(/\\D/g,\'\');if(s)location.href=\'/photos/\'+s;" style="padding:8px 12px;background:#37474f;color:#fff;border:none;border-radius:4px;font-size:13px;font-weight:bold;cursor:pointer;">Download photos</button></p>'
     +ebayBar
     +(listings.some(function(x){ return !x.ebay_item_id; }) ?
        '<div id="bulkBar" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:#fff;border:1px solid #ddd;border-radius:6px;padding:10px 16px;margin-bottom:14px;">'

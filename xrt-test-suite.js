@@ -2211,6 +2211,13 @@ section('PHOTO REPAIR');
   test('photo repair revises pictures only', xml.indexOf('<PictureURL>') > 0 && xml.indexOf('StartPrice') < 0 && xml.indexOf('<Title>') < 0 && xml.indexOf('BestOffer') < 0);
   test('only eBay-hosted pictures count as present', ops.ebayHostedPhotoCount('<PictureDetails><PictureURL>https://i.ebayimg.com/a.jpg</PictureURL><PictureURL>https://xrt-scanner.onrender.com/api/photo/1/photo_1</PictureURL></PictureDetails>') === 1);
   test('repair endpoint is backup-token and dry-run capable', has("'/api/ops/repair-photos'") && has("query.apply === '1'") && fs.readFileSync('xrt-access.js','utf8').indexOf("'/api/ops/repair-photos'") > 0);
+  var pics = ops.classifyEbayPictures('<PictureDetails><PictureURL>https://xrt-scanner.onrender.com/api/photo/3096/photo_1</PictureURL></PictureDetails>');
+  test('a private photo URL is not an eBay picture', pics.kind === 'private-app-url' && pics.hosted === 0 && ops.classifyEbayPictures('<Item></Item>').kind === 'none');
+  var zipPath = require('path').join(require('os').tmpdir(), 'xrt-photo-zip-' + process.pid + '.zip');
+  fs.writeFileSync(zipPath, ops.zipStored([{ name: 'photo_1.jpg', data: Buffer.from('jpeg-bytes') }]));
+  var listed = require('child_process').execFileSync('python3', ['-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.read("photo_1.jpg").decode())', zipPath], { encoding: 'utf8' }).trim();
+  test('photo zip opens and contains the jpeg', listed === 'jpeg-bytes');
+  test('photo zip download is behind login or the backup token', has('/photos/') && fs.readFileSync('xrt-access.js','utf8').indexOf('ops\\/photos') > 0);
 })();
 
 section('SYNTAX CHECK');
