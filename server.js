@@ -1592,6 +1592,8 @@ setInterval(safeJob('[OFFER] orders', function(){ syncOrdersQuiet(function(){});
 setInterval(safeJob('[OFFER] weekly', weeklySellerOps), 6 * 60 * 60 * 1000);
 setTimeout(safeJob('[OFFER] orders', function(){ syncOrdersQuiet(function(){}); }), 2 * 60 * 1000);
 setTimeout(safeJob('[OFFER] weekly', weeklySellerOps), 5 * 60 * 1000);
+setInterval(safeJob('[CLEANUP]', maybeDailyCleanup), 60 * 60 * 1000);
+setTimeout(safeJob('[CLEANUP]', maybeDailyCleanup), 15 * 60 * 1000);
 function buddyAuth(req, res){
   var tok = access.backupTokenOk(req.headers.authorization || req.headers['x-backup-token'], process.env);
   if(!tok.ok){ sendJSON(res, tok.status, { error: tok.error }); return false; }
@@ -1620,6 +1622,166 @@ function resolvePreClearSnapshot(name){
   try { st = fs.statSync(full); } catch(e){ return ''; }
   if(!st.isFile()) return '';
   return full;
+}
+var CLEANUP_STATE_FILE = path.join(DATA_DIR, 'cleanup-state.json');
+var cleanupBusy = false;
+function diskSpace(){
+  var st = fs.statfsSync(DATA_DIR);
+  var total = st.blocks * st.bsize;
+  var free = st.bavail * st.bsize;
+  var used = (st.blocks - st.bfree) * st.bsize;
+  return { path: DATA_DIR, total: total, used: used, free: free };
+}
+function diskFolderReport(){
+  var items = ops.directoryUsage(path.join(DATA_DIR, 'items'));
+  var archive = ops.directoryUsage(path.join(DATA_DIR, 'archive'));
+  var snaps = ops.directoryUsage(path.join(DATA_DIR, 'safety-snapshots'));
+  return {
+    items: { bytes: items.bytes, items: items.items },
+    archive: { bytes: archive.bytes, items: archive.items },
+    'safety-snapshots': { bytes: snaps.bytes, files: snaps.items }
+  };
+}
+function itemPhotoDirs(){
+  var found = [];
+  function scan(root, bucket){
+    var names;
+    try { names = fs.readdirSync(root); } catch(e){ return; }
+    names.forEach(function(name){
+      if(!name || name.indexOf('..') >= 0 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return;
+      var dir = path.join(root, name);
+      var st;
+      try { st = fs.lstatSync(dir); } catch(e){ return; }
+      if(st.isSymbolicLink() || !st.isDirectory()) return;
+      var lp = path.join(dir, 'listing.json');
+      if(!fs.existsSync(lp)) return;
+      var rec;
+      try { rec = JSON.parse(fs.readFileSync(lp, 'utf8')); } catch(e){ return; }
+      var sku = String(rec.sku || String(name).split('-')[0] || '');
+      found.push({ bucket: bucket, dir: dir, file: lp, record: rec, sku: sku });
+    });
+  }
+  scan(path.join(DATA_DIR, 'items'), 'items');
+  scan(path.join(DATA_DIR, 'archive'), 'archive');
+  return found;
+}
+function maybeDailyCleanup(){
+  var state = readJsonFile(CLEANUP_STATE_FILE, {});
+  var last = Date.parse(state.at || 0);
+  if(last > 0 && (Date.now() - last) < 24 * 60 * 60 * 1000) return;
+  runDiskCleanup(true, function(){});
+}
+function runDiskCleanup(apply, callback){
+  if(cleanupBusy){ callback({ busy: true, apply: !!apply }); return; }
+  cleanupBusy = true;
+  var settings, dirs, snapPlan, photoDays, snapDays;
+  try {
+    settings = readSellerSettings();
+    photoDays = settings.photo_keep_days;
+    snapDays = settings.snapshot_keep_days;
+    dirs = itemPhotoDirs();
+    snapPlan = ops.planSnapshotCleanup(listSafetySnapshots(), Date.now(), snapDays);
+  } catch(e){
+    cleanupBusy = false;
+    console.log('[CLEANUP] failed — ' + (e && e.message ? e.message : e));
+    callback({ error: 'Could not read the disk' });
+    return;
+  }
+  var now = Date.now();
+  var rows = [];
+  var i = 0;
+  getEbayToken(function(tokenErr, token){
+    var ebayToken = (!tokenErr && token) ? token : '';
+    function finish(){
+      var photoItems = 0, freeBytes = 0, removedSnaps = 0, pending = 0;
+      rows.forEach(function(row){
+        if(row.remove){ photoItems++; freeBytes += row.bytes || 0; }
+        if(row.reason === 'eBay pictures were not confirmed') pending++;
+      });
+      if(apply){
+        snapPlan.remove.forEach(function(name){
+          if(!/^pre-clear-\d+\.tar\.gz$/.test(name)) return;
+          var full = path.join(DATA_DIR, 'safety-snapshots', path.basename(name));
+          try { fs.unlinkSync(full); removedSnaps++; } catch(e){}
+        });
+        if(!pending){
+          try { fs.writeFileSync(CLEANUP_STATE_FILE, JSON.stringify({ at: new Date().toISOString() })); } catch(e){}
+        }
+        try { loadListings(); } catch(e){}
+        console.log(ops.cleanupLogLine(photoItems, freeBytes, removedSnaps));
+      }
+      cleanupBusy = false;
+      var usage = {}, space = { path: DATA_DIR };
+      try { usage = diskFolderReport(); } catch(e){}
+      try { space = diskSpace(); } catch(e){ space.error = 'statfs failed'; }
+      var previewItems = rows.filter(function(row){ return row.willRemove; }).length;
+      var previewBytes = rows.reduce(function(sum, row){ return sum + (row.willRemove ? (row.bytes || 0) : 0); }, 0);
+      callback({
+        apply: !!apply,
+        busy: false,
+        disk: space,
+        folders: usage,
+        itemCount: dirs.filter(function(entry){ return entry.bucket === 'items'; }).length,
+        retention: { photo_keep_days: photoDays, snapshot_keep_days: snapDays },
+        cleanup: {
+          photos: rows,
+          snapshots: { keep: snapPlan.keep, remove: snapPlan.remove },
+          summary: {
+            photoItems: apply ? photoItems : previewItems,
+            freeBytes: apply ? freeBytes : previewBytes,
+            snapshots: apply ? removedSnaps : snapPlan.remove.length
+          }
+        }
+      });
+    }
+    function step(){
+      if(i >= dirs.length){ finish(); return; }
+      var entry = dirs[i++];
+      var listed = ops.cleanHostedPhotos(entry.dir, false);
+      var extraDir = entry.bucket === 'items' ? path.join(DATA_DIR, 'archive', entry.sku, 'removed-photos') : '';
+      var extra = (extraDir && fs.existsSync(extraDir)) ? ops.cleanHostedPhotos(extraDir, false) : { bytes: 0, files: [] };
+      var bytes = (listed.bytes || 0) + (extra.bytes || 0);
+      var local = ops.planPhotoCleanup(entry.record, null, now, photoDays);
+      var row = {
+        sku: entry.sku, bucket: entry.bucket, itemId: local.itemId,
+        files: (listed.files || []).concat(extra.files || []), bytes: bytes,
+        remove: false, willRemove: false, reason: local.reason
+      };
+      if(!row.files.length){ row.reason = 'no local photos'; rows.push(row); step(); return; }
+      if(!local.ask){ rows.push(row); step(); return; }
+      if(!ebayToken){ row.reason = 'eBay pictures were not confirmed'; rows.push(row); step(); return; }
+      var getXml = '<?xml version="1.0" encoding="utf-8"?><GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ItemID>'
+        + local.itemId + '</ItemID></GetItemRequest>';
+      ebayTradingCall('GetItem', getXml, ebayToken, function(gErr, gStatus, gBody){
+        try {
+          var pictures = gErr ? { kind: 'unread', hosted: 0 } : ops.classifyEbayPictures(gBody);
+          var decision = ops.planPhotoCleanup(entry.record, pictures, now, photoDays);
+          row.reason = decision.reason;
+          row.willRemove = !!decision.remove;
+          if(decision.remove && apply){
+            var gone = ops.cleanHostedPhotos(entry.dir, true);
+            var more = extraDir && fs.existsSync(extraDir) ? ops.cleanHostedPhotos(extraDir, true) : { removed: 0, bytes: 0 };
+            var noted = ops.notePhotosCleaned(entry.record, (gone.removed || 0) + (more.removed || 0), (gone.bytes || 0) + (more.bytes || 0));
+            fs.writeFileSync(entry.file, JSON.stringify(noted, null, 2));
+            row.remove = true;
+            row.bytes = noted.photos_cleaned_bytes;
+            row.cleanedAt = noted.photos_cleaned_at;
+          }
+        } catch(e){
+          row.reason = 'eBay pictures were not confirmed';
+          console.log('[CLEANUP] SKU ' + entry.sku + ' — ' + (e && e.message ? e.message : e));
+        }
+        rows.push(row);
+        setTimeout(step, 200);
+      });
+    }
+    try { step(); }
+    catch(e){
+      console.log('[CLEANUP] failed — ' + (e && e.message ? e.message : e));
+      cleanupBusy = false;
+      callback({ error: 'Cleanup failed' });
+    }
+  });
 }
 function photoStemsForSku(sku, record){
   var dir = path.join(DATA_DIR, 'items', String(sku));
@@ -1751,6 +1913,11 @@ function handleSellerOps(req, res){
   if(req.method === 'GET' && pathOnly === '/api/ops/repair-photos'){
     if(!buddyAuth(req, res)) return true;
     runPhotoRepair(query.apply === '1', function(result){ sendJSON(res, 200, result); });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/ops/disk'){
+    if(!buddyAuth(req, res)) return true;
+    runDiskCleanup(query.apply === '1', function(result){ sendJSON(res, 200, result || { error: 'Cleanup failed' }); });
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/api/ops/snapshots'){
