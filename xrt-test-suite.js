@@ -2140,6 +2140,16 @@ section('SELLER OPS — settings, offers, markdowns, payouts');
   test('auto-accept turns Best Offer on and uses ReviseItem', offerXml.indexOf('<ReviseItemRequest') > 0 && offerXml.indexOf('<BestOfferEnabled>true</BestOfferEnabled>') > 0 && offerXml.indexOf('MinimumBestOfferPrice') < 0 && offerXml.indexOf('ReviseFixedPriceItem') < 0);
   var line = ops.offerRunLine({ updated: 3, skipped: [{ reason: 'In a markdown sale. Auto-accept will be set after the sale ends.' }, { reason: 'In a markdown sale. Auto-accept will be set after the sale ends.' }] });
   test('each auto-accept run logs updated and skipped counts', line === '[OFFER] auto-accept: updated 3, skipped 2 (2 In a markdown sale. Auto-accept will be set after the sale ends.)');
+  test('auto-accept logs a start line and progress every 25', ops.offerStartLine(120) === '[OFFER] auto-accept run started: 120 active listings' && ops.offerProgressLine(25, 120) === '[OFFER] auto-accept progress: 25 of 120');
+  var many = [];
+  for(var n = 0; n < 30; n++) many.push({ itemId: String(1000 + n), price: 50, categoryId: '177', listingType: 'FixedPriceItem' });
+  var marks = [];
+  ops.runBestOfferSync(many, settings, { trading: function(name, xml, cb){ cb(null, 200, '<Ack>Success</Ack>'); } }, function(err, result){
+    test('a 30-listing run reports progress at 25 and finishes all 30', !err && result.updated === 30 && marks.length === 1 && marks[0] === 25);
+  }, function(snap){ if(snap.done % 25 === 0) marks.push(snap.done); });
+  var status = ops.publicOfferStatus(ops.finishOfferRun(ops.beginOfferRun(), { updated: 1, skipped: [{ itemId: '9', kind: 'other', reason: 'eBay took too long' }, { itemId: '8', kind: 'sale', reason: 'In a markdown sale. Auto-accept will be set after the sale ends.', retryAfter: '2026-12-04T00:00:00.000Z' }] }, 'finished'));
+  test('offer status has counts, a few errors, and the retry queue', status.state === 'finished' && status.updated === 1 && status.skipped === 2 && status.failed.length === 1 && status.failed[0].message === 'eBay took too long' && status.waiting_count === 1 && !status.access_token);
+  test('offer status route uses the backup token', has("'/api/ops/offer-status'") && fs.readFileSync('xrt-access.js', 'utf8').indexOf("'/api/ops/offer-status'") > 0);
   test('settings shows the last auto-accept run', ops.settingsPageHtml(settings, 'admin', { at: '2026-12-01T04:36:00.000Z', updated: 0, skipped: [{ reason: 'In a markdown sale. Auto-accept will be set after the sale ends.' }] }).indexOf('Updated 0, skipped 1') > 0);
   test('payout page names the Monday-Sunday week', ops.payoutsPageHtml({ bounds: ending, summary: sheetSum }, 'admin', '').indexOf('Monday through Sunday') > 0);
   var opsNames = {};
