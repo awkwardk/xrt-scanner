@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const child_process = require('child_process');
 const access = require('./xrt-access');
+const ops = require('./xrt-seller-ops');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || '/data/xrt-data'; // Render persistent disk mounts at /data
@@ -254,7 +255,10 @@ const EBAY_SCOPES = access.ebayScopes(process.env, [
   'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly',
   'https://api.ebay.com/oauth/api_scope/sell.account',
   'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
-  'https://api.ebay.com/oauth/api_scope/sell.fulfillment'
+  'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
+  'https://api.ebay.com/oauth/api_scope/sell.marketing',
+  'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
+  'https://api.ebay.com/oauth/api_scope/sell.finances'
 ]);
 // Public base URL eBay uses to fetch our hosted photos for UploadSiteHostedPictures
 const EBAY_PHOTO_BASE = process.env.PUBLIC_BASE_URL || 'https://xrt-scanner.onrender.com';
@@ -1234,6 +1238,365 @@ function syncSoldPrices(callback){
   });
 }
 setInterval(function(){ syncSoldPrices(function(){}); }, 24 * 60 * 60 * 1000);
+
+var SELLER_SETTINGS_FILE = path.join(DATA_DIR, 'seller-settings.json');
+var ACTIVE_LISTINGS_FILE = path.join(DATA_DIR, 'active-listings.json');
+var ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
+var MARKDOWN_FILE = path.join(DATA_DIR, 'markdown-drafts.json');
+var PROMOTED_FILE = path.join(DATA_DIR, 'promoted-report.json');
+function readJsonFile(file, fallback){
+  try { if(fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch(e){}
+  return fallback;
+}
+function readSellerSettings(){
+  return ops.normalizeSettings(readJsonFile(SELLER_SETTINGS_FILE, null), { min_threshold: MIN_THRESHOLD });
+}
+function writeSellerSettings(settings){
+  var clean = ops.normalizeSettings(settings, { min_threshold: MIN_THRESHOLD });
+  fs.writeFileSync(SELLER_SETTINGS_FILE, JSON.stringify(clean, null, 2));
+  return clean;
+}
+function tokenMeta(){
+  var t = readEbayTokens() || {};
+  return { scope: t.scope || '', seller_ops_scopes: !!t.seller_ops_scopes };
+}
+function ebayJson(host, method, urlPath, token, bodyObj, callback){
+  var body = (bodyObj && method !== 'GET') ? JSON.stringify(bodyObj) : '';
+  var headers = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json', 'Content-Type': 'application/json' };
+  if(body) headers['Content-Length'] = Buffer.byteLength(body);
+  var req = https.request({ hostname: host, path: urlPath, method: method, headers: headers }, function(res){
+    var chunks = [];
+    res.on('data', function(c){ chunks.push(c); });
+    res.on('end', function(){
+      var buf = Buffer.concat(chunks);
+      if(buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b){
+        try { buf = require('zlib').gunzipSync(buf); } catch(e){}
+      }
+      var text = buf.toString('utf8');
+      var parsed = text;
+      if(text && (text.charAt(0) === '{' || text.charAt(0) === '[')){
+        try { parsed = JSON.parse(text); } catch(e){ parsed = text; }
+      }
+      callback(null, res.statusCode, parsed, res.headers);
+    });
+  });
+  req.on('error', function(e){ callback(e); });
+  if(body) req.write(body);
+  req.end();
+}
+function sellerClient(token){
+  return {
+    trading: function(name, xml, cb){ ebayTradingCall(name, xml, token, cb); },
+    rest: function(spec, cb){
+      var host = spec.host || 'api.ebay.com';
+      if(EBAY_ENVIRONMENT === 'sandbox' && host === 'api.ebay.com') host = 'api.sandbox.ebay.com';
+      ebayJson(host, spec.method || 'GET', spec.path, token, spec.method === 'GET' ? null : spec.body, cb);
+    }
+  };
+}
+function withSellerClient(cb){
+  getEbayToken(function(err, token){
+    if(err || !token){ cb(new Error('eBay is not connected')); return; }
+    cb(null, sellerClient(token));
+  });
+}
+function rememberActiveItems(items){
+  var prev = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] });
+  var known = {};
+  (prev.items || []).forEach(function(item){ if(item.itemId) known[item.itemId] = item.originalPrice || item.price; });
+  (items || []).forEach(function(item){
+    item.originalPrice = known[item.itemId] || item.price;
+    var folder = String(item.sku || '').split('-')[0];
+    if(!/^\d+$/.test(folder)) return;
+    try {
+      var rec = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'items', folder, 'listing.json'), 'utf8'));
+      var orig = rec.published_price || (rec.listing && rec.listing.ai_suggested_price);
+      if(orig > 0) item.originalPrice = orig;
+      if(rec.best_offer_accept_pct != null) item.best_offer_accept_pct = rec.best_offer_accept_pct;
+    } catch(e){}
+  });
+  var saved = { at: new Date().toISOString(), items: items };
+  try { fs.writeFileSync(ACTIVE_LISTINGS_FILE, JSON.stringify(saved, null, 2)); } catch(e){}
+  return saved;
+}
+function schedulePriceRevise(record){
+  if(!record || !record.ebay_item_id) return;
+  withSellerClient(function(err, client){
+    if(err) return;
+    var settings = readSellerSettings();
+    var cat = String(record.ebay_category_id || '');
+    var blocked = cat && settings.unsupported_categories.indexOf(cat) >= 0;
+    var quote = blocked ? null : ops.acceptPriceFor(record, settings);
+    var bin = record.listing && record.listing.suggested_price;
+    if(!(bin > 0)) return;
+    var xml = ops.revisePriceXml(record.ebay_item_id, bin, quote ? quote.amount : 0, 'FixedPriceItem', blocked);
+    client.trading('ReviseFixedPriceItem', xml, function(e, sc, body){
+      if(!e && ops.bestOfferUnsupported(body)){
+        if(cat && settings.unsupported_categories.indexOf(cat) < 0){
+          settings.unsupported_categories.push(cat);
+          try { writeSellerSettings(settings); } catch(w){}
+        }
+        client.trading('ReviseFixedPriceItem', ops.revisePriceXml(record.ebay_item_id, bin, 0, 'FixedPriceItem', true), function(){});
+        return;
+      }
+      if(e) console.log('[OFFER] price revise failed for item ' + record.ebay_item_id);
+    });
+  });
+}
+function applyAutoAcceptAll(cb){
+  cb = cb || function(){};
+  withSellerClient(function(err, client){
+    if(err){ cb(err); return; }
+    var settings = readSellerSettings();
+    ops.syncAutoAccept(client, settings, function(e2, result){
+      if(e2){ cb(e2); return; }
+      settings.unsupported_categories = result.unsupported || [];
+      try { writeSellerSettings(settings); } catch(w){}
+      if(result.items) rememberActiveItems(result.items);
+      cb(null, result);
+    });
+  });
+}
+function syncOrdersQuiet(cb){
+  cb = cb || function(){};
+  withSellerClient(function(err, client){
+    if(err){ cb(err); return; }
+    ops.pullOrders(client, function(e2, result){
+      if(e2){ cb(e2); return; }
+      if(result && result.reconnect){ cb(null, result); return; }
+      var prev = readJsonFile(ORDERS_FILE, { orders: [] });
+      var merged = ops.mergeOrders(prev.orders, result.orders);
+      var saved = { at: new Date().toISOString(), orders: merged };
+      try { fs.writeFileSync(ORDERS_FILE, JSON.stringify(saved, null, 2)); } catch(w){}
+      cb(null, saved);
+    });
+  });
+}
+function buildMarkdownNow(cb){
+  withSellerClient(function(err, client){
+    if(err){ cb(err); return; }
+    ops.pullActiveListings(client, function(e2, items){
+      if(e2){ cb(e2); return; }
+      var savedItems = rememberActiveItems(items);
+      ops.createMarkdownDrafts(client, savedItems.items, readSellerSettings(), Date.now(), function(e3, result){
+        if(e3){ cb(e3); return; }
+        if(!result.reconnect){
+          try { fs.writeFileSync(MARKDOWN_FILE, JSON.stringify({ drafts: result.drafts, built_at: new Date().toISOString() }, null, 2)); } catch(w){}
+        }
+        cb(null, result);
+      });
+    });
+  });
+}
+function weeklySellerOps(){
+  withSellerClient(function(err, client){
+    if(err) return;
+    ops.pullActiveListings(client, function(e2, items){
+      if(e2 || !items) return;
+      var prevItems = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] }).items || [];
+      var oldPrice = {};
+      prevItems.forEach(function(item){ oldPrice[item.itemId] = item.price; });
+      var saved = rememberActiveItems(items);
+      var changed = saved.items.filter(function(item){
+        return oldPrice[item.itemId] != null && Math.abs(oldPrice[item.itemId] - item.price) >= 0.01;
+      });
+      if(changed.length) ops.runBestOfferSync(changed, readSellerSettings(), client, function(){});
+      var state = readJsonFile(MARKDOWN_FILE, { built_at: 0 });
+      if(Date.now() - Date.parse(state.built_at || 0) > 6 * 86400000){
+        ops.createMarkdownDrafts(client, saved.items, readSellerSettings(), Date.now(), function(e3, result){
+          if(e3 || !result || result.reconnect) return;
+          try { fs.writeFileSync(MARKDOWN_FILE, JSON.stringify({ drafts: result.drafts, built_at: new Date().toISOString() }, null, 2)); } catch(w){}
+        });
+      }
+    });
+    var promo = readJsonFile(PROMOTED_FILE, {});
+    var staleReport = promo.pending || (Date.now() - Date.parse(promo.at || 0) > 6 * 86400000);
+    if(!staleReport) return;
+    ops.pullPromoted(client, promo.pending ? promo : null, Date.now(), function(e3, result){
+      if(e3 || !result) return;
+      try {
+        fs.writeFileSync(PROMOTED_FILE, JSON.stringify({
+          at: new Date().toISOString(), pending: !!result.pending, taskId: result.taskId || promo.taskId || '',
+          suggestions: result.suggestions || promo.suggestions || [], reconnect: !!result.reconnect
+        }, null, 2));
+      } catch(w){}
+    });
+  });
+}
+setInterval(function(){ syncOrdersQuiet(function(){}); }, 15 * 60 * 1000);
+setInterval(function(){ weeklySellerOps(); }, 6 * 60 * 60 * 1000);
+setTimeout(function(){ syncOrdersQuiet(function(){}); }, 2 * 60 * 1000);
+setTimeout(function(){ weeklySellerOps(); }, 5 * 60 * 1000);
+function buddyAuth(req, res){
+  var tok = access.backupTokenOk(req.headers.authorization || req.headers['x-backup-token'], process.env);
+  if(!tok.ok){ sendJSON(res, tok.status, { error: tok.error }); return false; }
+  return true;
+}
+function handleSellerOps(req, res){
+  var pathOnly = req.url.split('?')[0];
+  var query = require('url').parse(req.url, true).query;
+  if(req.method === 'GET' && pathOnly === '/api/ops/orders'){
+    if(!buddyAuth(req, res)) return true;
+    var feed = readJsonFile(ORDERS_FILE, { orders: [] });
+    sendJSON(res, 200, { orders: ops.ordersSince(feed.orders, query.since || ''), updated: feed.at || null });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/ops/payouts'){
+    if(!buddyAuth(req, res)) return true;
+    withSellerClient(function(err, client){
+      if(err){ sendJSON(res, 200, { success: false, error: 'eBay is not connected' }); return; }
+      ops.pullPayoutWeek(client, query.week || Date.now(), EBAY_ENVIRONMENT, function(e2, result){
+        if(e2){ sendJSON(res, 200, { success: false, error: 'Could not read payouts' }); return; }
+        if(result.reconnect){ sendJSON(res, 200, { success: false, reconnect: true, error: ops.reconnectNote(tokenMeta(), 'payouts') }); return; }
+        sendJSON(res, 200, { success: true, week: result.bounds.label, summary: result.summary });
+      });
+    });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/settings'){
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(ops.settingsPageHtml(readSellerSettings(), req.xrtRole || ''));
+    return true;
+  }
+  if(req.method === 'POST' && pathOnly === '/api/settings'){
+    parseBody(req, function(err, body){
+      if(err || !body){ sendJSON(res, 400, { success: false, error: 'Bad request' }); return; }
+      var saved = writeSellerSettings(body);
+      applyAutoAcceptAll(function(e2){ if(e2) console.log('[OFFER] active-listing update failed'); });
+      sendJSON(res, 200, { success: true, settings: saved });
+    });
+    return true;
+  }
+  if(req.method === 'POST' && pathOnly === '/api/best-offer/apply'){
+    applyAutoAcceptAll(function(err, result){
+      if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
+      sendJSON(res, 200, { success: true, updated: result.updated, skipped: result.skipped });
+    });
+    return true;
+  }
+  if(req.method === 'GET' && (pathOnly === '/stale-stock' || pathOnly === '/stale-stock.csv')){
+    function sendStale(saved){
+      var rows = ops.staleRows(saved.items || [], readSellerSettings(), Date.now());
+      if(pathOnly === '/stale-stock.csv'){
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="stale-stock.csv"' });
+        res.end(ops.staleCsv(rows));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(ops.stalePageHtml(rows, req.xrtRole || '', saved.at || ''));
+    }
+    if(query.refresh === '1'){
+      withSellerClient(function(err, client){
+        if(err){ sendStale(readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] })); return; }
+        ops.pullActiveListings(client, function(e2, items){
+          sendStale(e2 ? readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] }) : rememberActiveItems(items));
+        });
+      });
+    } else sendStale(readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] }));
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/orders'){
+    function sendOrders(saved){
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(ops.ordersPageHtml((saved && saved.orders) || [], req.xrtRole || ''));
+    }
+    if(query.refresh === '1') syncOrdersQuiet(function(err, saved){ sendOrders(saved || readJsonFile(ORDERS_FILE, { orders: [] })); });
+    else sendOrders(readJsonFile(ORDERS_FILE, { orders: [] }));
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/markdown'){
+    var note = ops.reconnectNote(tokenMeta(), 'markdown');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(ops.markdownPageHtml(readJsonFile(MARKDOWN_FILE, { drafts: [] }), req.xrtRole || '', note));
+    return true;
+  }
+  if(req.method === 'POST' && pathOnly === '/api/markdown/build'){
+    buildMarkdownNow(function(err, result){
+      if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
+      if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectNote(tokenMeta(), 'markdown') }); return; }
+      sendJSON(res, 200, { success: true, drafts: (result.drafts || []).length });
+    });
+    return true;
+  }
+  if(req.method === 'POST' && pathOnly === '/api/markdown/approve'){
+    parseBody(req, function(err, body){
+      if(err || !body){ sendJSON(res, 400, { success: false, error: 'Bad request' }); return; }
+      if(access.roleForPin(body.pin, process.env) !== 'admin'){
+        sendJSON(res, 403, { success: false, error: 'Enter Kendall\'s PIN to make this sale live.' });
+        return;
+      }
+      var state = readJsonFile(MARKDOWN_FILE, { drafts: [] });
+      var draft = null;
+      (state.drafts || []).forEach(function(d){ if(d.id === body.id) draft = d; });
+      if(!draft){ sendJSON(res, 404, { success: false, error: 'That draft is not here.' }); return; }
+      withSellerClient(function(e2, client){
+        if(e2){ sendJSON(res, 200, { success: false, error: e2.message }); return; }
+        ops.approveMarkdown(client, draft, Date.now(), function(e3, result){
+          if(e3){ sendJSON(res, 200, { success: false, error: e3.message }); return; }
+          if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectNote(tokenMeta(), 'markdown') }); return; }
+          if(!result || !result.live){ sendJSON(res, 200, { success: false, error: 'eBay did not schedule the sale.' }); return; }
+          draft.live = true;
+          draft.body = result.body;
+          try { fs.writeFileSync(MARKDOWN_FILE, JSON.stringify(state, null, 2)); } catch(w){}
+          (draft.body.selectedInventoryDiscounts[0].inventoryCriterion.listingIds || []).forEach(function(itemId){
+            var pct = parseFloat(draft.body.selectedInventoryDiscounts[0].discountBenefit.percentageOffItem);
+            var cached = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] });
+            (cached.items || []).forEach(function(item){
+              if(String(item.itemId) !== String(itemId)) return;
+              var bin = item.price * (100 - pct) / 100;
+              schedulePriceRevise({ ebay_item_id: item.itemId, ebay_category_id: item.categoryId, listing: { suggested_price: bin }, best_offer_accept_pct: item.best_offer_accept_pct });
+            });
+          });
+          sendJSON(res, 200, { success: true });
+        });
+      });
+    });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/payouts'){
+    var note = ops.reconnectNote(tokenMeta(), 'payouts');
+    withSellerClient(function(err, client){
+      if(err){
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(ops.payoutsPageHtml({ bounds: ops.weekBounds(query.week), summary: {} }, req.xrtRole || '', note || 'eBay is not connected'));
+        return;
+      }
+      ops.pullPayoutWeek(client, query.week || Date.now(), EBAY_ENVIRONMENT, function(e2, result){
+        var shown = result || { bounds: ops.weekBounds(query.week), summary: {} };
+        var extra = (result && result.reconnect) ? ops.reconnectNote(tokenMeta(), 'payouts') : note;
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(ops.payoutsPageHtml(shown, req.xrtRole || '', extra));
+      });
+    });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/promoted'){
+    var promoNote = ops.reconnectNote(tokenMeta(), 'promoted');
+    var trafficNote = ops.reconnectNote(tokenMeta(), 'traffic');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(ops.promotedPageHtml(readJsonFile(PROMOTED_FILE, {}), req.xrtRole || '', promoNote || trafficNote));
+    return true;
+  }
+  if(req.method === 'POST' && pathOnly === '/api/promoted/refresh'){
+    withSellerClient(function(err, client){
+      if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
+      var promo = readJsonFile(PROMOTED_FILE, {});
+      ops.pullPromoted(client, null, Date.now(), function(e2, result){
+        if(e2){ sendJSON(res, 200, { success: false, error: e2.message }); return; }
+        if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectNote(tokenMeta(), 'promoted') }); return; }
+        try {
+          fs.writeFileSync(PROMOTED_FILE, JSON.stringify({
+            at: new Date().toISOString(), pending: !!(result && result.pending), taskId: (result && result.taskId) || '',
+            suggestions: (result && result.suggestions) || []
+          }, null, 2));
+        } catch(w){}
+        sendJSON(res, 200, { success: true, pending: !!(result && result.pending) });
+      });
+    });
+    return true;
+  }
+  return false;
+}
 
 // Extract structured listing inputs from a spoken transcript. Everything is optional —
 // a sparse transcript simply yields fewer fields, never an error.
@@ -2467,6 +2830,8 @@ const server = http.createServer(function(req, res) {
     req.xrtRole = sess.role;
   }
 
+  if(handleSellerOps(req, res)) return;
+
   // ── SCANNER ROUTES ──
   if(req.method==='GET' && req.url==='/'){
     res.writeHead(200,{'Content-Type':'text/html'});
@@ -3301,6 +3666,7 @@ const server = http.createServer(function(req, res) {
     var pSku = pParts[3];
     parseBody(req, function(perr, parsed){
       if(perr || !parsed){ sendJSON(res,400,{success:false, error:'Bad request'}); return; }
+      var priceTouched = false;
       var pDir = path.join(DATA_DIR, 'items', String(pSku));
       var pLp = path.join(pDir, 'listing.json');
       if(!fs.existsSync(pLp)){ sendJSON(res,404,{success:false, error:'Listing not found for SKU ' + pSku}); return; }
@@ -3338,8 +3704,19 @@ const server = http.createServer(function(req, res) {
             } catch(e){ console.log('[ANSWER] SKU ' + pSku + ' ' + e.message); }
           }
           pRec.listing.suggested_price = np;
+          priceTouched = true;
         }
         console.log('[LISTING] SKU ' + pSku + ' price override' + (pPipe ? ' (' + pPipe + ')' : '') + ': $' + (oldp == null ? '?' : oldp) + ' → $' + np);
+      }
+      if(parsed.best_offer_pct !== undefined){
+        if(parsed.best_offer_pct === null || parsed.best_offer_pct === ''){
+          delete pRec.best_offer_accept_pct;
+        } else {
+          var offerPct = parseFloat(parsed.best_offer_pct);
+          if(isNaN(offerPct) || offerPct < 1 || offerPct > 99){ sendJSON(res,400,{success:false, error:'Auto-accept percent must be from 1 to 99'}); return; }
+          pRec.best_offer_accept_pct = offerPct;
+        }
+        priceTouched = true;
       }
       // CHANGE 1: editable Dimensions (box LxWxH). Stored on the listing and mirrored to the
       // shipping tier so it flows into the AddItem ShippingPackageDetails. Empty allowed.
@@ -3428,6 +3805,7 @@ const server = http.createServer(function(req, res) {
         var resp = {success:true, quantity: pRec.quantity, suggested_price: (pRec.listing && pRec.listing.suggested_price), photo_order: pRec.outputPhotos, item_specifics: (pRec.listing && pRec.listing.item_specifics), missing_specifics: pRec.missing_specifics, needs_specifics_review: pRec.needs_specifics_review, title: (pRec.listing && pRec.listing.title), condition_box: (pRec.listing && pRec.listing.condition_box), description_html: (pRec.listing && pRec.listing.description_html), ebay_category_id: pRec.ebay_category_id, ebay_category_name: pRec.ebay_category_name, category_confirmed: pRec.category_confirmed, box_dimensions: (pRec.listing && pRec.listing.box_dimensions)};
         if(extra){ Object.keys(extra).forEach(function(k){ resp[k] = extra[k]; }); }
         sendJSON(res, 200, resp);
+        if(priceTouched) schedulePriceRevise(pRec);
       }
       // Operator-triggered re-resolve: clicking a "(set)"/183446 category on /api/listings runs
       // the same progressive clean-query resolver (Error [87] prevention) used at publish time —
@@ -3573,7 +3951,7 @@ const server = http.createServer(function(req, res) {
       cbRes.on('end', function(){
         try { var j = JSON.parse(data);
           if(j.access_token){
-            writeEbayTokens({access_token:j.access_token, refresh_token:j.refresh_token||'', expires_at: Date.now()+((j.expires_in||7200)*1000), token_type:j.token_type||'Bearer'});
+            writeEbayTokens({access_token:j.access_token, refresh_token:j.refresh_token||'', expires_at: Date.now()+((j.expires_in||7200)*1000), token_type:j.token_type||'Bearer', scope: j.scope || '', seller_ops_scopes: true});
             res.writeHead(302, { Location: access.ebayReconnectedLocation(cbQuery.state), 'Cache-Control': 'no-store' });
             res.end();
           } else { res.writeHead(400,{'Content-Type':'text/html'}); res.end('<h2>Token exchange failed</h2><pre>'+String(data).slice(0,400)+'</pre>'); }
@@ -3950,13 +4328,14 @@ const server = http.createServer(function(req, res) {
     var listQuery = require('url').parse(req.url, true).query;
     var listings = loadListings();
     var reconnected = listQuery.ebay === 'reconnected';
+    var pageSettings = readSellerSettings();
     var listHeaders = { 'Content-Type':'text/html' };
     if(reconnected) listHeaders['Cache-Control'] = 'no-store';
     res.writeHead(200, listHeaders);
     if(listings.length === 0){
-      res.end('<html><body>' + access.ebayReconnectToastHtml(reconnected) + '<p style="font-family:sans-serif;padding:40px;color:#666;">No listings yet. Submit items via the processor app and they will appear here automatically.</p></body></html>');
+      res.end('<html><body style="font-family:sans-serif;padding:24px;">' + access.ebayReconnectToastHtml(reconnected) + ops.toolsNav(req.xrtRole || '') + '<p style="color:#666;">No listings yet. Submit items via the processor app and they will appear here automatically.</p></body></html>');
     } else {
-      res.end(generateListingsPage(listings, ebayStatus(), req.xrtRole, { reconnected: reconnected }));
+      res.end(generateListingsPage(listings, ebayStatus(), req.xrtRole, { reconnected: reconnected, settings: pageSettings }));
     }
     return;
   }
@@ -7302,7 +7681,12 @@ function buildAddItemXml(record, opts){
     + '<Description><![CDATA[' + desc + ']]></Description>'
     + '<PrimaryCategory><CategoryID>' + xmlEscape(categoryId) + '</CategoryID></PrimaryCategory>'
     + '<StartPrice currencyID="USD">' + xmlEscape(price) + '</StartPrice>'
-    + '<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>'
+    + (function(){
+        var autoAcceptNum = (opts && isFinite(parseFloat(opts.bestOfferAcceptPrice)) && parseFloat(opts.bestOfferAcceptPrice) > 0) ? (Math.round(parseFloat(opts.bestOfferAcceptPrice) * 100) / 100) : 0;
+        var bestBlock = '<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>';
+        if(autoAcceptNum > 0) bestBlock += '<ListingDetails><BestOfferAutoAcceptPrice currencyID="USD">' + autoAcceptNum.toFixed(2) + '</BestOfferAutoAcceptPrice></ListingDetails>';
+        return bestBlock;
+      })()
     + '<ConditionID>' + condId + '</ConditionID>'
     + '<ConditionDescription>' + xmlEscape(condDesc) + '</ConditionDescription>'
     + '<Country>US</Country>'
@@ -7912,20 +8296,24 @@ function createEbayListing(sku, callback, scheduleTime){
       }
       var policies = readEbayPolicies();
       var condFallbacks = [ 3000, 1000 ];                            // invalid condition -> 3000, then 1000
-      var condIdx = -1, titleTrunc = false, refreshed = false, triedPolicies = false, reviseId = null, triedLeafFallback = false;
+      var condIdx = -1, titleTrunc = false, refreshed = false, triedPolicies = false, reviseId = null, triedLeafFallback = false, skipAutoAccept = false;
       // Category + condition resolved via eBay APIs below (guarantees valid leaf + condition).
       var categoryId = listing.category_id || 183446;
       var forcedCondition = null; // from GetCategoryFeatures
       var meta = record.meta || {};
 
       function attempt(){
+        var sellerSettings = readSellerSettings();
+        var offerQuote = (!skipAutoAccept && sellerSettings.unsupported_categories.indexOf(String(categoryId)) < 0)
+          ? ops.acceptPriceFor(record, sellerSettings) : null;
         var opts = {
           pictureUrls: pictureUrls,
           categoryId: categoryId,
           conditionId: condIdx >= 0 ? condFallbacks[condIdx] : (forcedCondition || null),
           policies: policies,
           reviseItemId: reviseId,
-          scheduleTime: validScheduleTime
+          scheduleTime: validScheduleTime,
+          bestOfferAcceptPrice: offerQuote ? offerQuote.amount : 0
         };
         var xml = buildAddItemXml(record, opts);
         var callName = reviseId ? 'ReviseFixedPriceItem' : 'AddItem';
@@ -7967,6 +8355,18 @@ function createEbayListing(sku, callback, scheduleTime){
           }
           var msgs = parseEbayErrors(body);
           var blob = (msgs.join(' ') + ' ' + ebayErrorCodes(body).join(' ')).toLowerCase();
+          if(!skipAutoAccept && ops.bestOfferUnsupported(body)){
+            skipAutoAccept = true;
+            var offerCats = sellerSettings.unsupported_categories || [];
+            if(offerCats.indexOf(String(categoryId)) < 0){
+              offerCats.push(String(categoryId));
+              sellerSettings.unsupported_categories = offerCats;
+              try { writeSellerSettings(sellerSettings); } catch(offerErr){}
+            }
+            console.log('[EBAY] SKU ' + sku + ' category does not support auto-accept — listing without it');
+            attempt();
+            return;
+          }
           // Seller opted into business policies -> fetch policies and retry with SellerProfiles
           if((/business polic|opted in|seller profile|21919456/.test(blob)) && !triedPolicies){
             triedPolicies = true;
@@ -8479,7 +8879,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     var decline = listing.decline_price||Math.round(price*0.6);
     var skuStr = String(sku);
     var quantity = (r.quantity && r.quantity > 1) ? r.quantity : ((meta.quantity&&meta.quantity>1)?meta.quantity:1);
-    var threshold = r.threshold || 30;
+    var threshold = (pageOpts.settings && pageOpts.settings.min_threshold) || r.threshold || 30;
     var below = (r.belowThreshold) || (price > 0 && price < threshold);
     var partsRepair = r.partsRepair || listing.parts_repair;
     // BUG 2: detect listings with no recorded weight so we can offer manual entry
@@ -8689,6 +9089,8 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
       +'<div style="background:#f5f5f5;border-bottom:1px solid #ddd;padding:8px 16px;font-size:12.5px;color:#444;display:flex;flex-wrap:wrap;gap:6px 18px;">'
       +'<span><b>Suggest:</b> $<span id="sug_'+skuStr+'" onclick="editSuggest(\''+skuStr+'\')" style="cursor:pointer;border-bottom:1px dashed #1565c0;color:#1565c0;" title="Click to edit listing price">'+suggest+'</span> <span id="sugmsg_'+skuStr+'" style="font-weight:bold;"></span></span>'
       +'<input id="why_'+skuStr+'" placeholder="why? (optional)" style="width:150px;padding:4px 6px;border:1px solid #ccc;border-radius:4px;font-size:12px;">'
+      +(function(){ var q = ops.acceptPriceFor(r, pageOpts.settings || readSellerSettings()); return q ? '<span><b>Auto-accept:</b> $'+q.amount.toFixed(2)+(q.source==='item'?' (this item)':'')+'</span>' : ''; })()
+      +(role==='admin' ? '<input id="bopct_'+skuStr+'" placeholder="this item %" title="Blank uses the Settings percent" style="width:100px;padding:4px 6px;border:1px solid #ccc;border-radius:4px;font-size:12px;" onblur="saveOfferPct(\''+skuStr+'\')">' : '')
       +(listing.price_note ? '<span style="flex:1 0 100%;color:#555;"><b>Price note:</b> '+String(listing.price_note).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')+'</span>' : '')
       +auditBadgeHtml(r)
       +access.graderBadgeHtml(access.gradeAiPrice(r, answerRows))
@@ -8771,6 +9173,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function saveWeight(sku){var lb=document.getElementById("wtlb_"+sku);var oz=document.getElementById("wtoz_"+sku);var msg=document.getElementById("wtmsg_"+sku);var L=lb?parseInt(lb.value,10):0;if(isNaN(L))L=0;var O=oz?parseFloat(oz.value):0;if(isNaN(O))O=0;if(L<0||O<0||(L===0&&O===0)){if(msg){msg.style.color="#c62828";msg.textContent="Enter lb and/or oz";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/set-weight",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:parseInt(sku,10),lbs:L,oz:O})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713 Packed: "+d.final_lbs+"lb "+d.final_oz+"oz | Box: "+d.box_size;}setTimeout(function(){location.reload();},1200);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function applyPkgLabels(sku,d){var sp=document.getElementById("ship_"+sku);if(sp&&d.shipping_policy){sp.textContent=d.shipping_policy;if(d.manual){var mk=document.createElement("span");mk.style.color="#2e7d32";mk.style.fontWeight="bold";mk.textContent=" (actual pkg)";sp.appendChild(mk);}}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions){dm.textContent=d.box_dimensions;}var pk=document.getElementById("mppkg_"+sku);if(pk){if(d.manual){pk.innerHTML="&#128230; Actual Pkg: "+d.pkg_label;pk.style.display="";}else{pk.style.display="none";}}}function savePackage(sku){var g=function(id){var e=document.getElementById(id+"_"+sku);return e?e.value:"";};var msg=document.getElementById("mpmsg_"+sku);var body={sku:parseInt(sku,10),lbs:g("mplb"),oz:g("mpoz"),length:g("mpl"),width:g("mpw"),height:g("mph")};var neg=["lbs","oz","length","width","height"].some(function(k){var v=parseFloat(body[k]);return !isNaN(v)&&v<0;});if(neg){if(msg){msg.style.color="#c62828";msg.textContent="Values must be positive";}return;}if(msg){msg.style.color="#555";msg.textContent="Saving...";}fetch("/api/set-package",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent=d.manual_package?"Saved - overriding padding":"Cleared - automatic padding restored";}applyPkgLabels(sku,d);setTimeout(function(){location.reload();},1000);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function clearPackage(sku){["mplb","mpoz","mpl","mpw","mph"].forEach(function(p){var e=document.getElementById(p+"_"+sku);if(e)e.value="";});savePackage(sku);}'
+    +'function saveOfferPct(sku){var el=document.getElementById("bopct_"+sku);if(!el)return;var raw=String(el.value||"").trim();var body={best_offer_pct:raw===""?null:parseFloat(raw)};fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){el.style.borderColor=(d&&d.success)?"#2e7d32":"#c62828";}).catch(function(){el.style.borderColor="#c62828";});}'
     +'function editSuggest(sku){var span=document.getElementById("sug_"+sku);if(!span||span.dataset.editing)return;span.dataset.editing="1";var cur=parseFloat(span.textContent)||0;var inp=document.createElement("input");inp.type="number";inp.min="0";inp.step="0.01";inp.value=cur;inp.style.cssText="width:80px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=parseFloat(inp.value);var msg=document.getElementById("sugmsg_"+sku);if(isNaN(nv)||nv<=0){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="invalid";}return;}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({suggest_price:nv,reason:(document.getElementById("why_"+sku)||{}).value||""})}).then(function(r){return r.json();}).then(function(d){if(d.success){span.textContent=(d.suggested_price!=null?d.suggested_price:nv);if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},1500);}if(window.refreshListingAudit)refreshListingAudit(sku);}else{span.textContent=cur;if(msg){msg.style.color="#c62828";msg.textContent=d.error||"failed";}}span.removeAttribute("data-editing");}).catch(function(){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="error";}});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.textContent=cur;span.removeAttribute("data-editing");}});}'
     +'function deletePhoto(sku,name,btn){if(!confirm("Delete this photo from the listing?"))return;fetch("/api/listings/"+sku+"/photo/"+encodeURIComponent(name),{method:"DELETE"}).then(function(r){return r.json();}).then(function(d){if(d.success){var t=btn.parentNode;if(t&&t.parentNode){t.parentNode.removeChild(t);}}else{alert("Delete failed: "+(d.error||"unknown"));}}).catch(function(){alert("Network error deleting photo.");});}'
     +'function saveQty(sku){var inp=document.getElementById("qty_"+sku);var msg=document.getElementById("qtymsg_"+sku);var v=inp?parseInt(inp.value,10):NaN;if(isNaN(v)||v<1||v>99){if(msg){msg.style.color="#c62828";msg.textContent="1-99 only";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({quantity:v})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
@@ -8839,6 +9242,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +(role === 'admin' ? '<button onclick="clearAll()" style="padding:8px 16px;background:#ff1744;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;">Clear All</button>' : '')
     +'</div>'
     +'</div>'
+    +ops.toolsNav(role)
     +ebayBar
     +(listings.some(function(x){ return !x.ebay_item_id; }) ?
        '<div id="bulkBar" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:#fff;border:1px solid #ddd;border-radius:6px;padding:10px 16px;margin-bottom:14px;">'

@@ -2079,6 +2079,48 @@ section('ACCESS, BACKUP, LEARNING');
   test('authorize URL sends the RuName and the return path', auth.indexOf('redirect_uri=Kendall-XRT-PRD') > 0 && auth.indexOf('state=' + encodeURIComponent('/api/listings')) > 0);
 })();
 
+section('SELLER OPS — settings, offers, markdowns, payouts');
+(function(){
+  var ops = require('./xrt-seller-ops');
+  var settings = ops.defaultSettings({ min_threshold: 30 });
+  test('default auto-accept is 80 percent', settings.best_offer_accept_pct === 80 && ops.normalizeSettings({}).best_offer_accept_pct === 80 && settings.floor_pct === 40 && settings.min_threshold === 30 && settings.markdown_tiers.length === 4 && settings.markdown_tiers[3].action === 'decide');
+  var globalOffer = ops.acceptPriceFor({ listing: { suggested_price: 100 } }, settings);
+  var itemOffer = ops.acceptPriceFor({ listing: { suggested_price: 100 }, best_offer_accept_pct: 70 }, settings);
+  test('auto-accept follows the setting and a per-item override', globalOffer.amount === 80 && itemOffer.amount === 70 && itemOffer.source === 'item');
+  test('offer xml never sets an auto-decline price', ops.bestOfferXml(85).indexOf('BestOfferAutoAcceptPrice') > 0 && ops.bestOfferXml(85).indexOf('MinimumBestOfferPrice') < 0 && ops.revisePriceXml('9', 100, 85, 'FixedPriceItem').indexOf('<StartPrice') > 0);
+  var now = Date.parse('2026-11-26T18:00:00.000Z');
+  var rows = ops.staleRows([
+    { itemId: '1', title: 'New', price: 10, quantity: 1, watchers: 0, startTime: new Date(now - 2 * 86400000).toISOString() },
+    { itemId: '2', title: 'Week two', price: 40, quantity: 1, watchers: 3, startTime: new Date(now - 10 * 86400000).toISOString() },
+    { itemId: '3', title: 'Old', price: 40, quantity: 2, watchers: 1, startTime: new Date(now - 40 * 86400000).toISOString() }
+  ], settings, now);
+  test('stale buckets follow the markdown tiers', rows[0].action === 'decide' && /25% off/.test(rows[1].bucket) && rows[2].bucket.indexOf('New') === 0 && ops.staleCsv(rows).indexOf('Week two') > 0);
+  var plan = ops.markdownPlan([
+    { itemId: '2', title: 'Week two', price: 100, originalPrice: 100, startTime: new Date(now - 10 * 86400000).toISOString() },
+    { itemId: '3', title: 'Old', price: 80, originalPrice: 80, startTime: new Date(now - 40 * 86400000).toISOString() },
+    { itemId: '4', title: 'Too cheap', price: 32, originalPrice: 100, startTime: new Date(now - 16 * 86400000).toISOString() }
+  ], settings, now);
+  test('markdown drafts skip the decide list and the floor', plan.decide.length === 1 && plan.groups['25'] && plan.groups['25'][0].itemId === '2' && plan.held.length === 1);
+  var body = ops.draftBodies(plan, now)[0];
+  test('a markdown is created as a draft', body.promotionStatus === 'DRAFT' && body.selectedInventoryDiscounts[0].discountBenefit.percentageOffItem === '25');
+  test('approval is what schedules the sale', ops.liveMarkdownBody(body, now).promotionStatus === 'SCHEDULED');
+  test('eBay percent steps are used', ops.snapMarkdownPercent(27) === 25 && ops.snapMarkdownPercent(45) === 45);
+  var money = ops.summarizeWeek(
+    [{ payoutStatus: 'SUCCEEDED', amount: { value: '50.00' } }],
+    [{ transactionType: 'SHIPPING_LABEL', amount: { value: '4.00' } }, { transactionType: 'NON_SALE_CHARGE', feeType: 'AD_FEE', amount: { value: '2.00' } }, { transactionType: 'REFUND', amount: { value: '9.00' } }]
+  );
+  test('payout summary separates labels, ads, and refunds', money.payouts === 50 && money.labels === 4 && money.ad_fees === 2 && money.refunds === 9 && /Seller Hub/.test(money.verify));
+  var packed = ops.ordersFromFulfillment({ orders: [{ orderId: '9', creationDate: '2026-11-26T00:00:00.000Z', lineItems: [{ title: 'Dock', sku: '4', lineItemCost: { value: '22.00' }, lineItemFulfillmentInstructions: { shipByDate: '2026-11-27T00:00:00.000Z' } }] }] });
+  test('an order keeps the ship-by date', packed[0].title === 'Dock' && packed[0].shipBy.indexOf('2026-11-27') === 0 && packed[0].price === 22);
+  var ads = ops.suggestAdChanges([{ itemId: '5', title: 'Mouse', ad_fees: 0, attributed_sales: 30, ad_rate: 5 }]);
+  test('ad suggestions are never applied', ads[0].apply === false && /No change/.test(ads[0].text));
+  test('missing scopes ask for a reconnect', /Reconnect eBay/.test(ops.reconnectNote({ scope: '' }, 'payouts')) && ops.reconnectNote({ scope: 'sell.finances' }, 'payouts') === '');
+  test('staff can read settings but not the editor', ops.settingsPageHtml(settings, 'staff').indexOf('Only Kendall can change') > 0 && ops.settingsPageHtml(settings, 'admin').indexOf('Save settings') > 0);
+  var rehearsal = ops.rehearse(now);
+  test('mock eBay run updates offers, drafts a sale, and does not touch ads', rehearsal.done && rehearsal.problems.length === 0 && rehearsal.offer.updated === 2 && rehearsal.approved.live === true && rehearsal.promoted.suggestions[0].apply === false);
+  test('seller tools are wired and payouts use the backup token', has("'/settings'") && has("'/api/ops/orders'") && has("'/api/ops/payouts'") && has('sell.marketing') && has('sell.analytics.readonly') && has('sell.finances') && has('BestOfferAutoAcceptPrice') && !has('sell/negotiation') && !has('<MinimumBestOfferPrice'));
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});
