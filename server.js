@@ -1344,19 +1344,21 @@ function schedulePriceRevise(record){
     });
   });
 }
-function recordOfferRun(client, result, cb){
+function saveOfferStatus(run){
+  try { fs.writeFileSync(OFFER_RUN_FILE, JSON.stringify(ops.publicOfferStatus(run), null, 2)); } catch(e){
+    console.log('[OFFER] auto-accept: failed — could not save the status file');
+  }
+}
+function recordOfferRun(client, result, run, cb){
+  if(typeof run === 'function'){ cb = run; run = ops.beginOfferRun(); }
+  run = run || ops.beginOfferRun();
+  cb = cb || function(){};
   var waiting = (result.skipped || []).filter(function(row){ return row.kind === 'sale'; });
   function save(saleEnd){
     if(waiting.length) ops.attachSaleRetry(result.skipped, saleEnd, Date.now());
-    var run = {
-      at: new Date().toISOString(),
-      updated: result.updated || 0,
-      skipped: result.skipped || [],
-      waiting: (result.skipped || []).filter(function(row){ return row.kind === 'sale'; }),
-      retryAfter: saleEnd || ((result.skipped || []).filter(function(row){ return row.kind === 'sale'; })[0] || {}).retryAfter || ''
-    };
-    try { fs.writeFileSync(OFFER_RUN_FILE, JSON.stringify(run, null, 2)); } catch(e){}
-    console.log(ops.offerRunLine(run));
+    ops.finishOfferRun(run, result, 'finished');
+    saveOfferStatus(run);
+    console.log(ops.offerRunLine(result));
     cb(null, run);
   }
   if(!waiting.length || !client){ save(''); return; }
@@ -1365,29 +1367,66 @@ function recordOfferRun(client, result, cb){
     method: 'GET',
     path: '/sell/marketing/v1/promotion?marketplace_id=EBAY_US&promotion_status=RUNNING&limit=200'
   }, function(err, status, body){
+    if(err) console.log('[OFFER] auto-accept: failed — could not read the sale end date');
     var list = body && (body.promotions || []);
     save(ops.storeSaleEnd(list, Date.now()));
   });
 }
 function applyAutoAcceptAll(cb){
   cb = cb || function(){};
+  var run = ops.beginOfferRun();
+  saveOfferStatus(run);
+  console.log('[OFFER] auto-accept run requested');
   withSellerClient(safeJob('[OFFER] save', function(err, client){
     if(err || !client){
-      console.log('[OFFER] auto-accept: failed — ' + ((err && err.message) || 'eBay is not connected'));
-      cb(err || new Error('eBay is not connected'));
+      var message = (err && err.message) || 'eBay is not connected';
+      console.log('[OFFER] auto-accept: failed — ' + message);
+      run.state = 'failed';
+      run.error = message;
+      run.finished_at = new Date().toISOString();
+      saveOfferStatus(run);
+      cb(err || new Error(message));
       return;
     }
-    var settings = readSellerSettings();
-    ops.syncAutoAccept(client, settings, safeJob('[OFFER] save', function(e2, result){
-      if(e2){
-        console.log('[OFFER] auto-accept: failed — ' + (e2.message || 'could not read listings'));
-        cb(e2);
+    ops.pullActiveListings(client, safeJob('[OFFER] save', function(e2, items){
+      if(e2 || !items){
+        var message = (e2 && e2.message) || 'could not read listings';
+        console.log('[OFFER] auto-accept: failed — ' + message);
+        run.state = 'failed';
+        run.error = message;
+        run.finished_at = new Date().toISOString();
+        saveOfferStatus(run);
+        cb(e2 || new Error(message));
         return;
       }
-      settings.unsupported_categories = result.unsupported || [];
-      try { writeSellerSettings(settings); } catch(w){}
-      if(result.items) rememberActiveItems(result.items);
-      recordOfferRun(client, result, function(e3, run){ cb(null, run || result); });
+      run.state = 'running';
+      run.total = items.length;
+      saveOfferStatus(run);
+      console.log(ops.offerStartLine(items.length));
+      var settings = readSellerSettings();
+      ops.runBestOfferSync(items, settings, client, function(e3, result){
+        if(e3 || !result){
+          var message = (e3 && e3.message) || 'auto-accept stopped';
+          console.log('[OFFER] auto-accept: failed — ' + message);
+          run.state = 'failed';
+          run.error = message;
+          run.finished_at = new Date().toISOString();
+          saveOfferStatus(run);
+          cb(e3 || new Error(message));
+          return;
+        }
+        result.items = items;
+        settings.unsupported_categories = result.unsupported || [];
+        try { writeSellerSettings(settings); } catch(w){ console.log('[OFFER] auto-accept: failed — could not save settings'); }
+        try { rememberActiveItems(items); } catch(w){}
+        recordOfferRun(client, result, run, function(){ cb(null, run); });
+      }, function(snap){
+        if(!snap || !snap.last) return;
+        if(ops.advanceOfferRun(run, snap.last.ok ? { ok: true } : snap.last)){
+          console.log(ops.offerProgressLine(snap.done, snap.total));
+          saveOfferStatus(run);
+        }
+      });
     }));
   }));
 }
@@ -1497,6 +1536,11 @@ function buddyAuth(req, res){
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
   var query = require('url').parse(req.url, true).query;
+  if(req.method === 'GET' && pathOnly === '/api/ops/offer-status'){
+    if(!buddyAuth(req, res)) return true;
+    sendJSON(res, 200, ops.publicOfferStatus(readJsonFile(OFFER_RUN_FILE, null)));
+    return true;
+  }
   if(req.method === 'GET' && pathOnly === '/api/ops/orders'){
     if(!buddyAuth(req, res)) return true;
     var feed = readJsonFile(ORDERS_FILE, { orders: [] });
@@ -7545,11 +7589,18 @@ function ebayTradingCall(callName, xmlBody, token, callback){
       'Content-Length': Buffer.byteLength(xmlBody)
     }
   };
+  var finished = false;
+  function done(err, status, data){
+    if(finished) return;
+    finished = true;
+    callback(err, status, data);
+  }
   var req = https.request(options, function(res){
     var data = ''; res.on('data', function(c){ data += c; });
-    res.on('end', function(){ callback(null, res.statusCode, data); });
+    res.on('end', function(){ done(null, res.statusCode, data); });
   });
-  req.on('error', function(e){ callback(e); });
+  if(typeof req.setTimeout === 'function') req.setTimeout(45000, function(){ req.destroy(); done(new Error('eBay took too long')); });
+  req.on('error', function(e){ done(e); });
   req.write(xmlBody); req.end();
 }
 

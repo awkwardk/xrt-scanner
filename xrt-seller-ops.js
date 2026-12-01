@@ -538,6 +538,83 @@ function offerRunLine(result){
   var tail = parts.length ? ' (' + parts.join('; ') + ')' : '';
   return '[OFFER] auto-accept: updated ' + (result.updated || 0) + ', skipped ' + ((result.skipped || []).length) + tail;
 }
+function offerStartLine(total){
+  return '[OFFER] auto-accept run started: ' + total + ' active listings';
+}
+function offerProgressLine(done, total){
+  return '[OFFER] auto-accept progress: ' + done + ' of ' + total;
+}
+function beginOfferRun(){
+  return {
+    state: 'starting',
+    started_at: new Date().toISOString(),
+    finished_at: '',
+    total: 0,
+    done: 0,
+    updated: 0,
+    skipped: 0,
+    skipped_by_reason: {},
+    failed: [],
+    waiting: [],
+    error: ''
+  };
+}
+function advanceOfferRun(run, row){
+  run.done += 1;
+  if(row && row.ok){
+    run.updated += 1;
+  } else if(row){
+    run.skipped += 1;
+    var reason = row.reason || 'unknown';
+    run.skipped_by_reason[reason] = (run.skipped_by_reason[reason] || 0) + 1;
+    if(row.kind === 'sale'){
+      run.waiting.push({ itemId: String(row.itemId || ''), retryAfter: row.retryAfter || '', reason: reason });
+    } else if(row.kind !== 'category' && run.failed.length < 8){
+      run.failed.push({ itemId: String(row.itemId || ''), message: String(reason).slice(0, 180) });
+    }
+  }
+  return run.done > 0 && run.done % 25 === 0;
+}
+function finishOfferRun(run, result, state){
+  run.state = state || 'finished';
+  run.finished_at = new Date().toISOString();
+  if(result){
+    run.updated = result.updated || 0;
+    run.skipped = (result.skipped || []).length;
+    run.done = run.total || (run.updated + run.skipped);
+    run.skipped_by_reason = {};
+    run.failed = [];
+    run.waiting = [];
+    (result.skipped || []).forEach(function(row){
+      var reason = row.reason || 'unknown';
+      run.skipped_by_reason[reason] = (run.skipped_by_reason[reason] || 0) + 1;
+      if(row.kind === 'sale') run.waiting.push({ itemId: String(row.itemId || ''), retryAfter: row.retryAfter || '', reason: reason });
+      else if(row.kind !== 'category' && run.failed.length < 8) run.failed.push({ itemId: String(row.itemId || ''), message: String(reason).slice(0, 180) });
+    });
+  }
+  return run;
+}
+function publicOfferStatus(run){
+  run = run || {};
+  return {
+    state: run.state || 'idle',
+    started_at: run.started_at || '',
+    finished_at: run.finished_at || '',
+    total: run.total || 0,
+    done: run.done || 0,
+    updated: run.updated || 0,
+    skipped: run.skipped || 0,
+    skipped_by_reason: run.skipped_by_reason || {},
+    failed: (run.failed || []).slice(0, 8).map(function(row){
+      return { itemId: String(row.itemId || ''), message: String(row.message || '').slice(0, 180) };
+    }),
+    waiting: (run.waiting || []).slice(0, 50).map(function(row){
+      return { itemId: String(row.itemId || ''), retryAfter: row.retryAfter || '', reason: row.reason || '' };
+    }),
+    waiting_count: (run.waiting || []).length,
+    error: run.error || ''
+  };
+}
 function storeSaleEnd(promotions, now){
   var latest = 0;
   var t = now || Date.now();
@@ -601,10 +678,15 @@ function parseActiveXml(xml){
   return { ok: true, items: items, page: page, pages: pages };
 }
 
-function runBestOfferSync(items, settings, client, cb){
+function runBestOfferSync(items, settings, client, cb, onProgress){
   settings = normalizeSettings(settings);
   var unsupported = settings.unsupported_categories.slice();
   var i = 0, updated = 0, skipped = [];
+  function report(row){
+    if(typeof onProgress !== 'function') return;
+    try { onProgress({ total: items.length, done: updated + skipped.length, updated: updated, skipped: skipped.length, last: row || null }); }
+    catch(e){}
+  }
   function next(){
     if(i >= items.length){
       cb(null, { updated: updated, skipped: skipped, unsupported: unsupported });
@@ -613,7 +695,9 @@ function runBestOfferSync(items, settings, client, cb){
     var item = items[i++];
     var cat = String(item.categoryId || '');
     if(cat && unsupported.indexOf(cat) >= 0){
-      skipped.push({ itemId: item.itemId, reason: 'category does not support auto-accept' });
+      var known = { itemId: item.itemId, kind: 'category', reason: 'category does not support auto-accept' };
+      skipped.push(known);
+      report(known);
       next();
       return;
     }
@@ -623,23 +707,41 @@ function runBestOfferSync(items, settings, client, cb){
       best_offer_accept_pct: item.best_offer_accept_pct,
       listing: { suggested_price: item.price }
     }, settings);
-    if(!quote){ skipped.push({ itemId: item.itemId, reason: 'no price' }); next(); return; }
+    if(!quote){
+      var missing = { itemId: item.itemId, kind: 'other', reason: 'no price' };
+      skipped.push(missing);
+      report(missing);
+      next();
+      return;
+    }
     var xml = reviseAutoAcceptXml(item.itemId, quote.amount, item.listingType);
     client.trading(reviseCallName(item.listingType), xml, function(err, status, body){
-      if(err){ skipped.push({ itemId: item.itemId, reason: err.message || 'network' }); next(); return; }
+      var row;
+      if(err){
+        row = { itemId: item.itemId, kind: 'other', reason: err.message || 'network' };
+        skipped.push(row);
+        report(row);
+        next();
+        return;
+      }
       var verdict = classifyRevise(body);
       if(verdict.kind === 'category'){
         if(cat && unsupported.indexOf(cat) < 0) unsupported.push(cat);
-        skipped.push({ itemId: item.itemId, kind: 'category', reason: verdict.reason });
+        row = { itemId: item.itemId, kind: 'category', reason: verdict.reason };
+        skipped.push(row);
+        report(row);
         next();
         return;
       }
       if(verdict.kind !== 'ok'){
-        skipped.push({ itemId: item.itemId, kind: verdict.kind, reason: verdict.reason });
+        row = { itemId: item.itemId, kind: verdict.kind, reason: verdict.reason };
+        skipped.push(row);
+        report(row);
         next();
         return;
       }
       updated++;
+      report({ itemId: item.itemId, ok: true });
       next();
     });
   }
@@ -1018,6 +1120,12 @@ module.exports = {
   inPacificWeek: inPacificWeek,
   classifyRevise: classifyRevise,
   offerRunLine: offerRunLine,
+  offerStartLine: offerStartLine,
+  offerProgressLine: offerProgressLine,
+  beginOfferRun: beginOfferRun,
+  advanceOfferRun: advanceOfferRun,
+  finishOfferRun: finishOfferRun,
+  publicOfferStatus: publicOfferStatus,
   offerRunHtml: offerRunHtml,
   storeSaleEnd: storeSaleEnd,
   attachSaleRetry: attachSaleRetry,
