@@ -2119,6 +2119,29 @@ section('SELLER OPS — settings, offers, markdowns, payouts');
   var rehearsal = ops.rehearse(now);
   test('mock eBay run updates offers, drafts a sale, and does not touch ads', rehearsal.done && rehearsal.problems.length === 0 && rehearsal.offer.updated === 2 && rehearsal.approved.live === true && rehearsal.promoted.suggestions[0].apply === false);
   test('seller tools are wired and payouts use the backup token', has("'/settings'") && has("'/api/ops/orders'") && has("'/api/ops/payouts'") && has('sell.marketing') && has('sell.analytics.readonly') && has('sell.finances') && has('BestOfferAutoAcceptPrice') && !has('sell/negotiation') && !has('<MinimumBestOfferPrice'));
+  var ending = ops.weekBounds('2026-11-29');
+  var sheet = [
+    { payoutStatus: 'SUCCEEDED', payoutDate: '2026-11-22T18:00:00.000Z', amount: { value: '1725.00' } },
+    { payoutStatus: 'SUCCEEDED', payoutDate: '2026-11-24T18:00:00.000Z', amount: { value: '83.71' } },
+    { payoutStatus: 'SUCCEEDED', payoutDate: '2026-11-30T05:00:00.000Z', amount: { value: '1800.00' } }
+  ].filter(function(p){ return ops.inPacificWeek(p.payoutDate, ending); });
+  var sheetSum = ops.summarizeWeek(sheet, [{ transactionType: 'NON_SALE_CHARGE', feeType: 'EXPRESS_PAYOUT_FEE', transactionDate: '2026-11-30T05:00:00.000Z', amount: { value: '2.00' } }]);
+  test('payout week is Monday through Sunday and keeps the Sunday payout', ending.label === '2026-11-29' && ending.startYmd === '2026-11-23' && sheet.length === 2 && sheetSum.payouts === 1883.71 && sheetSum.non_sale === 2 && ops.weekBounds('2026-11-24').label === '2026-11-29');
+  test('a date in the next week is not pulled backward', ops.weekBounds('2026-11-30').label === '2026-12-06');
+  var onPayout = ops.summarizeWeek([{ payoutStatus: 'SUCCEEDED', amount: { value: '1800.00' }, fees: [{ feeType: 'EXPRESS_PAYOUT_FEE', amount: { value: '2.00' } }] }], []);
+  test('instant payout fee is counted with the payout', onPayout.payouts === 1800 && onPayout.non_sale === 2);
+  var saleXml = '<Ack>Failure</Ack><Errors><ErrorCode>21916664</ErrorCode><ShortMessage>The price for this item cannot be updated since it is a part of a sale</ShortMessage></Errors>';
+  var saleVerdict = ops.classifyRevise(saleXml);
+  test('a markdown sale is retried later instead of treated as done', saleVerdict.kind === 'sale' && /after the sale ends/.test(saleVerdict.reason));
+  var held = [{ itemId: '55', kind: 'sale', reason: 'x' }];
+  ops.attachSaleRetry(held, '2026-12-04T07:00:00.000Z', Date.parse('2026-12-01T00:00:00.000Z'));
+  test('sale items wait until the sale end date', held[0].retryAfter.indexOf('2026-12-04') === 0 && /2026-12-04/.test(held[0].reason));
+  var offerXml = ops.reviseAutoAcceptXml('55', 80, 'FixedPriceItem');
+  test('auto-accept turns Best Offer on and uses ReviseItem', offerXml.indexOf('<ReviseItemRequest') > 0 && offerXml.indexOf('<BestOfferEnabled>true</BestOfferEnabled>') > 0 && offerXml.indexOf('MinimumBestOfferPrice') < 0 && offerXml.indexOf('ReviseFixedPriceItem') < 0);
+  var line = ops.offerRunLine({ updated: 3, skipped: [{ reason: 'In a markdown sale. Auto-accept will be set after the sale ends.' }, { reason: 'In a markdown sale. Auto-accept will be set after the sale ends.' }] });
+  test('each auto-accept run logs updated and skipped counts', line === '[OFFER] auto-accept: updated 3, skipped 2 (2 In a markdown sale. Auto-accept will be set after the sale ends.)');
+  test('settings shows the last auto-accept run', ops.settingsPageHtml(settings, 'admin', { at: '2026-12-01T04:36:00.000Z', updated: 0, skipped: [{ reason: 'In a markdown sale. Auto-accept will be set after the sale ends.' }] }).indexOf('Updated 0, skipped 1') > 0);
+  test('payout page names the Monday-Sunday week', ops.payoutsPageHtml({ bounds: ending, summary: sheetSum }, 'admin', '').indexOf('Monday through Sunday') > 0);
 })();
 
 section('SYNTAX CHECK');

@@ -1244,6 +1244,7 @@ var ACTIVE_LISTINGS_FILE = path.join(DATA_DIR, 'active-listings.json');
 var ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 var MARKDOWN_FILE = path.join(DATA_DIR, 'markdown-drafts.json');
 var PROMOTED_FILE = path.join(DATA_DIR, 'promoted-report.json');
+var OFFER_RUN_FILE = path.join(DATA_DIR, 'offer-run.json');
 function readJsonFile(file, fallback){
   try { if(fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch(e){}
   return fallback;
@@ -1343,17 +1344,72 @@ function schedulePriceRevise(record){
     });
   });
 }
+function recordOfferRun(client, result, cb){
+  var waiting = (result.skipped || []).filter(function(row){ return row.kind === 'sale'; });
+  function save(saleEnd){
+    if(waiting.length) ops.attachSaleRetry(result.skipped, saleEnd, Date.now());
+    var run = {
+      at: new Date().toISOString(),
+      updated: result.updated || 0,
+      skipped: result.skipped || [],
+      waiting: (result.skipped || []).filter(function(row){ return row.kind === 'sale'; }),
+      retryAfter: saleEnd || ((result.skipped || []).filter(function(row){ return row.kind === 'sale'; })[0] || {}).retryAfter || ''
+    };
+    try { fs.writeFileSync(OFFER_RUN_FILE, JSON.stringify(run, null, 2)); } catch(e){}
+    console.log(ops.offerRunLine(run));
+    cb(null, run);
+  }
+  if(!waiting.length || !client){ save(''); return; }
+  client.rest({
+    host: 'api.ebay.com',
+    method: 'GET',
+    path: '/sell/marketing/v1/promotion?marketplace_id=EBAY_US&promotion_status=RUNNING&limit=200'
+  }, function(err, status, body){
+    var list = body && (body.promotions || []);
+    save(ops.storeSaleEnd(list, Date.now()));
+  });
+}
 function applyAutoAcceptAll(cb){
   cb = cb || function(){};
   withSellerClient(function(err, client){
-    if(err){ cb(err); return; }
+    if(err){
+      console.log('[OFFER] auto-accept: failed — ' + (err.message || 'eBay is not connected'));
+      cb(err);
+      return;
+    }
     var settings = readSellerSettings();
     ops.syncAutoAccept(client, settings, function(e2, result){
-      if(e2){ cb(e2); return; }
+      if(e2){
+        console.log('[OFFER] auto-accept: failed — ' + (e2.message || 'could not read listings'));
+        cb(e2);
+        return;
+      }
       settings.unsupported_categories = result.unsupported || [];
       try { writeSellerSettings(settings); } catch(w){}
       if(result.items) rememberActiveItems(result.items);
-      cb(null, result);
+      recordOfferRun(client, result, function(e3, run){ cb(null, run || result); });
+    });
+  });
+}
+function retryDeferredOffers(){
+  var run = readJsonFile(OFFER_RUN_FILE, null);
+  if(!run || !(run.waiting || []).length) return;
+  var due = run.waiting.filter(function(row){ return !row.retryAfter || Date.parse(row.retryAfter) <= Date.now(); });
+  if(!due.length) return;
+  withSellerClient(function(err, client){
+    if(err) return;
+    ops.pullActiveListings(client, function(e2, items){
+      if(e2 || !items) return;
+      var want = {};
+      due.forEach(function(row){ want[String(row.itemId)] = true; });
+      var picked = items.filter(function(item){ return want[String(item.itemId)]; });
+      if(!picked.length) return;
+      ops.runBestOfferSync(picked, readSellerSettings(), client, function(e3, result){
+        if(e3 || !result) return;
+        var notDue = (run.waiting || []).filter(function(row){ return !want[String(row.itemId)]; });
+        result.skipped = (result.skipped || []).concat(notDue);
+        recordOfferRun(client, result, function(){});
+      });
     });
   });
 }
@@ -1423,7 +1479,7 @@ function weeklySellerOps(){
     });
   });
 }
-setInterval(function(){ syncOrdersQuiet(function(){}); }, 15 * 60 * 1000);
+setInterval(function(){ syncOrdersQuiet(function(){}); retryDeferredOffers(); }, 15 * 60 * 1000);
 setInterval(function(){ weeklySellerOps(); }, 6 * 60 * 60 * 1000);
 setTimeout(function(){ syncOrdersQuiet(function(){}); }, 2 * 60 * 1000);
 setTimeout(function(){ weeklySellerOps(); }, 5 * 60 * 1000);
@@ -1455,14 +1511,14 @@ function handleSellerOps(req, res){
   }
   if(req.method === 'GET' && pathOnly === '/settings'){
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(ops.settingsPageHtml(readSellerSettings(), req.xrtRole || ''));
+    res.end(ops.settingsPageHtml(readSellerSettings(), req.xrtRole || '', readJsonFile(OFFER_RUN_FILE, null)));
     return true;
   }
   if(req.method === 'POST' && pathOnly === '/api/settings'){
     parseBody(req, function(err, body){
       if(err || !body){ sendJSON(res, 400, { success: false, error: 'Bad request' }); return; }
       var saved = writeSellerSettings(body);
-      applyAutoAcceptAll(function(e2){ if(e2) console.log('[OFFER] active-listing update failed'); });
+      applyAutoAcceptAll(function(){});
       sendJSON(res, 200, { success: true, settings: saved });
     });
     return true;

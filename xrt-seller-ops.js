@@ -110,10 +110,10 @@ function bestOfferXml(amount){
   return bits + '<ListingDetails><BestOfferAutoAcceptPrice currencyID="USD">' + moneyText(amount) + '</BestOfferAutoAcceptPrice></ListingDetails>';
 }
 
-function reviseCallName(listingType){
-  var t = String(listingType || 'FixedPriceItem');
-  if(t === 'Chinese' || t === 'Auction') return 'ReviseItem';
-  return 'ReviseFixedPriceItem';
+function reviseCallName(){
+  // ReviseItem accepts Best Offer on fixed-price listings. ReviseFixedPriceItem
+  // can acknowledge the call and leave Best Offer untouched.
+  return 'ReviseItem';
 }
 
 function reviseAutoAcceptXml(itemId, amount, listingType){
@@ -291,7 +291,13 @@ function moneyValue(node){
 }
 
 function weekBounds(anchor){
-  var instant = anchor ? new Date(anchor) : new Date();
+  var instant;
+  if(typeof anchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(anchor)){
+    // A date from the week picker is a Pacific calendar day, not UTC midnight.
+    instant = new Date(anchor + 'T20:00:00.000Z');
+  } else {
+    instant = anchor ? new Date(anchor) : new Date();
+  }
   if(isNaN(instant.getTime())) instant = new Date();
   var fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit' });
   var parts = {};
@@ -299,12 +305,15 @@ function weekBounds(anchor){
   var map = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
   var wd = map[parts.weekday] || 0;
   var utcGuess = Date.UTC(+parts.year, +parts.month - 1, +parts.day);
-  var sunday = new Date(utcGuess - wd * 86400000);
+  // Settlement week is Monday through Sunday, labeled by the Sunday it ends on.
+  var back = wd === 0 ? 6 : (wd - 1);
+  var monday = new Date(utcGuess - back * 86400000);
   function ymd(d){
     return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
   }
-  var end = new Date(sunday.getTime() + 7 * 86400000);
-  return { label: ymd(sunday), startYmd: ymd(sunday), endYmd: ymd(end), timeZone: 'America/Los_Angeles' };
+  var sunday = new Date(monday.getTime() + 6 * 86400000);
+  var end = new Date(sunday.getTime() + 86400000);
+  return { label: ymd(sunday), startYmd: ymd(monday), endYmd: ymd(end), timeZone: 'America/Los_Angeles' };
 }
 function pacificDay(iso){
   var t = Date.parse(iso || '');
@@ -334,10 +343,17 @@ function summarizeWeek(payouts, transactions){
     payouts: 0, payout_count: 0, sales: 0, fees: 0, refunds: 0, labels: 0, ad_fees: 0, non_sale: 0,
     verify: 'Verify these numbers against Seller Hub for the first few weeks.'
   };
+  function addPayoutFee(node){
+    (node && (node.fees || node.marketplaceFees) || []).forEach(function(f){
+      var kind = String(f.feeType || '') + ' ' + String(f.feeMemo || '');
+      if(/PAYOUT/i.test(kind)) out.non_sale += Math.abs(moneyValue(f.amount));
+    });
+  }
   (payouts || []).forEach(function(p){
     if(p.payoutStatus && p.payoutStatus !== 'SUCCEEDED') return;
     out.payouts += moneyValue(p.amount);
     out.payout_count++;
+    addPayoutFee(p);
   });
   (transactions || []).forEach(function(t){
     var type = String(t.transactionType || '');
@@ -359,10 +375,10 @@ function summarizeWeek(payouts, transactions){
       out.refunds += amt;
     } else if(type === 'SHIPPING_LABEL'){
       out.labels += amt;
-    } else if(type === 'NON_SALE_CHARGE'){
+    } else if(type === 'NON_SALE_CHARGE' || /PAYOUT/i.test(String(t.feeType || '')) || /express payout|instant payout/i.test(String(t.transactionMemo || ''))){
       var ad = t.feeType === 'AD_FEE';
       (t.fees || t.marketplaceFees || []).forEach(function(f){ if(f.feeType === 'AD_FEE') ad = true; });
-      if(ad) out.ad_fees += amt;
+      if(ad && type === 'NON_SALE_CHARGE') out.ad_fees += amt;
       else out.non_sale += amt;
     }
   });
@@ -494,7 +510,69 @@ function tag(xml, name){
 }
 function activeListRequest(page){
   return '<?xml version="1.0" encoding="utf-8"?><GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ActiveList><Include>true</Include><Pagination><EntriesPerPage>100</EntriesPerPage><PageNumber>'
-    + (page || 1) + '</PageNumber></Pagination></ActiveList><DetailLevel>ReturnAll</DetailLevel></GetMyeBaySellingRequest>';
+    + (page || 1) + '</PageNumber></Pagination></ActiveList></GetMyeBaySellingRequest>';
+}
+function classifyRevise(body){
+  var text = String(body || '');
+  var shortMsg = tag(text, 'ShortMessage') || tag(text, 'LongMessage') || '';
+  var low = (text + ' ' + shortMsg).toLowerCase();
+  if(/part of a sale|markdown sale|promotional sale|price cannot be updated|cannot be updated since it is a part of a sale|21916664|21916799/.test(low)){
+    return { kind: 'sale', reason: 'In a markdown sale. Auto-accept will be set after the sale ends.' };
+  }
+  if(bestOfferUnsupported(text)){
+    return { kind: 'category', reason: 'category does not support auto-accept' };
+  }
+  if(!tradingOk(text)){
+    return { kind: 'other', reason: shortMsg ? String(shortMsg).replace(/\s+/g, ' ').slice(0, 180) : 'eBay did not accept the change' };
+  }
+  return { kind: 'ok', reason: '' };
+}
+function offerRunLine(result){
+  result = result || {};
+  var reasons = {};
+  (result.skipped || []).forEach(function(row){
+    var key = row.reason || 'unknown';
+    reasons[key] = (reasons[key] || 0) + 1;
+  });
+  var parts = Object.keys(reasons).map(function(key){ return reasons[key] + ' ' + key; });
+  var tail = parts.length ? ' (' + parts.join('; ') + ')' : '';
+  return '[OFFER] auto-accept: updated ' + (result.updated || 0) + ', skipped ' + ((result.skipped || []).length) + tail;
+}
+function storeSaleEnd(promotions, now){
+  var latest = 0;
+  var t = now || Date.now();
+  (promotions || []).forEach(function(promo){
+    var status = String(promo.promotionStatus || promo.status || 'RUNNING').toUpperCase();
+    if(status !== 'RUNNING' && status !== 'SCHEDULED') return;
+    var end = Date.parse(promo.endDate || promo.end_date || '');
+    if(end > t) latest = Math.max(latest, end);
+  });
+  return latest ? new Date(latest).toISOString() : '';
+}
+function attachSaleRetry(skipped, saleEnd, now){
+  var fallback = new Date((now || Date.now()) + 6 * 60 * 60 * 1000).toISOString();
+  var when = saleEnd || fallback;
+  (skipped || []).forEach(function(row){
+    if(row.kind !== 'sale') return;
+    row.retryAfter = when;
+    row.reason = saleEnd
+      ? ('In a markdown sale until ' + String(saleEnd).slice(0, 10) + '. Auto-accept will be set after the sale ends.')
+      : 'In a markdown sale. Auto-accept will be set after the sale ends.';
+  });
+  return when;
+}
+function offerRunHtml(run){
+  if(!run || !run.at) return '<p>No auto-accept update has finished yet.</p>';
+  var reasons = {};
+  (run.skipped || []).forEach(function(row){
+    var key = row.reason || 'skipped';
+    reasons[key] = (reasons[key] || 0) + 1;
+  });
+  var items = Object.keys(reasons).map(function(key){
+    return '<li>' + reasons[key] + ' — ' + htmlEscape(key) + '</li>';
+  }).join('');
+  var again = run.retryAfter ? '<p>Listings in the markdown sale will be tried again after ' + htmlEscape(String(run.retryAfter).replace('T', ' ').slice(0, 16)) + ' UTC.</p>' : '';
+  return '<h2>Last auto-accept update</h2><p>' + htmlEscape(run.at) + '<br>Updated ' + (run.updated || 0) + ', skipped ' + ((run.skipped || []).length) + '.</p><ul>' + (items || '<li>None skipped.</li>') + '</ul>' + again;
 }
 function parseActiveXml(xml){
   var text = String(xml || '');
@@ -549,13 +627,18 @@ function runBestOfferSync(items, settings, client, cb){
     var xml = reviseAutoAcceptXml(item.itemId, quote.amount, item.listingType);
     client.trading(reviseCallName(item.listingType), xml, function(err, status, body){
       if(err){ skipped.push({ itemId: item.itemId, reason: err.message || 'network' }); next(); return; }
-      if(bestOfferUnsupported(body)){
+      var verdict = classifyRevise(body);
+      if(verdict.kind === 'category'){
         if(cat && unsupported.indexOf(cat) < 0) unsupported.push(cat);
-        skipped.push({ itemId: item.itemId, reason: 'category does not support auto-accept' });
+        skipped.push({ itemId: item.itemId, kind: 'category', reason: verdict.reason });
         next();
         return;
       }
-      if(!tradingOk(body)){ skipped.push({ itemId: item.itemId, reason: 'eBay did not accept the change' }); next(); return; }
+      if(verdict.kind !== 'ok'){
+        skipped.push({ itemId: item.itemId, kind: verdict.kind, reason: verdict.reason });
+        next();
+        return;
+      }
       updated++;
       next();
     });
@@ -571,7 +654,7 @@ function pullActiveListings(client, cb){
       var parsed = parseActiveXml(xml);
       if(!parsed.ok){ cb(new Error(parsed.error || 'Could not read active listings')); return; }
       acc = acc.concat(parsed.items);
-      if(parsed.page < parsed.pages && n < 20) page(n + 1);
+      if(n < parsed.pages && n < 20) page(n + 1);
       else cb(null, acc);
     });
   }
@@ -713,7 +796,7 @@ function noteBox(text){
   return '<p style="background:#fff8e1;border:1px solid #f9a825;padding:12px 14px;border-radius:8px;">' + htmlEscape(text) + '</p>';
 }
 
-function settingsPageHtml(settings, role){
+function settingsPageHtml(settings, role, run){
   var s = normalizeSettings(settings);
   var tiers = s.markdown_tiers.map(function(tier, i){
     return '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;">'
@@ -727,7 +810,7 @@ function settingsPageHtml(settings, role){
     ? '<p><strong>Only Kendall can change these numbers.</strong> You can still open Orders, Stale stock, Markdowns, Payouts, and Promoted.</p>'
     : '<form id="settingsForm">'
       + '<p><label>Auto-accept offers at or above this percent of the Buy It Now price<br><input name="best_offer_accept_pct" value="' + s.best_offer_accept_pct + '" style="padding:10px;width:120px;font-size:16px;"> %</label></p>'
-      + '<p>Offers below that still come in, so you can counter. This app does not set an auto-decline price.</p>'
+      + '<p>Offers below that still come in, so you can counter. This app does not set an auto-decline price. If Best Offer is off on a Seller Hub listing, saving turns Best Offer on and sets the auto-accept price.</p>'
       + '<p><label>Per-item overrides, one per line: item number, then percent<br><textarea name="overrides" rows="4" style="width:100%;padding:8px;font-size:16px;">' + htmlEscape(overs) + '</textarea></label></p>'
       + '<p><label>Do not markdown below this percent of the original price<br><input name="floor_pct" value="' + s.floor_pct + '" style="padding:10px;width:120px;font-size:16px;"> %</label></p>'
       + '<p><label>And never below this dollar amount<br>$ <input name="min_threshold" value="' + s.min_threshold + '" style="padding:10px;width:120px;font-size:16px;"></label></p>'
@@ -741,7 +824,7 @@ function settingsPageHtml(settings, role){
       + '</script>';
   var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
-  return pageShell('Settings', role, '<h1>Settings</h1>' + summary + form
+  return pageShell('Settings', role, '<h1>Settings</h1>' + offerRunHtml(run) + summary + form
     + '<p>15% offers to watchers stay in Seller Hub. This app does not send those.</p>');
 }
 
@@ -786,7 +869,7 @@ function payoutsPageHtml(result, role, note){
   var label = (result && result.bounds && result.bounds.label) || '';
   function row(name, value){ return '<tr><td style="padding:8px 12px;">' + name + '</td><td style="padding:8px 12px;">$' + moneyText(value || 0) + '</td></tr>'; }
   return pageShell('Payouts', role, '<h1>Payouts</h1>' + noteBox(note)
-    + '<p>Week of ' + htmlEscape(label) + ' (Sunday through Saturday, Pacific time).</p>'
+    + '<p>Week ending ' + htmlEscape(label) + ' (Monday through Sunday, Pacific time, including the Sunday evening payout).</p>'
     + '<form method="GET" action="/payouts"><label>Any day in the week <input name="week" type="date" style="padding:8px;"></label> <button style="padding:8px 12px;">Show</button></form>'
     + '<p style="background:#fff8e1;padding:10px 12px;border-radius:8px;">' + htmlEscape(s.verify || 'Verify these numbers against Seller Hub for the first few weeks.') + '</p>'
     + '<table style="background:#fff;border-collapse:collapse;width:100%;max-width:480px;">'
@@ -933,6 +1016,11 @@ module.exports = {
   summarizeWeek: summarizeWeek,
   weekBounds: weekBounds,
   inPacificWeek: inPacificWeek,
+  classifyRevise: classifyRevise,
+  offerRunLine: offerRunLine,
+  offerRunHtml: offerRunHtml,
+  storeSaleEnd: storeSaleEnd,
+  attachSaleRetry: attachSaleRetry,
   financesHost: financesHost,
   ordersFromFulfillment: ordersFromFulfillment,
   mergeOrders: mergeOrders,
