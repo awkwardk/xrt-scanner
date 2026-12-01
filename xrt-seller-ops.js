@@ -21,8 +21,15 @@ function defaultSettings(opts){
       { start_day: 35, end_day: null, percent_off: null, action: 'decide' }
     ],
     item_overrides: {},
-    unsupported_categories: []
+    unsupported_categories: [],
+    photo_keep_days: 30,
+    snapshot_keep_days: 14
   };
+}
+function keepDays(n, fallback){
+  var x = parseInt(n, 10);
+  if(!(x >= 1) || x > 3650) return fallback;
+  return x;
 }
 
 function clampPct(n, fallback){
@@ -66,6 +73,8 @@ function normalizeSettings(raw, opts){
     var key = String(id).replace(/\D/g, '');
     if(key && base.unsupported_categories.indexOf(key) < 0) base.unsupported_categories.push(key);
   });
+  base.photo_keep_days = keepDays(raw.photo_keep_days, 30);
+  base.snapshot_keep_days = keepDays(raw.snapshot_keep_days, 14);
   return base;
 }
 
@@ -917,15 +926,17 @@ function settingsPageHtml(settings, role, run){
       + '<p><label>Per-item overrides, one per line: item number, then percent<br><textarea name="overrides" rows="4" style="width:100%;padding:8px;font-size:16px;">' + htmlEscape(overs) + '</textarea></label></p>'
       + '<p><label>Do not markdown below this percent of the original price<br><input name="floor_pct" value="' + s.floor_pct + '" style="padding:10px;width:120px;font-size:16px;"> %</label></p>'
       + '<p><label>And never below this dollar amount<br>$ <input name="min_threshold" value="' + s.min_threshold + '" style="padding:10px;width:120px;font-size:16px;"></label></p>'
+      + '<p><label>Keep local photos this many days after eBay is hosting them<br><input name="photo_keep_days" value="' + s.photo_keep_days + '" style="padding:10px;width:120px;font-size:16px;"> days</label></p>'
+      + '<p><label>Delete pre-clear snapshots older than this many days. The newest snapshot is always kept.<br><input name="snapshot_keep_days" value="' + s.snapshot_keep_days + '" style="padding:10px;width:120px;font-size:16px;"> days</label></p>'
       + '<h2>Markdown tiers</h2><p>Day it starts, day it ends (blank means “and older”), percent off. Leave the percent blank for “decide list” (no automatic sale).</p><div id="tiers">' + tiers + '</div>'
       + '<p><button type="button" id="addTier" style="padding:10px 14px;">Add a tier</button></p>'
       + '<p><button type="submit" style="padding:12px 18px;background:#1565c0;color:#fff;border:none;border-radius:6px;font-weight:bold;font-size:16px;">Save settings</button></p>'
       + '<p id="settingsMsg" style="font-weight:bold;"></p></form>'
       + '<script>'
       + 'document.getElementById("addTier").onclick=function(){var d=document.createElement("div");d.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;";d.innerHTML="<input name=\\"start\\" style=\\"width:70px;padding:8px;\\"><input name=\\"end\\" placeholder=\\"open\\" style=\\"width:70px;padding:8px;\\"><input name=\\"pct\\" placeholder=\\"decide\\" style=\\"width:80px;padding:8px;\\">";document.getElementById("tiers").appendChild(d);};'
-      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,markdown_tiers:tiers,item_overrides:overs};fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){var m=document.getElementById("settingsMsg");m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?"Saved. Active listings are being updated.":(d.error||"Could not save");}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
+      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,markdown_tiers:tiers,item_overrides:overs};fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){var m=document.getElementById("settingsMsg");m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?"Saved. Active listings are being updated.":(d.error||"Could not save");}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
       + '</script>';
-  var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li>'
+  var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
   return pageShell('Settings', role, '<h1>Settings</h1>' + offerRunHtml(run) + summary + form
     + '<p>15% offers to watchers stay in Seller Hub. This app does not send those.</p>');
@@ -1162,7 +1173,13 @@ module.exports = {
   snapshotItemFile: snapshotItemFile,
   snapshotSkuReport: snapshotSkuReport,
   inspectSnapshot: inspectSnapshot,
-  restoreSnapshot: restoreSnapshot
+  restoreSnapshot: restoreSnapshot,
+  planPhotoCleanup: planPhotoCleanup,
+  planSnapshotCleanup: planSnapshotCleanup,
+  directoryUsage: directoryUsage,
+  cleanupLogLine: cleanupLogLine,
+  cleanHostedPhotos: cleanHostedPhotos,
+  notePhotosCleaned: notePhotosCleaned
 };
 
 function photoRepairSkuList(records, now){
@@ -1357,4 +1374,92 @@ function restoreSnapshot(tarPath, itemsDir){
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch(e){}
   }
   return { restored: restored, skus: info.skus, hidden: true };
+}
+
+function planPhotoCleanup(record, pictures, now, retentionDays){
+  var days = keepDays(retentionDays, 30);
+  var itemId = String(record && record.ebay_item_id || '').replace(/\D/g, '');
+  if(!itemId) return { remove: false, ask: false, itemId: '', reason: 'no item id' };
+  var when = Date.parse(record && (record.listed_at || record.published_at) || '');
+  if(!(when > 0)) return { remove: false, ask: false, itemId: itemId, reason: 'not published' };
+  var ageDays = ((now || Date.now()) - when) / 86400000;
+  if(!(ageDays >= days)) return { remove: false, ask: false, itemId: itemId, reason: 'published less than ' + days + ' days ago' };
+  if(!pictures) return { remove: false, ask: true, itemId: itemId, reason: 'check eBay' };
+  if(pictures.kind === 'ebay-hosted' && pictures.hosted > 0) return { remove: true, ask: false, itemId: itemId, reason: 'eBay is hosting the pictures' };
+  return { remove: false, ask: false, itemId: itemId, reason: 'eBay pictures are not hosted' };
+}
+function planSnapshotCleanup(files, now, retentionDays){
+  var days = keepDays(retentionDays, 14);
+  var preclear = (files || []).filter(function(file){ return /^pre-clear-\d+\.tar\.gz$/.test(String(file && file.name || '')); });
+  preclear.sort(function(a, b){ return Date.parse(b.time) - Date.parse(a.time); });
+  var remove = [];
+  preclear.forEach(function(file, i){
+    if(i === 0) return;
+    var age = (now || Date.now()) - Date.parse(file.time);
+    if(age > days * 86400000) remove.push(file.name);
+  });
+  return { keep: preclear.length ? preclear[0].name : '', remove: remove };
+}
+function directoryUsage(root){
+  var fs = require('fs');
+  var path = require('path');
+  var bytes = 0, items = 0, photos = 0;
+  function walk(dir, top){
+    var names;
+    try { names = fs.readdirSync(dir); } catch(e){ return; }
+    names.forEach(function(name){
+      if(!name || name === '.' || name === '..' || name.indexOf('..') >= 0) return;
+      var full = path.join(dir, name);
+      var st;
+      try { st = fs.lstatSync(full); } catch(e){ return; }
+      if(st.isSymbolicLink()) return;
+      if(st.isDirectory()){
+        if(top) items++;
+        walk(full, false);
+      } else if(st.isFile()){
+        bytes += st.size;
+        if(/\.jpe?g$/i.test(name)) photos++;
+      }
+    });
+  }
+  walk(root, true);
+  return { bytes: bytes, items: items, photos: photos };
+}
+function cleanupLogLine(photoItems, bytes, snapshots){
+  var mb = Math.round((Number(bytes) || 0) / (1024 * 1024) * 10) / 10;
+  return '[CLEANUP] photos removed for ' + (photoItems || 0) + ' items, freed ' + mb + ' MB; snapshots removed ' + (snapshots || 0);
+}
+function cleanHostedPhotos(dir, apply){
+  var fs = require('fs');
+  var path = require('path');
+  var files = [];
+  var names;
+  try { names = fs.readdirSync(dir); } catch(e){ names = []; }
+  names.forEach(function(name){
+    if(!/^[A-Za-z0-9._-]+\.jpe?g$/i.test(name)) return;
+    var full = path.join(dir, name);
+    var st;
+    try { st = fs.lstatSync(full); } catch(e){ return; }
+    if(!st.isFile()) return;
+    files.push({ name: name, path: full, size: st.size });
+  });
+  var bytes = files.reduce(function(sum, file){ return sum + file.size; }, 0);
+  if(!apply) return { removed: 0, bytes: bytes, files: files.map(function(file){ return file.name; }) };
+  var removed = 0, freed = 0;
+  files.forEach(function(file){
+    fs.unlinkSync(file.path);
+    removed++;
+    freed += file.size;
+  });
+  return { removed: removed, bytes: freed, files: files.map(function(file){ return file.name; }) };
+}
+function notePhotosCleaned(record, count, bytes, when){
+  var copy = {};
+  var key;
+  record = record || {};
+  for(key in record){ if(Object.prototype.hasOwnProperty.call(record, key)) copy[key] = record[key]; }
+  copy.photos_cleaned_at = when || new Date().toISOString();
+  copy.photos_cleaned_count = count;
+  copy.photos_cleaned_bytes = bytes;
+  return copy;
 }

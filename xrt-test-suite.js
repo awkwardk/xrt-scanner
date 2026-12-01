@@ -2318,6 +2318,44 @@ section('SELLER OPS — save uses the same token as orders');
   test('save succeeds when orders sync can use the current token', !!parsed && parsed.save === 'ok' && parsed.orders >= 1 && parsed.auth.some(function(header){ return header.indexOf('Bearer live-token') === 0; }));
 })();
 
+section('DISK CLEANUP');
+(function(){
+  var fs = require('fs');
+  var os = require('os');
+  var path = require('path');
+  var ops = require('./xrt-seller-ops');
+  var access = require('./xrt-access');
+  var day = 86400000;
+  var now = Date.parse('2026-12-01T00:00:00.000Z');
+  test('retention defaults to 30 photo days and 14 snapshot days', ops.defaultSettings().photo_keep_days === 30 && ops.normalizeSettings({}).snapshot_keep_days === 14 && ops.normalizeSettings({ photo_keep_days: 45, snapshot_keep_days: 7 }).photo_keep_days === 45 && ops.normalizeSettings({ photo_keep_days: 0, snapshot_keep_days: 'no' }).snapshot_keep_days === 14);
+  test('settings page keeps the retention fields', ops.settingsPageHtml(ops.defaultSettings(), 'admin').indexOf('photo_keep_days') > 0 && ops.settingsPageHtml(ops.defaultSettings(), 'admin').indexOf('snapshot_keep_days') > 0);
+  var old = { ebay_item_id: '555', listed_at: new Date(now - 31 * day).toISOString(), hidden_from_page: true, title: 'Keep me' };
+  var hosted = { kind: 'ebay-hosted', hosted: 2 };
+  test('hosted photos older than 30 days can be removed', ops.planPhotoCleanup(old, hosted, now, 30).remove === true);
+  test('unpublished items and items without an item id keep their photos', ops.planPhotoCleanup({ listed_at: old.listed_at }, hosted, now, 30).reason === 'no item id' && ops.planPhotoCleanup({ ebay_item_id: '555' }, hosted, now, 30).reason === 'not published' && ops.planPhotoCleanup({ ebay_item_id: '555', listed_at: new Date(now - 10 * day).toISOString() }, hosted, now, 30).remove === false);
+  test('photos stay when eBay is not hosting them', ops.planPhotoCleanup(old, { kind: 'private-app-url', hosted: 0 }, now, 30).remove === false && ops.planPhotoCleanup(old, { kind: 'none', hosted: 0 }, now, 30).remove === false && ops.planPhotoCleanup(old, { kind: 'unread', hosted: 0 }, now, 30).remove === false);
+  var snaps = ops.planSnapshotCleanup([
+    { name: 'pre-clear-1.tar.gz', time: new Date(now - 40 * day).toISOString() },
+    { name: 'pre-clear-2.tar.gz', time: new Date(now - 20 * day).toISOString() },
+    { name: 'pre-clear-3.tar.gz', time: new Date(now - 10 * day).toISOString() },
+    { name: 'orders.json', time: new Date(now - 40 * day).toISOString() }
+  ], now, 14);
+  test('old snapshots go and the newest one stays', snaps.keep === 'pre-clear-3.tar.gz' && snaps.remove.join(',') === 'pre-clear-2.tar.gz,pre-clear-1.tar.gz');
+  test('the only snapshot is kept even when it is old', ops.planSnapshotCleanup([{ name: 'pre-clear-9.tar.gz', time: new Date(now - 40 * day).toISOString() }], now, 14).remove.length === 0);
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrt-clean-'));
+  fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify({ ebay_item_id: '555', title: 'Keep me', hidden_from_page: true }));
+  fs.writeFileSync(path.join(dir, 'photo_1.jpg'), 'jpeg-bytes');
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'keep');
+  var cleaned = ops.cleanHostedPhotos(dir, true);
+  var noted = ops.notePhotosCleaned(JSON.parse(fs.readFileSync(path.join(dir, 'listing.json'), 'utf8')), cleaned.removed, cleaned.bytes, '2026-12-01T00:00:00.000Z');
+  fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(noted));
+  var after = JSON.parse(fs.readFileSync(path.join(dir, 'listing.json'), 'utf8'));
+  test('cleanup deletes photo files and keeps the listing record', cleaned.removed === 1 && !fs.existsSync(path.join(dir, 'photo_1.jpg')) && fs.readFileSync(path.join(dir, 'notes.txt'), 'utf8') === 'keep' && after.ebay_item_id === '555' && after.title === 'Keep me' && after.hidden_from_page === true && after.photos_cleaned_at === '2026-12-01T00:00:00.000Z');
+  test('disk endpoint is a backup-token dry run unless apply=1', access.isPublicPath('GET', '/api/ops/disk') && has("'/api/ops/disk'") && has('fs.statfsSync(DATA_DIR)') && has("safeJob('[CLEANUP]'") && has('maybeDailyCleanup'));
+  var body = exFn('runDiskCleanup');
+  test('cleanup log matches the daily line and leaves orders and offers alone', body.indexOf('cleanupLogLine') > 0 && ops.cleanupLogLine(2, 3 * 1024 * 1024, 1) === '[CLEANUP] photos removed for 2 items, freed 3 MB; snapshots removed 1' && body.indexOf('ORDERS') < 0 && body.indexOf('applyAutoAccept') < 0 && body.indexOf('beginOfferRun') < 0 && body.indexOf('hidden_from_page') < 0);
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});
