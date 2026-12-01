@@ -2218,6 +2218,8 @@ section('PHOTO REPAIR');
   var listed = require('child_process').execFileSync('python3', ['-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.read("photo_1.jpg").decode())', zipPath], { encoding: 'utf8' }).trim();
   test('photo zip opens and contains the jpeg', listed === 'jpeg-bytes');
   test('photo zip download is behind login or the backup token', has('/photos/') && fs.readFileSync('xrt-access.js','utf8').indexOf('ops\\/photos') > 0);
+  test('startup reports how many item folders are on disk', has('[DISK] DATA_DIR=') && has('itemFolders='));
+  test('listings are archived, not deleted', has('function archiveItemFolder(') && has('[ARCHIVE]') && !has('fs.rmSync('));
 })();
 
 section('SELLER OPS — save uses the same token as orders');

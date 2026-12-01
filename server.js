@@ -39,13 +39,42 @@ function writeSkuFile(){
   catch(e){ console.log('[SKU] write error:', e.message); }
 }
 
+function countDiskItems(){
+  var itemsDir = path.join(DATA_DIR, 'items');
+  var folders = 0, photos = 0;
+  try {
+    fs.readdirSync(itemsDir).forEach(function(name){
+      var sub = path.join(itemsDir, name);
+      var st;
+      try { st = fs.statSync(sub); } catch(e){ return; }
+      if(!st.isDirectory()) return;
+      folders++;
+      try {
+        fs.readdirSync(sub).forEach(function(file){ if(/\.jpe?g$/i.test(file)) photos++; });
+      } catch(e){}
+    });
+  } catch(e){}
+  return { folders: folders, photos: photos };
+}
+function archiveItemFolder(sku, reason){
+  var src = path.join(DATA_DIR, 'items', String(sku));
+  if(!fs.existsSync(src)) return '';
+  var root = path.join(DATA_DIR, 'archive');
+  fs.mkdirSync(root, { recursive: true });
+  var dest = path.join(root, String(sku) + '-' + Date.now());
+  fs.renameSync(src, dest);
+  console.log('[ARCHIVE] SKU ' + sku + ' kept at ' + dest + ' (' + (reason || 'archive') + ')');
+  return dest;
+}
 function initSku(){
   var stored = 0;
   try { if(fs.existsSync(SKU_FILE)) stored = JSON.parse(fs.readFileSync(SKU_FILE,'utf8')).next || 0; } catch(e){}
   var highest = scanHighestItemFolder();
   SKU_NEXT = Math.max(stored, highest + 1, 2000);
   writeSkuFile();
+  var disk = countDiskItems();
   console.log('[SKU] Initialized next SKU to', SKU_NEXT, '(stored:', stored, '| highest folder:', highest, ')');
+  console.log('[DISK] DATA_DIR=' + DATA_DIR + ' itemFolders=' + disk.folders + ' photoFiles=' + disk.photos);
 }
 
 // Claim and increment atomically (single-threaded event loop = atomic)
@@ -3829,7 +3858,14 @@ const server = http.createServer(function(req, res) {
       if(Array.isArray(dRec.outputPhotos)){
         dRec.outputPhotos = dRec.outputPhotos.filter(function(s){ return String(s).replace(/\.jpg$/i,'') !== dName; });
       }
-      try { var dFile = path.join(dDir, dName + '.jpg'); if(fs.existsSync(dFile)) fs.unlinkSync(dFile); } catch(e){}
+      try {
+        var dFile = path.join(dDir, dName + '.jpg');
+        if(fs.existsSync(dFile)){
+          var photoArchive = path.join(DATA_DIR, 'archive', String(dSku), 'removed-photos');
+          fs.mkdirSync(photoArchive, { recursive: true });
+          fs.renameSync(dFile, path.join(photoArchive, dName + '-' + Date.now() + '.jpg'));
+        }
+      } catch(e){}
       try { fs.writeFileSync(dLp, JSON.stringify(dRec, null, 2)); }
       catch(e){ sendJSON(res,500,{success:false, error:'Write failed'}); return; }
       console.log('[PHOTO] SKU', dSku, '- deleted photo', dName);
@@ -3842,10 +3878,10 @@ const server = http.createServer(function(req, res) {
       if(!/^\d+$/.test(wSku)){ sendJSON(res,400,{success:false, error:'Bad SKU'}); return; }
       var wDir = path.join(DATA_DIR, 'items', String(wSku));
       if(!fs.existsSync(wDir)){ sendJSON(res,404,{success:false, error:'Listing not found for SKU ' + wSku}); return; }
-      try { fs.rmSync(wDir, {recursive:true, force:true}); }
-      catch(e){ sendJSON(res,500,{success:false, error:'Delete failed: ' + e.message}); return; }
+      try { archiveItemFolder(wSku, 'removed from the list'); }
+      catch(e){ sendJSON(res,500,{success:false, error:'Archive failed: ' + e.message}); return; }
       try { loadListings(); } catch(e){} // refresh the listings.json cache
-      console.log('[LISTING] SKU', wSku, '- deleted listing and all photos');
+      console.log('[LISTING] SKU', wSku, '- archived listing and photos');
       sendJSON(res,200,{success:true});
       return;
     }
@@ -4505,7 +4541,7 @@ const server = http.createServer(function(req, res) {
         var clearDir = path.join(DATA_DIR, 'items');
         try {
           fs.readdirSync(clearDir).forEach(function(f){
-            try { fs.rmSync(path.join(clearDir, f), {recursive:true, force:true}); } catch(e){}
+            try { archiveItemFolder(f, 'clear all'); } catch(e){}
           });
         } catch(e){}
         saveListings([]);
@@ -9504,7 +9540,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function editSuggest(sku){var span=document.getElementById("sug_"+sku);if(!span||span.dataset.editing)return;span.dataset.editing="1";var cur=parseFloat(span.textContent)||0;var inp=document.createElement("input");inp.type="number";inp.min="0";inp.step="0.01";inp.value=cur;inp.style.cssText="width:80px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=parseFloat(inp.value);var msg=document.getElementById("sugmsg_"+sku);if(isNaN(nv)||nv<=0){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="invalid";}return;}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({suggest_price:nv,reason:(document.getElementById("why_"+sku)||{}).value||""})}).then(function(r){return r.json();}).then(function(d){if(d.success){span.textContent=(d.suggested_price!=null?d.suggested_price:nv);if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},1500);}if(window.refreshListingAudit)refreshListingAudit(sku);}else{span.textContent=cur;if(msg){msg.style.color="#c62828";msg.textContent=d.error||"failed";}}span.removeAttribute("data-editing");}).catch(function(){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="error";}});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.textContent=cur;span.removeAttribute("data-editing");}});}'
     +'function deletePhoto(sku,name,btn){if(!confirm("Delete this photo from the listing?"))return;fetch("/api/listings/"+sku+"/photo/"+encodeURIComponent(name),{method:"DELETE"}).then(function(r){return r.json();}).then(function(d){if(d.success){var t=btn.parentNode;if(t&&t.parentNode){t.parentNode.removeChild(t);}}else{alert("Delete failed: "+(d.error||"unknown"));}}).catch(function(){alert("Network error deleting photo.");});}'
     +'function saveQty(sku){var inp=document.getElementById("qty_"+sku);var msg=document.getElementById("qtymsg_"+sku);var v=inp?parseInt(inp.value,10):NaN;if(isNaN(v)||v<1||v>99){if(msg){msg.style.color="#c62828";msg.textContent="1-99 only";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({quantity:v})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
-    +'function deleteListing(sku){if(!confirm("Delete this listing permanently? This cannot be undone."))return;fetch("/api/listings/"+sku,{method:"DELETE"}).then(function(r){return r.json();}).then(function(d){if(d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert("Delete failed: "+(d.error||"unknown"));}}).catch(function(){alert("Network error deleting listing.");});}'
+    +'function deleteListing(sku){if(!confirm("Take this off the list? The photos stay in the archive."))return;fetch("/api/listings/"+sku,{method:"DELETE"}).then(function(r){return r.json();}).then(function(d){if(d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert("Could not archive: "+(d.error||"unknown"));}}).catch(function(){alert("Network error");});}'
     +'function saveCondition(sku){var ta=document.getElementById("c_"+sku);var msg=document.getElementById("cmsg_"+sku);if(!ta)return;if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({condition_box:ta.value})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";setTimeout(function(){msg.textContent="";},1500);}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function saveDescription(sku){var ta=document.getElementById("h_"+sku);var msg=document.getElementById("hmsg_"+sku);if(!ta)return;if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({description_html:ta.innerHTML})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";setTimeout(function(){msg.textContent="";},1500);}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function updateBulkCount(){var all=Array.prototype.slice.call(document.querySelectorAll(".bulkSel"));var sel=all.filter(function(b){return b.checked;});var btn=document.getElementById("listSelectedBtn");if(btn){btn.textContent="List Selected ("+sel.length+")";btn.disabled=sel.length===0;btn.style.opacity=sel.length===0?"0.5":"1";btn.style.cursor=sel.length===0?"not-allowed":"pointer";}var sbtn=document.getElementById("scheduleSelectedBtn");if(sbtn){sbtn.textContent="Schedule Selected ("+sel.length+")";sbtn.disabled=sel.length===0;sbtn.style.opacity=sel.length===0?"0.5":"1";sbtn.style.cursor=sel.length===0?"not-allowed":"pointer";}var sa=document.getElementById("selectAll");if(sa){sa.checked=all.length>0&&sel.length===all.length;}}'
