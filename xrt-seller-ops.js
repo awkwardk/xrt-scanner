@@ -1,7 +1,8 @@
 'use strict';
 // Seller tools: best-offer auto-accept, stale stock, orders, markdown drafts,
-// payouts, and promoted-listing suggestions. No network and no disk here.
-// Nothing in this file turns a draft into a live sale or changes an ad rate.
+// payouts, and promoted-listing suggestions. No network here.
+// Snapshot restore is the disk exception: it reads one pre-clear tar and writes
+// only items/3096-3106. Nothing in this file turns a draft into a live sale.
 
 var MARKDOWN_PERCENTS = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80];
 
@@ -1157,7 +1158,11 @@ module.exports = {
   revisePicturesXml: revisePicturesXml,
   ebayHostedPhotoCount: ebayHostedPhotoCount,
   classifyEbayPictures: classifyEbayPictures,
-  zipStored: zipStored
+  zipStored: zipStored,
+  snapshotItemFile: snapshotItemFile,
+  snapshotSkuReport: snapshotSkuReport,
+  inspectSnapshot: inspectSnapshot,
+  restoreSnapshot: restoreSnapshot
 };
 
 function photoRepairSkuList(records, now){
@@ -1248,4 +1253,108 @@ function zipStored(files){
   end.writeUInt32LE(centralBuf.length, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat(parts.concat([centralBuf, end]));
+}
+
+var SNAPSHOT_BANNED = {
+  'ebay-tokens.json': 1,
+  'orders.json': 1,
+  'seller-settings.json': 1,
+  'settings.json': 1,
+  'listings.json': 1,
+  'sku_counter.json': 1
+};
+function snapshotItemFile(member){
+  var n = String(member || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if(!n || n.charAt(0) === '/' || n.indexOf('\0') >= 0 || n.indexOf('..') >= 0) return null;
+  var parts = n.split('/');
+  if(parts.length !== 3 || parts[0] !== 'items') return null;
+  var skuNum = parseInt(parts[1], 10);
+  if(String(skuNum) !== parts[1] || skuNum < 3096 || skuNum > 3106) return null;
+  var file = parts[2];
+  if(!file || !/^[A-Za-z0-9._-]+$/.test(file)) return null;
+  var lower = file.toLowerCase();
+  if(SNAPSHOT_BANNED[lower] || /token|secret|credential|password/.test(lower)) return null;
+  return { sku: parts[1], file: file };
+}
+function snapshotSkuReport(filesBySku){
+  filesBySku = filesBySku || {};
+  var rows = [];
+  var s;
+  for(s = 3096; s <= 3106; s++){
+    var sku = String(s);
+    var files = filesBySku[sku] || {};
+    var names = Object.keys(files);
+    var photos = names.filter(function(name){ return /\.jpe?g$/i.test(name); }).sort();
+    var itemId = '';
+    if(typeof files['listing.json'] === 'string'){
+      try { itemId = String(JSON.parse(files['listing.json']).ebay_item_id || ''); } catch(e){ itemId = ''; }
+    }
+    rows.push({ sku: sku, inSnapshot: names.length > 0, photoCount: photos.length, photos: photos, itemId: itemId });
+  }
+  return rows;
+}
+function snapshotMembers(tarPath){
+  var child = require('child_process');
+  var out = child.execFileSync('tar', ['-tzf', tarPath], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  var chosen = [];
+  String(out).split(/\r?\n/).forEach(function(member){
+    if(!member || /\/$/.test(member)) return;
+    var hit = snapshotItemFile(member);
+    if(hit) chosen.push({ member: member, sku: hit.sku, file: hit.file });
+  });
+  return chosen;
+}
+function inspectSnapshot(tarPath){
+  var child = require('child_process');
+  var chosen = snapshotMembers(tarPath);
+  var bySku = {};
+  chosen.forEach(function(hit){
+    if(!bySku[hit.sku]) bySku[hit.sku] = {};
+    if(hit.file === 'listing.json'){
+      bySku[hit.sku]['listing.json'] = child.execFileSync('tar', ['-xOzf', tarPath, '--', hit.member], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+    } else {
+      bySku[hit.sku][hit.file] = true;
+    }
+  });
+  return { members: chosen, skus: snapshotSkuReport(bySku) };
+}
+function restoreSnapshot(tarPath, itemsDir){
+  var fs = require('fs');
+  var path = require('path');
+  var child = require('child_process');
+  var info = inspectSnapshot(tarPath);
+  var restored = [];
+  if(!info.members.length) return { restored: restored, skus: info.skus, hidden: true };
+  var tmp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'xrt-snap-'));
+  try {
+    child.execFileSync('tar', ['-xzf', tarPath, '-C', tmp, '--'].concat(info.members.map(function(hit){ return hit.member; })), { maxBuffer: 32 * 1024 * 1024 });
+    var tmpRoot = path.resolve(tmp);
+    var itemsRoot = path.resolve(itemsDir);
+    info.members.forEach(function(hit){
+      var src = path.resolve(tmpRoot, String(hit.member).replace(/^\.\//, ''));
+      if(src.indexOf(tmpRoot + path.sep) !== 0) return;
+      var srcStat;
+      try { srcStat = fs.lstatSync(src); } catch(e){ return; }
+      if(!srcStat.isFile()) return;
+      var destDir = path.resolve(itemsRoot, hit.sku);
+      if(destDir.indexOf(itemsRoot + path.sep) !== 0) return;
+      var dest = path.resolve(destDir, hit.file);
+      if(dest.indexOf(destDir + path.sep) !== 0) return;
+      fs.mkdirSync(destDir, { recursive: true });
+      fs.copyFileSync(src, dest);
+      if(restored.indexOf(hit.sku) < 0) restored.push(hit.sku);
+    });
+    restored.forEach(function(sku){
+      var lp = path.join(itemsRoot, sku, 'listing.json');
+      if(!fs.existsSync(lp)) return;
+      var rec;
+      try { rec = JSON.parse(fs.readFileSync(lp, 'utf8')); } catch(e){ return; }
+      rec.hidden_from_page = true;
+      rec.hidden_at = new Date().toISOString();
+      fs.writeFileSync(lp, JSON.stringify(rec, null, 2));
+    });
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch(e){}
+  }
+  return { restored: restored, skus: info.skus, hidden: true };
 }
