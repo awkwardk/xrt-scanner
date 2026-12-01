@@ -2231,6 +2231,40 @@ section('PHOTO REPAIR');
   test('only an explicit DELETE removes an item folder', has('function deleteItemFolder(') && has('confirm:"DELETE"') && has('Type DELETE to remove') && has('function archiveItemFolder('));
 })();
 
+section('SNAPSHOT RESTORE');
+(function(){
+  var fs = require('fs');
+  var os = require('os');
+  var path = require('path');
+  var child = require('child_process');
+  var ops = require('./xrt-seller-ops');
+  test('snapshot restore only accepts items 3096-3106', ops.snapshotItemFile('items/3096/photo_1.jpg').sku === '3096' && ops.snapshotItemFile('./items/3106/listing.json').file === 'listing.json' && !ops.snapshotItemFile('items/3095/photo_1.jpg') && !ops.snapshotItemFile('items/3107/photo_1.jpg') && !ops.snapshotItemFile('ebay-tokens.json') && !ops.snapshotItemFile('orders.json') && !ops.snapshotItemFile('seller-settings.json') && !ops.snapshotItemFile('items/3096/../../ebay-tokens.json') && !ops.snapshotItemFile('/data/xrt-data/ebay-tokens.json'));
+  var report = ops.snapshotSkuReport({ '3096': { 'listing.json': '{"ebay_item_id":"555","sku":3096}', 'photo_1.jpg': true, 'photo_2.jpg': true } });
+  test('snapshot report counts photos and the eBay item id', report.length === 11 && report[0].sku === '3096' && report[0].photoCount === 2 && report[0].itemId === '555' && report[1].inSnapshot === false);
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrt-snap-'));
+  fs.mkdirSync(path.join(dir, 'items', '3096'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'items', '2000'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'items', '3096', 'listing.json'), JSON.stringify({ sku: 3096, ebay_item_id: '111222333' }));
+  fs.writeFileSync(path.join(dir, 'items', '3096', 'photo_1.jpg'), 'jpeg-a');
+  fs.writeFileSync(path.join(dir, 'items', '3096', 'photo_2.jpg'), 'jpeg-b');
+  fs.writeFileSync(path.join(dir, 'items', '2000', 'photo_1.jpg'), 'other');
+  fs.writeFileSync(path.join(dir, 'ebay-tokens.json'), '{"access_token":"secret-token"}');
+  fs.writeFileSync(path.join(dir, 'orders.json'), '{"orders":[]}');
+  fs.writeFileSync(path.join(dir, 'seller-settings.json'), '{"best_offer_accept_pct":80}');
+  var tarPath = path.join(os.tmpdir(), 'pre-clear-99.tar.gz');
+  child.execFileSync('tar', ['-czf', tarPath, '-C', dir, '.']);
+  var dry = ops.inspectSnapshot(tarPath);
+  var row = dry.skus.filter(function(r){ return r.sku === '3096'; })[0];
+  test('dry run reads only the lost SKU from the tar', row.inSnapshot === true && row.photoCount === 2 && row.itemId === '111222333' && dry.members.length === 3 && dry.members.every(function(m){ return m.sku === '3096'; }));
+  var dest = path.join(dir, 'restored');
+  fs.mkdirSync(dest);
+  var applied = ops.restoreSnapshot(tarPath, dest);
+  var restored = JSON.parse(fs.readFileSync(path.join(dest, '3096', 'listing.json'), 'utf8'));
+  test('apply restores that folder, hides it, and leaves every other file out', applied.restored.join(',') === '3096' && restored.hidden_from_page === true && restored.ebay_item_id === '111222333' && fs.readFileSync(path.join(dest, '3096', 'photo_1.jpg'), 'utf8') === 'jpeg-a' && !fs.existsSync(path.join(dest, '2000')) && !fs.existsSync(path.join(dest, 'ebay-tokens.json')) && !fs.existsSync(path.join(dest, 'orders.json')) && !fs.existsSync(path.join(dest, 'seller-settings.json')));
+  var access = require('./xrt-access');
+  test('snapshot ops routes use the backup token', access.isPublicPath('GET', '/api/ops/snapshots') && access.isPublicPath('GET', '/api/ops/snapshots/restore') && has("'/api/ops/snapshots'") && has("'/api/ops/snapshots/restore'") && has('listSafetySnapshots') && has('resolvePreClearSnapshot'));
+})();
+
 section('SELLER OPS — save uses the same token as orders');
 (function(){
   var fs = require('fs');

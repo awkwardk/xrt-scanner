@@ -1597,6 +1597,30 @@ function buddyAuth(req, res){
   if(!tok.ok){ sendJSON(res, tok.status, { error: tok.error }); return false; }
   return true;
 }
+function listSafetySnapshots(){
+  var dir = path.join(DATA_DIR, 'safety-snapshots');
+  var files = [];
+  try {
+    fs.readdirSync(dir).forEach(function(name){
+      if(!name || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return;
+      var st;
+      try { st = fs.statSync(path.join(dir, name)); } catch(e){ return; }
+      if(!st.isFile()) return;
+      files.push({ name: name, size: st.size, time: st.mtime.toISOString() });
+    });
+  } catch(e){}
+  files.sort(function(a, b){ return a.time < b.time ? 1 : (a.time > b.time ? -1 : 0); });
+  return files;
+}
+function resolvePreClearSnapshot(name){
+  var base = path.basename(String(name || ''));
+  if(!base || base !== String(name || '') || !/^pre-clear-\d+\.tar\.gz$/.test(base)) return '';
+  var full = path.join(DATA_DIR, 'safety-snapshots', base);
+  var st;
+  try { st = fs.statSync(full); } catch(e){ return ''; }
+  if(!st.isFile()) return '';
+  return full;
+}
 function photoStemsForSku(sku, record){
   var dir = path.join(DATA_DIR, 'items', String(sku));
   if(!fs.existsSync(dir)) return [];
@@ -1727,6 +1751,40 @@ function handleSellerOps(req, res){
   if(req.method === 'GET' && pathOnly === '/api/ops/repair-photos'){
     if(!buddyAuth(req, res)) return true;
     runPhotoRepair(query.apply === '1', function(result){ sendJSON(res, 200, result); });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/ops/snapshots'){
+    if(!buddyAuth(req, res)) return true;
+    sendJSON(res, 200, { files: listSafetySnapshots() });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/ops/snapshots/restore'){
+    if(!buddyAuth(req, res)) return true;
+    var snapPath = resolvePreClearSnapshot(query.name);
+    if(!snapPath){ sendJSON(res, 404, { error: 'Snapshot not found. Use a pre-clear-*.tar.gz name from /api/ops/snapshots.' }); return true; }
+    var snapStat = fs.statSync(snapPath);
+    var snapName = path.basename(snapPath);
+    try {
+      if(query.apply === '1'){
+        var restored = ops.restoreSnapshot(snapPath, path.join(DATA_DIR, 'items'));
+        try { loadListings(); } catch(e){}
+        console.log('[SNAPSHOT] restored SKUs ' + restored.restored.join(',') + ' from ' + snapName + ' and hid them from the page');
+        sendJSON(res, 200, {
+          apply: true, name: snapName, size: snapStat.size, time: snapStat.mtime.toISOString(),
+          restored: restored.restored, hidden: true, skus: restored.skus,
+          next: 'GET /api/ops/repair-photos?apply=1 uploads these photos onto the live eBay listings.'
+        });
+      } else {
+        var dry = ops.inspectSnapshot(snapPath);
+        sendJSON(res, 200, {
+          apply: false, name: snapName, size: snapStat.size, time: snapStat.mtime.toISOString(), skus: dry.skus,
+          note: 'Dry run. Add ?apply=1 to restore only items/3096-3106 and hide them from the page.'
+        });
+      }
+    } catch(e){
+      console.log('[SNAPSHOT] could not read ' + snapName);
+      sendJSON(res, 500, { error: 'Could not read that snapshot.' });
+    }
     return true;
   }
   if(req.method === 'POST' && pathOnly === '/api/repair-photos'){
