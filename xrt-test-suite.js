@@ -2220,6 +2220,59 @@ section('PHOTO REPAIR');
   test('photo zip download is behind login or the backup token', has('/photos/') && fs.readFileSync('xrt-access.js','utf8').indexOf('ops\\/photos') > 0);
 })();
 
+section('SELLER OPS — save uses the same token as orders');
+(function(){
+  var fs = require('fs');
+  var os = require('os');
+  var path = require('path');
+  var dir = path.join(os.tmpdir(), 'xrt-same-token-' + process.pid);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'ebay-tokens.json'), JSON.stringify({
+    access_token: 'live-token',
+    refresh_token: 'refresh-token',
+    expires_at: 1
+  }));
+  var scriptPath = path.join(dir, 'check.js');
+  fs.writeFileSync(scriptPath, [
+    "process.env.DATA_DIR = " + JSON.stringify(dir) + ";",
+    "process.env.PORT = '0';",
+    "var https = require('https');",
+    "var events = require('events');",
+    "var seen = [];",
+    "https.request = function(options, cb){",
+    "  var headers = options.headers || {};",
+    "  seen.push(String(headers.Authorization || headers.authorization || ''));",
+    "  var urlPath = options.path || '';",
+    "  var res = new events.EventEmitter();",
+    "  res.headers = {};",
+    "  var body;",
+    "  if(urlPath.indexOf('/identity/') >= 0){ res.statusCode = 400; body = '{\"error\":\"invalid_scope\",\"error_description\":\"scope not granted\"}'; }",
+    "  else if(urlPath.indexOf('/ws/api.dll') >= 0){ res.statusCode = 200; body = '<Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult><Item><ItemID>1001</ItemID><Title>Monitor</Title><ListingType>FixedPriceItem</ListingType><QuantityAvailable>1</QuantityAvailable><WatchCount>0</WatchCount><StartTime>2026-11-01T00:00:00.000Z</StartTime><SellingStatus><CurrentPrice currencyID=\"USD\">40.00</CurrentPrice></SellingStatus><PrimaryCategory><CategoryID>177</CategoryID></PrimaryCategory></Item></ActiveList>'; }",
+    "  else { res.statusCode = 200; body = '{\"orders\":[{\"orderId\":\"1\",\"creationDate\":\"2026-11-30T22:23:00.000Z\",\"lineItems\":[{\"title\":\"Monitor\",\"sku\":\"10\",\"quantity\":1,\"lineItemCost\":{\"value\":\"40\"}}]}]}'; }",
+    "  var req = { on: function(){ return req; }, setTimeout: function(){ return req; }, destroy: function(){}, write: function(){ return req; }, end: function(){ cb(res); res.emit('data', Buffer.from(body)); res.emit('end'); return req; } };",
+    "  return req;",
+    "};",
+    "var app = require(" + JSON.stringify(path.resolve('server.js')) + ");",
+    "app.applyAutoAcceptAll(function(err){",
+    "  app.syncOrdersQuiet(function(err2, saved){",
+    "    console.log(JSON.stringify({ save: err ? String(err.message) : 'ok', orders: err2 ? String(err2.message) : ((saved && saved.orders) ? saved.orders.length : 0), auth: seen }));",
+    "    process.exit(0);",
+    "  });",
+    "});"
+  ].join('\n'));
+  var output = '';
+  try {
+    output = require('child_process').execFileSync(process.execPath, [scriptPath], { encoding: 'utf8', timeout: 20000 });
+  } catch(err){
+    output = String(err.stdout || '') + String(err.stderr || '') + String(err.message || '');
+  }
+  var jsonLine = output.trim().split('\n').filter(function(line){ return line.charAt(0) === '{'; }).pop();
+  var parsed = null;
+  try { parsed = JSON.parse(jsonLine); } catch(e){ parsed = null; }
+  if(!parsed) console.log('    same-token output: ' + output.slice(-500));
+  test('save succeeds when orders sync can use the current token', !!parsed && parsed.save === 'ok' && parsed.orders >= 1 && parsed.auth.some(function(header){ return header.indexOf('Bearer live-token') === 0; }));
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});

@@ -1296,8 +1296,10 @@ function sellerClient(token){
   };
 }
 function withSellerClient(cb){
+  // Orders, payouts, Settings save, the weekly job, and the after-sale retry
+  // all get their eBay client through here. One token file, one refresh.
   getEbayToken(function(err, token){
-    if(err || !token){ cb(new Error('eBay is not connected')); return; }
+    if(err || !token){ cb(err || new Error('No eBay token on file. Reconnect eBay from the listings page.')); return; }
     cb(null, sellerClient(token));
   });
 }
@@ -2470,32 +2472,68 @@ function ebayStatus(){
   var expired = t.expires_at && Date.now() > t.expires_at;
   return {connected: !expired, expired: !!expired, expires_at: t.expires_at || null, account:'xtremeco-recytech'};
 }
-function refreshEbayToken(callback){
+function refreshErrorText(data){
+  try {
+    var j = JSON.parse(data);
+    return String(j.error_description || j.error || 'refresh failed').slice(0, 180);
+  } catch(e){
+    return 'refresh failed';
+  }
+}
+function refreshEbayToken(callback, opts){
+  opts = opts || {};
   var t = readEbayTokens();
   if(!t || !t.refresh_token){ callback(new Error('No refresh token')); return; }
   var basic = Buffer.from(EBAY_APP_ID + ':' + EBAY_CERT_ID).toString('base64');
-  var body = 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(t.refresh_token) + '&scope=' + encodeURIComponent(EBAY_SCOPES.join(' '));
+  var body = 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(t.refresh_token);
+  if(!opts.omitScope) body += '&scope=' + encodeURIComponent(EBAY_SCOPES.join(' '));
   var options = {hostname: EBAY_BASE.replace('https://',''), path:'/identity/v1/oauth2/token', method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded','Authorization':'Basic '+basic,'Content-Length':Buffer.byteLength(body)}};
+  var finished = false;
+  function done(err, token){
+    if(finished) return;
+    finished = true;
+    callback(err, token);
+  }
   var req = https.request(options, function(res){
     var data=''; res.on('data',function(c){data+=c;});
     res.on('end',function(){
-      try { var j = JSON.parse(data);
-        if(j.access_token){ t.access_token=j.access_token; t.expires_at=Date.now()+((j.expires_in||7200)*1000); writeEbayTokens(t); callback(null, t.access_token); }
-        else { callback(new Error('refresh failed: '+data.slice(0,200))); }
-      } catch(e){ callback(e); }
+      var j = null;
+      try { j = JSON.parse(data); } catch(e){ j = null; }
+      if(j && j.access_token){
+        t.access_token = j.access_token;
+        t.expires_at = Date.now() + ((j.expires_in || 7200) * 1000);
+        if(j.refresh_token) t.refresh_token = j.refresh_token;
+        if(j.scope) t.scope = j.scope;
+        writeEbayTokens(t);
+        done(null, t.access_token);
+        return;
+      }
+      if(!opts.omitScope && /invalid_scope/i.test(data)){
+        finished = true;
+        refreshEbayToken(callback, { omitScope: true });
+        return;
+      }
+      done(new Error(refreshErrorText(data)));
     });
   });
-  req.on('error', function(e){ callback(e); });
+  req.on('error', function(e){ done(e); });
   req.write(body); req.end();
 }
 function getEbayToken(callback){
   // Inventory/Sell API calls MUST use the OAuth token from ebay-tokens.json,
   // never the EBAY_USER_TOKEN env var (Auth'n'Auth token → 403 Access Denied).
-  var t = null;
-  try { if(fs.existsSync(EBAY_TOKENS_FILE)) t = JSON.parse(fs.readFileSync(EBAY_TOKENS_FILE,'utf8')); } catch(e){}
-  if(!t || !t.access_token){ callback(new Error('eBay not connected — no OAuth token in ebay-tokens.json. Connect via /ebay-auth.')); return; }
-  if(t.expires_at && Date.now() > (t.expires_at - 60000) && t.refresh_token){ refreshEbayToken(callback); return; }
+  var t = readEbayTokens();
+  if(!t || !t.access_token){ callback(new Error('No eBay token on file. Reconnect eBay from the listings page.')); return; }
+  var exp = Number(t.expires_at);
+  if(isFinite(exp) && exp > 0 && Date.now() > (exp - 60000) && t.refresh_token){
+    refreshEbayToken(function(err, token){
+      if(!err && token){ callback(null, token); return; }
+      console.log('[EBAY] refresh failed, using the current access token — ' + String(err && err.message || 'no new token').slice(0, 180));
+      callback(null, t.access_token);
+    });
+    return;
+  }
   callback(null, t.access_token);
 }
 // Generic JSON request to eBay REST APIs
@@ -9580,4 +9618,4 @@ function generateHTML(results) {
 
 server.listen(PORT, function(){console.log('XRT Server running on port '+PORT);});
 
-module.exports = { weeklySellerOps: weeklySellerOps, applyAutoAcceptAll: applyAutoAcceptAll };
+module.exports = { weeklySellerOps: weeklySellerOps, applyAutoAcceptAll: applyAutoAcceptAll, syncOrdersQuiet: syncOrdersQuiet };
