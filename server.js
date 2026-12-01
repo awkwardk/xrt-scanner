@@ -66,6 +66,39 @@ function archiveItemFolder(sku, reason){
   console.log('[ARCHIVE] SKU ' + sku + ' kept at ' + dest + ' (' + (reason || 'archive') + ')');
   return dest;
 }
+function readListingFile(sku){
+  var lp = path.join(DATA_DIR, 'items', String(sku), 'listing.json');
+  if(!fs.existsSync(lp)) return null;
+  try { return JSON.parse(fs.readFileSync(lp, 'utf8')); } catch(e){ return null; }
+}
+function writeListingFile(sku, rec){
+  fs.writeFileSync(path.join(DATA_DIR, 'items', String(sku), 'listing.json'), JSON.stringify(rec, null, 2));
+}
+function hideListingOnPage(sku){
+  var rec = readListingFile(sku);
+  if(!rec) return false;
+  rec.hidden_from_page = true;
+  rec.hidden_at = new Date().toISOString();
+  writeListingFile(sku, rec);
+  return true;
+}
+function hideEveryListing(){
+  var n = 0;
+  var itemsDir = path.join(DATA_DIR, 'items');
+  try {
+    fs.readdirSync(itemsDir).forEach(function(name){
+      if(hideListingOnPage(name)) n++;
+    });
+  } catch(e){}
+  return n;
+}
+function deleteItemFolder(sku){
+  var src = path.join(DATA_DIR, 'items', String(sku));
+  if(!fs.existsSync(src)) return false;
+  fs.rmSync(src, { recursive: true, force: true });
+  console.log('[DELETE] SKU ' + sku + ' folder removed from disk');
+  return true;
+}
 function initSku(){
   var stored = 0;
   try { if(fs.existsSync(SKU_FILE)) stored = JSON.parse(fs.readFileSync(SKU_FILE,'utf8')).next || 0; } catch(e){}
@@ -3843,6 +3876,36 @@ const server = http.createServer(function(req, res) {
     return;
   }
 
+  if(req.method==='POST' && /^\/api\/listings\/\d+\/hide$/.test(req.url.split('?')[0])){
+    var hSku = req.url.split('?')[0].split('/')[3];
+    if(!hideListingOnPage(hSku)){ sendJSON(res,404,{success:false, error:'Listing not found for SKU ' + hSku}); return; }
+    try { loadListings(); } catch(e){}
+    console.log('[LISTING] SKU', hSku, '- hidden from the page; photos kept');
+    sendJSON(res,200,{success:true, hidden:true});
+    return;
+  }
+  if(req.method==='POST' && /^\/api\/listings\/\d+\/archive$/.test(req.url.split('?')[0])){
+    var aSku = req.url.split('?')[0].split('/')[3];
+    if(!fs.existsSync(path.join(DATA_DIR, 'items', String(aSku)))){ sendJSON(res,404,{success:false, error:'Listing not found for SKU ' + aSku}); return; }
+    try { archiveItemFolder(aSku, 'explicit archive'); }
+    catch(e){ sendJSON(res,500,{success:false, error:'Archive failed: ' + e.message}); return; }
+    try { loadListings(); } catch(e){}
+    sendJSON(res,200,{success:true, archived:true});
+    return;
+  }
+  if(req.method==='POST' && /^\/api\/listings\/\d+\/delete-files$/.test(req.url.split('?')[0])){
+    var xSku = req.url.split('?')[0].split('/')[3];
+    parseBody(req, function(xerr, xbody){
+      if(!access.deleteConfirmed(xbody)){ sendJSON(res,400,{success:false, error:'Type DELETE to remove this folder from disk.'}); return; }
+      if(!fs.existsSync(path.join(DATA_DIR, 'items', String(xSku)))){ sendJSON(res,404,{success:false, error:'Listing not found for SKU ' + xSku}); return; }
+      try { deleteItemFolder(xSku); }
+      catch(e){ sendJSON(res,500,{success:false, error:'Delete failed: ' + e.message}); return; }
+      try { loadListings(); } catch(e){}
+      sendJSON(res,200,{success:true, deleted:true});
+    });
+    return;
+  }
+
   // FIX 4: delete a single photo from a listing record + disk (listings page X button)
   if(req.method==='DELETE' && req.url.startsWith('/api/listings/')){
     var dParts = req.url.split('?')[0].split('/'); // ['','api','listings',sku,'photo',name]
@@ -3872,17 +3935,14 @@ const server = http.createServer(function(req, res) {
       sendJSON(res,200,{success:true});
       return;
     }
-    // FIX 3: DELETE /api/listings/:sku -> remove the listing JSON + all photo files for that SKU
+    // DELETE /api/listings/:sku hides the card. Photos and listing.json stay in items/<sku>.
     if(dParts.length === 4 && dParts[3]){
       var wSku = dParts[3];
       if(!/^\d+$/.test(wSku)){ sendJSON(res,400,{success:false, error:'Bad SKU'}); return; }
-      var wDir = path.join(DATA_DIR, 'items', String(wSku));
-      if(!fs.existsSync(wDir)){ sendJSON(res,404,{success:false, error:'Listing not found for SKU ' + wSku}); return; }
-      try { archiveItemFolder(wSku, 'removed from the list'); }
-      catch(e){ sendJSON(res,500,{success:false, error:'Archive failed: ' + e.message}); return; }
-      try { loadListings(); } catch(e){} // refresh the listings.json cache
-      console.log('[LISTING] SKU', wSku, '- archived listing and photos');
-      sendJSON(res,200,{success:true});
+      if(!hideListingOnPage(wSku)){ sendJSON(res,404,{success:false, error:'Listing not found for SKU ' + wSku}); return; }
+      try { loadListings(); } catch(e){}
+      console.log('[LISTING] SKU', wSku, '- hidden from the page; photos kept');
+      sendJSON(res,200,{success:true, hidden:true});
       return;
     }
     sendJSON(res,404,{success:false, error:'Not found'});
@@ -4526,28 +4586,14 @@ const server = http.createServer(function(req, res) {
     return;
   }
 
-  // Clear all listings AND photos (removes item folders). SKU counter is kept
-  // in memory + file, so SKUs never repeat after a clear.
+  // Clear the listings page. Photos and listing.json stay in items/<sku>.
   if(req.method==='POST' && req.url==='/api/clear-listings'){
     parseBody(req, function(cerr, cbody){
-      if(!access.clearConfirmed(cbody)){ sendJSON(res, 400, { error: 'Type CLEAR to confirm. Nothing was deleted.' }); return; }
-      var snapDir = path.join(DATA_DIR, 'safety-snapshots');
-      try { fs.mkdirSync(snapDir, { recursive: true }); } catch(e){}
-      var snapFile = path.join(snapDir, 'pre-clear-' + Date.now() + '.tar.gz');
-      var tar = child_process.spawn('tar', ['-czf', snapFile, '--exclude=ebay-tokens.json', '--exclude=safety-snapshots', '-C', DATA_DIR, '.']);
-      tar.on('error', function(){ sendJSON(res, 500, { error: 'Backup snapshot failed. Nothing was deleted.' }); });
-      tar.on('close', function(code){
-        if(code !== 0 || !fs.existsSync(snapFile)){ sendJSON(res, 500, { error: 'Backup snapshot failed. Nothing was deleted.' }); return; }
-        var clearDir = path.join(DATA_DIR, 'items');
-        try {
-          fs.readdirSync(clearDir).forEach(function(f){
-            try { archiveItemFolder(f, 'clear all'); } catch(e){}
-          });
-        } catch(e){}
-        saveListings([]);
-        console.log('[CLEAR] snapshot ' + snapFile);
-        sendJSON(res,200,{success:true, snapshot: path.basename(snapFile)});
-      });
+      if(!access.clearConfirmed(cbody)){ sendJSON(res, 400, { error: 'Type CLEAR to confirm. Nothing was changed.' }); return; }
+      var hidden = hideEveryListing();
+      try { loadListings(); } catch(e){}
+      console.log('[CLEAR] hid ' + hidden + ' listings from the page; item folders kept under ' + path.join(DATA_DIR, 'items'));
+      sendJSON(res,200,{success:true, hidden:hidden, kept:true});
     });
     return;
   }
@@ -4647,15 +4693,22 @@ const server = http.createServer(function(req, res) {
   if(req.method==='GET' && req.url.split('?')[0]==='/api/listings'){
     var listQuery = require('url').parse(req.url, true).query;
     var listings = loadListings();
+    var hiddenCount = listings.filter(function(l){ return l && l.hidden_from_page; }).length;
+    var showHidden = listQuery.hidden === '1' && req.xrtRole === 'admin';
+    var visible = listings.filter(function(l){ return showHidden ? !!l.hidden_from_page : !l.hidden_from_page; });
     var reconnected = listQuery.ebay === 'reconnected';
     var pageSettings = readSellerSettings();
     var listHeaders = { 'Content-Type':'text/html' };
     if(reconnected) listHeaders['Cache-Control'] = 'no-store';
     res.writeHead(200, listHeaders);
-    if(listings.length === 0){
-      res.end('<html><body style="font-family:sans-serif;padding:24px;">' + access.ebayReconnectToastHtml(reconnected) + ops.toolsNav(req.xrtRole || '') + '<p style="color:#666;">No listings yet. Submit items via the processor app and they will appear here automatically.</p></body></html>');
+    if(visible.length === 0){
+      var emptyNote = hiddenCount
+        ? '<p style="color:#333;">The page is clear. ' + hiddenCount + ' listing' + (hiddenCount === 1 ? ' is' : 's are') + ' still on disk, with photos.</p>'
+          + (req.xrtRole === 'admin' ? '<p><a href="/api/listings?hidden=1">Review hidden listings</a></p>' : '')
+        : '<p style="color:#666;">No listings yet. Submit items via the processor app and they will appear here automatically.</p>';
+      res.end('<html><body style="font-family:sans-serif;padding:24px;">' + access.ebayReconnectToastHtml(reconnected) + ops.toolsNav(req.xrtRole || '') + emptyNote + '</body></html>');
     } else {
-      res.end(generateListingsPage(listings, ebayStatus(), req.xrtRole, { reconnected: reconnected, settings: pageSettings }));
+      res.end(generateListingsPage(visible, ebayStatus(), req.xrtRole, { reconnected: reconnected, settings: pageSettings, hiddenCount: hiddenCount, showingHidden: showHidden }));
     }
     return;
   }
@@ -9480,7 +9533,10 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
       +'<button id="regbtn_'+skuStr+'" onclick="toggleRegen(\''+skuStr+'\')" style="padding:8px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;background:#37474f;color:#fff;">&#8634; Regenerate</button>'
       +ebayBtn
       +'<span style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:bold;color:#444;"><label for="qty_'+skuStr+'">Qty:</label><input id="qty_'+skuStr+'" type="number" min="1" max="99" value="'+quantity+'" style="width:62px;padding:7px 8px;border:1px solid #bbb;border-radius:4px;font-size:13px;"><button onclick="saveQty(\''+skuStr+'\')" style="padding:8px 12px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;background:#455a64;color:#fff;">Save Qty</button><span id="qtymsg_'+skuStr+'" style="font-size:12px;"></span></span>'
-      +'<button onclick="deleteListing(\''+skuStr+'\')" style="padding:8px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;background:#c62828;color:#fff;">Remove from List</button>'
+      +(pageOpts.showingHidden
+        ? '<button onclick="archiveListing(\''+skuStr+'\')" style="padding:8px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;background:#455a64;color:#fff;">Archive</button>'
+          +'<button onclick="deleteListingFiles(\''+skuStr+'\')" style="padding:8px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;background:#c62828;color:#fff;">Delete from disk</button>'
+        : '<button onclick="deleteListing(\''+skuStr+'\')" style="padding:8px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;background:#546e7a;color:#fff;">Remove from page</button>')
       +'</div>'
       +'<div id="regpanel_'+skuStr+'" style="display:none;margin-bottom:12px;background:#f5f5f5;border:1px solid #ddd;border-radius:6px;padding:10px 12px;">'
         +'<div style="font-size:12.5px;font-weight:bold;color:#444;margin-bottom:6px;">Anything to fix or add? (optional)</div>'
@@ -9525,7 +9581,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'<style>*{box-sizing:border-box;margin:0;padding:0;}body{font-family:Arial,sans-serif;background:#f0f0f0;padding:20px;}.topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;}h1{font-size:18px;color:#333;}.meta{font-size:12px;color:#777;margin-top:2px;}.actions{display:flex;gap:10px;}</style>'
     +'<script>'
     +'function cp(id){var el=document.getElementById(id);if(!el)return;var btn=document.querySelector("[id=btn_"+id+"]");var text=(el.value!=null?el.value:el.innerHTML).trim();navigator.clipboard.writeText(text).then(function(){if(btn){var o=btn.textContent;btn.textContent="Copied!";setTimeout(function(){btn.textContent=o;},1500);}});}'
-    +'function clearAll(){var typed=prompt("Type CLEAR to delete every listing. A backup snapshot is saved first.");if(typed!=="CLEAR")return;fetch("/api/clear-listings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:"CLEAR"})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){location.reload();}else{alert((d&&d.error)||"Clear failed");}}).catch(function(){alert("Clear failed");});}'
+    +'function clearAll(){var typed=prompt("Type CLEAR to hide every listing from this page. Photos and records stay on disk.");if(typed!=="CLEAR")return;fetch("/api/clear-listings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:"CLEAR"})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){location.reload();}else{alert((d&&d.error)||"Clear failed");}}).catch(function(){alert("Clear failed");});}'
     +'function ackAudit(sku){fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({audit_ack:true})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){var el=document.getElementById("audit_"+sku);if(el)el.setAttribute("data-needs-ack","0");}else{alert((d&&d.error)||"Could not save");}}).catch(function(){alert("Network error");});}'
     +'function dlAll(sku,stems,safe){for(var i=0;i<stems.length;i++){(function(n){setTimeout(function(){var a=document.createElement("a");a.href="/api/photo/"+sku+"/"+stems[n];a.download=sku+"-"+safe+"-photo"+(n+1)+".jpg";document.body.appendChild(a);a.click();document.body.removeChild(a);},n*500);})(i);}}'
     +'function listEbay(sku,scheduleTime){var gate=document.getElementById("audit_"+sku);if(gate&&gate.getAttribute("data-needs-ack")==="1"){alert("This audit failed. Tap I checked this, then list again.");return;}var b=document.getElementById("ebaybtn_"+sku);if(b){b.textContent=scheduleTime?"Scheduling...":"Listing...";b.disabled=true;}var doList=function(){var body={sku:parseInt(sku,10)};if(scheduleTime)body.scheduleTime=scheduleTime;fetch("/api/send-to-ebay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d.success){if(b){var a=document.createElement("a");a.id="ebaybtn_"+sku;a.href=d.listing_url||"#";a.target="_blank";a.textContent=d.scheduled?(d.status_message||"Scheduled"):"Listed \\u2713";a.style.cssText="padding:8px 16px;border-radius:4px;font-size:13px;font-weight:bold;background:"+(d.scheduled?"#6a1b9a":"#2e7d32")+";color:#fff;text-decoration:none;";if(b.parentNode)b.parentNode.replaceChild(a,b);}}else{if(b){b.textContent="Retry";b.disabled=false;}alert("eBay: "+(d.error||"failed"));}}).catch(function(){if(b){b.textContent="Retry";b.disabled=false;}alert("Network error contacting server.");});};var cEl=document.getElementById("c_"+sku);var hEl=document.getElementById("h_"+sku);var flush={};if(cEl)flush.condition_box=cEl.value;if(hEl)flush.description_html=hEl.innerHTML;if(Object.keys(flush).length){fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(flush)}).then(doList).catch(doList);}else{doList();}}'
@@ -9540,7 +9596,9 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function editSuggest(sku){var span=document.getElementById("sug_"+sku);if(!span||span.dataset.editing)return;span.dataset.editing="1";var cur=parseFloat(span.textContent)||0;var inp=document.createElement("input");inp.type="number";inp.min="0";inp.step="0.01";inp.value=cur;inp.style.cssText="width:80px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=parseFloat(inp.value);var msg=document.getElementById("sugmsg_"+sku);if(isNaN(nv)||nv<=0){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="invalid";}return;}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({suggest_price:nv,reason:(document.getElementById("why_"+sku)||{}).value||""})}).then(function(r){return r.json();}).then(function(d){if(d.success){span.textContent=(d.suggested_price!=null?d.suggested_price:nv);if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},1500);}if(window.refreshListingAudit)refreshListingAudit(sku);}else{span.textContent=cur;if(msg){msg.style.color="#c62828";msg.textContent=d.error||"failed";}}span.removeAttribute("data-editing");}).catch(function(){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="error";}});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.textContent=cur;span.removeAttribute("data-editing");}});}'
     +'function deletePhoto(sku,name,btn){if(!confirm("Delete this photo from the listing?"))return;fetch("/api/listings/"+sku+"/photo/"+encodeURIComponent(name),{method:"DELETE"}).then(function(r){return r.json();}).then(function(d){if(d.success){var t=btn.parentNode;if(t&&t.parentNode){t.parentNode.removeChild(t);}}else{alert("Delete failed: "+(d.error||"unknown"));}}).catch(function(){alert("Network error deleting photo.");});}'
     +'function saveQty(sku){var inp=document.getElementById("qty_"+sku);var msg=document.getElementById("qtymsg_"+sku);var v=inp?parseInt(inp.value,10):NaN;if(isNaN(v)||v<1||v>99){if(msg){msg.style.color="#c62828";msg.textContent="1-99 only";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({quantity:v})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
-    +'function deleteListing(sku){if(!confirm("Take this off the list? The photos stay in the archive."))return;fetch("/api/listings/"+sku,{method:"DELETE"}).then(function(r){return r.json();}).then(function(d){if(d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert("Could not archive: "+(d.error||"unknown"));}}).catch(function(){alert("Network error");});}'
+    +'function deleteListing(sku){if(!confirm("Take this off the page? The photos and listing record stay on disk."))return;fetch("/api/listings/"+sku+"/hide",{method:"POST"}).then(function(r){return r.json();}).then(function(d){if(d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert("Could not hide: "+(d.error||"unknown"));}}).catch(function(){alert("Network error");});}'
+    +'function archiveListing(sku){if(!confirm("Archive SKU "+sku+"? The folder moves to the archive on disk."))return;fetch("/api/listings/"+sku+"/archive",{method:"POST"}).then(function(r){return r.json();}).then(function(d){if(d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert((d&&d.error)||"Archive failed");}}).catch(function(){alert("Network error");});}'
+    +'function deleteListingFiles(sku){var typed=prompt("Type DELETE to remove SKU "+sku+" photos and the listing record from disk.");if(typed!=="DELETE")return;fetch("/api/listings/"+sku+"/delete-files",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:"DELETE"})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert((d&&d.error)||"Delete failed");}}).catch(function(){alert("Network error");});}'
     +'function saveCondition(sku){var ta=document.getElementById("c_"+sku);var msg=document.getElementById("cmsg_"+sku);if(!ta)return;if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({condition_box:ta.value})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";setTimeout(function(){msg.textContent="";},1500);}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function saveDescription(sku){var ta=document.getElementById("h_"+sku);var msg=document.getElementById("hmsg_"+sku);if(!ta)return;if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({description_html:ta.innerHTML})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";setTimeout(function(){msg.textContent="";},1500);}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function updateBulkCount(){var all=Array.prototype.slice.call(document.querySelectorAll(".bulkSel"));var sel=all.filter(function(b){return b.checked;});var btn=document.getElementById("listSelectedBtn");if(btn){btn.textContent="List Selected ("+sel.length+")";btn.disabled=sel.length===0;btn.style.opacity=sel.length===0?"0.5":"1";btn.style.cursor=sel.length===0?"not-allowed":"pointer";}var sbtn=document.getElementById("scheduleSelectedBtn");if(sbtn){sbtn.textContent="Schedule Selected ("+sel.length+")";sbtn.disabled=sel.length===0;sbtn.style.opacity=sel.length===0?"0.5":"1";sbtn.style.cursor=sel.length===0?"not-allowed":"pointer";}var sa=document.getElementById("selectAll");if(sa){sa.checked=all.length>0&&sel.length===all.length;}}'
@@ -9597,12 +9655,14 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'<button onclick="lbNav(1)" title="Next" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);width:50px;height:50px;border:none;border-radius:50%;background:rgba(255,255,255,0.15);color:#fff;font-size:30px;line-height:1;cursor:pointer;">&#8250;</button>'
     +'</div>'
     +'<div class="topbar">'
-    +'<div><h1>XRT eBay Listing Descriptions</h1><p class="meta">'+listings.length+' items &nbsp;&middot;&nbsp; Clovis, CA</p></div>'
+    +'<div><h1>XRT eBay Listing Descriptions</h1><p class="meta">'+listings.length+' items &nbsp;&middot;&nbsp; Clovis, CA'
+    +(pageOpts.hiddenCount ? ' &nbsp;&middot;&nbsp; ' + pageOpts.hiddenCount + ' hidden, photos still on disk' + (role === 'admin' ? (pageOpts.showingHidden ? ' &nbsp;&middot;&nbsp; <a href="/api/listings">Back to the page</a>' : ' &nbsp;&middot;&nbsp; <a href="/api/listings?hidden=1">Review hidden</a>') : '') : '')
+    +'</p></div>'
     +'<div class="actions">'
     +'<a href="/pricing-rules" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Pricing rules</a>'
     +(role === 'admin' ? '<a href="/answer-key" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Answer key</a>' : '')
     +'<a href="/api/listings" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Refresh</a>'
-    +(role === 'admin' ? '<button onclick="clearAll()" style="padding:8px 16px;background:#ff1744;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;">Clear All</button>' : '')
+    +(role === 'admin' && !pageOpts.showingHidden ? '<button onclick="clearAll()" style="padding:8px 16px;background:#ff1744;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;">Clear page</button>' : '')
     +'</div>'
     +'</div>'
     +ops.toolsNav(role)

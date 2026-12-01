@@ -1995,6 +1995,8 @@ section('ACCESS, BACKUP, LEARNING');
   test('backup token is required', access.backupTokenOk('', {}).status === 503 && access.backupTokenOk('Bearer backup-token', env).ok === true && access.backupTokenOk('Bearer no', env).ok === false);
   test('backup skips eBay tokens', access.backupExcluded('ebay-tokens.json') && access.backupExcluded('my-secret.txt') && !access.backupExcluded('pricing-rules.json') && !access.backupExcluded('buyers.json'));
   test('Clear All requires the word CLEAR', access.clearConfirmed({confirm:'CLEAR'}) && !access.clearConfirmed({confirm:'clear'}));
+  test('deleting files requires the word DELETE', access.deleteConfirmed({confirm:'DELETE'}) && !access.deleteConfirmed({confirm:'delete'}) && !access.deleteConfirmed({confirm:'CLEAR'}));
+  test('hide, archive, and delete-files are admin only', access.isAdminOnly('POST', '/api/listings/3096/hide') && access.isAdminOnly('POST', '/api/listings/3096/archive') && access.isAdminOnly('POST', '/api/listings/3096/delete-files') && !access.isAdminOnly('POST', '/api/listings/3096/hide/extra'));
   var listing = { title: 'Old' };
   access.appendFieldEdit(listing, 'title', 'Old', 'New', 'operator');
   access.appendFieldEdit(listing, 'title', 'New', 'New', 'operator');
@@ -2219,7 +2221,14 @@ section('PHOTO REPAIR');
   test('photo zip opens and contains the jpeg', listed === 'jpeg-bytes');
   test('photo zip download is behind login or the backup token', has('/photos/') && fs.readFileSync('xrt-access.js','utf8').indexOf('ops\\/photos') > 0);
   test('startup reports how many item folders are on disk', has('[DISK] DATA_DIR=') && has('itemFolders='));
-  test('listings are archived, not deleted', has('function archiveItemFolder(') && has('[ARCHIVE]') && !has('fs.rmSync('));
+  test('Clear page hides listings and leaves the item folders', (function(){
+    var src = fs.readFileSync('server.js','utf8');
+    var start = src.indexOf("req.url==='/api/clear-listings'");
+    var end = src.indexOf('Force rebuild of listings.json', start);
+    var block = src.slice(start, end);
+    return block.indexOf('hideEveryListing') > 0 && block.indexOf('rmSync') < 0 && block.indexOf('archiveItemFolder') < 0 && src.indexOf('hidden_from_page') > 0;
+  })());
+  test('only an explicit DELETE removes an item folder', has('function deleteItemFolder(') && has('confirm:"DELETE"') && has('Type DELETE to remove') && has('function archiveItemFolder('));
 })();
 
 section('SELLER OPS — save uses the same token as orders');

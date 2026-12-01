@@ -86,6 +86,7 @@ function isAdminOnly(method, url){
   var p = pathOnly(url);
   var m = String(method || '').toUpperCase();
   if(p === '/api/clear-listings') return true;
+  if(m === 'POST' && /^\/api\/listings\/\d+\/(hide|archive|delete-files)$/.test(p)) return true;
   if(m === 'DELETE' && /^\/api\/listings\/\d+$/.test(p)) return true;
   if(m === 'DELETE' && /^\/api\/buyers\//.test(p)) return true;
   if(p === '/api/learning/accept' || p === '/api/learning/skip' || p === '/api/learning/sync-sales') return true;
@@ -117,6 +118,9 @@ function backupExcluded(name){
 }
 function clearConfirmed(body){
   return !!(body && String(body.confirm || '') === 'CLEAR');
+}
+function deleteConfirmed(body){
+  return !!(body && String(body.confirm || '') === 'DELETE');
 }
 function appendFieldEdit(listing, field, from, to, by){
   listing = listing || {};
@@ -575,6 +579,7 @@ module.exports = {
   backupTokenOk: backupTokenOk,
   backupExcluded: backupExcluded,
   clearConfirmed: clearConfirmed,
+  deleteConfirmed: deleteConfirmed,
   appendFieldEdit: appendFieldEdit,
   failAuditNeedsAck: failAuditNeedsAck,
   checklistOk: checklistOk,
