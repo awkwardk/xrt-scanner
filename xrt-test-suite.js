@@ -2570,6 +2570,93 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   test('the ops lookup only calls GetItem', reader.indexOf("ebayTradingCall('GetItem'") > 0 && !/ReviseItem|EndItem|AddItem|RelistItem|ReviseFixedPriceItem/.test(reader));
 })();
 
+section('SEALED LISTING FIX — preview, approval, SKU prefix');
+(function(){
+  var fix = require('./xrt-condition-fix');
+  var access = require('./xrt-access');
+  var policy = require('./xrt-condition');
+  test('the fix list has the 28 reviewed listings', fix.plans().length === 28 && fix.planByItemId('800741233759').sku === '1830' && fix.planByItemId('800928124799').sku === '1491');
+  test('3099 and 3100 are never in the fix list', fix.plans().every(function(p){ return p.sku !== '3099' && p.sku !== '3100'; }) && fix.isProtectedSku('3099-B1') && fix.isProtectedSku('3100-B1'));
+
+  function live(over){
+    var row = { itemId: '800741233759', sku: '1830-G5', title: 'HP Toner', conditionId: '1000', conditionDisplayName: 'New', conditionDescription: 'In the box.', description: '<p>Factory sealed in the box.</p>', listingStatus: 'Active', quantity: 1, quantitySold: 0, seller: 'xtremeco-recytech', categoryId: '16204' };
+    Object.keys(over || {}).forEach(function(k){ row[k] = over[k]; });
+    return row;
+  }
+  var near = 'HP 55X CE255XC High Yield Black Toner Cartridge Extra Words XX';
+  while(near.length < 76) near += ' X';
+  near = near.slice(0, 76);
+  var sealedPlan = fix.planByItemId('800741233759');
+  var nearRow = fix.buildPreview(sealedPlan, live({ title: near, itemId: sealedPlan.itemId }), { validConditions: ['1000', '1500', '3000'] });
+  test('a title already near 80 characters keeps the word Sealed', nearRow.sendable === true && nearRow.proposed.title.length <= 80 && /\bSealed\b/.test(nearRow.proposed.title) && nearRow.proposed.title.indexOf('Sealed') === nearRow.proposed.title.length - 6);
+  test('the preview shows the title before and after', nearRow.current.title === near && nearRow.proposed.title !== near);
+
+  var untestedPlan = fix.planByItemId('800826184289');
+  var untested = fix.buildPreview(untestedPlan, live({
+    itemId: untestedPlan.itemId, sku: '2404-A1',
+    title: 'Widget New',
+    conditionDescription: 'Unused and untested.',
+    description: '<h3>Overview</h3><p>A toner cartridge.</p><h3>Testing Notes</h3><p>No testing was performed.</p><h3>Specifications</h3><p>Black.</p>'
+  }), { validConditions: ['1000', '3000'] });
+  test('untested sentences come out and the rest of the description stays', untested.sendable === true && untested.proposed.conditionId === '1000' && !policy.hasUntestedWording(untested.proposed.description + untested.proposed.conditionDescription + untested.proposed.title) && /toner cartridge/i.test(untested.proposed.description) && /Black/.test(untested.proposed.description) && untested.descriptionChange.removed.length >= 1);
+
+  var wearPlan = fix.planByItemId('800647126203');
+  var wear = fix.buildPreview(wearPlan, live({
+    itemId: wearPlan.itemId, sku: '2739-B1', conditionId: '3000', conditionDisplayName: 'Used',
+    title: 'HP Toner Used',
+    conditionDescription: 'Untested. Box has wear.',
+    description: '<p>New old stock. Box has wear. No functionality testing was performed.</p>'
+  }), { validConditions: ['1000', '3000', '7000'] });
+  test('a sealed toner moves to New and the condition note mentions shelf wear', wear.sendable === true && wear.proposed.conditionId === '1000' && /Factory sealed/.test(wear.proposed.conditionDescription) && /Box has shelf wear/.test(wear.proposed.conditionDescription) && /\bSealed\b/.test(wear.proposed.title) && !policy.hasUntestedWording(wear.proposed.description));
+
+  var openPlan = fix.planByItemId('800751911647');
+  var open = fix.buildPreview(openPlan, live({
+    itemId: openPlan.itemId, sku: '1846-C2', title: 'EVGA Cooler New',
+    conditionDescription: 'New, unused and untested.',
+    description: '<p>New open box. No testing was performed. Fan is included.</p>'
+  }), { validConditions: ['1000', '1500', '3000'] });
+  test('open box becomes New other without Sealed or untested wording', open.sendable === true && open.proposed.conditionId === '1500' && !/\bsealed\b/i.test(open.proposed.title) && /open box/i.test(open.proposed.conditionDescription) && !policy.hasUntestedWording(open.proposed.description) && /Fan is included/.test(open.proposed.description));
+
+  var done = fix.buildPreview(sealedPlan, live({ title: 'HP Toner Sealed', conditionDescription: 'Factory sealed.', description: '<p>Factory sealed.</p>' }), { validConditions: ['1000'] });
+  test('a listing already fixed by hand is not sent again', done.sendable === false && done.status === 'already_ok');
+
+  var drifted = fix.buildPreview(sealedPlan, live({ conditionId: '7000', conditionDisplayName: 'For parts or not working' }), { validConditions: ['1000', '7000'] });
+  test('live condition that disagrees with the review is not forced', drifted.sendable === false && drifted.status === 'disagree' && /Nothing will be sent/.test(drifted.note));
+
+  var banned = fix.buildPreview(openPlan, live({ itemId: openPlan.itemId }), { validConditions: ['3000', '7000'] });
+  test('a category that does not allow the condition is shown and not sent', banned.sendable === false && banned.status === 'blocked' && /does not allow condition 1500/.test(banned.note));
+
+  var ended = fix.buildPreview(sealedPlan, live({ listingStatus: 'Ended' }), { validConditions: ['1000'] });
+  var sold = fix.buildPreview(sealedPlan, live({ listingStatus: 'Completed', quantitySold: 1, quantity: 0 }), { validConditions: ['1000'] });
+  test('sold and ended listings are skipped', ended.sendable === false && /ended/.test(ended.note) && sold.sendable === false && /sold/.test(sold.note));
+
+  var handsOff = fix.buildPreview({ sku: '3099', itemId: '1', seen: '1000', target: '1000', sealTitle: true, verdict: 'no' }, live({ sku: '3099-B1', itemId: '1' }), { validConditions: ['1000'] });
+  test('3099-B1 cannot be revised by this fixer', handsOff.sendable === false && /3099-B1/.test(handsOff.note));
+
+  var xml = fix.reviseXml('ReviseItem', sealedPlan.itemId, nearRow.proposed);
+  var fixedXml = fix.reviseXml('ReviseFixedPriceItem', sealedPlan.itemId, nearRow.proposed);
+  test('the revise changes condition, title, and description only', /<ReviseItemRequest\b/.test(xml) && /<ItemID>800741233759<\/ItemID>/.test(xml) && /<ConditionID>1000<\/ConditionID>/.test(xml) && /<Title>/.test(xml) && /<ConditionDescription>/.test(xml) && /<Description>/.test(xml) && xml.indexOf('<StartPrice') < 0 && xml.indexOf('<Quantity') < 0 && xml.indexOf('Picture') < 0 && xml.indexOf('BestOffer') < 0 && xml.indexOf('ItemSpecifics') < 0 && xml.indexOf('Shipping') < 0 && /<ReviseFixedPriceItemRequest\b/.test(fixedXml) && fixedXml.indexOf('<StartPrice') < 0);
+  test('the phone page has per-item and approve-all buttons', /Approve this listing/.test(fix.pageHtml(fix.summarize([nearRow]))) && /Approve all/.test(fix.pageHtml(fix.summarize([nearRow]))) && /Back to listings/.test(fix.pageHtml(fix.summarize([nearRow]))));
+
+  test('plain SKU 1830 matches 1830-G5 and not 18301', (function(){
+    var hit = policy.matchSkuPrefix('1830', [{ sku: '1830-G5', itemId: '800741233759' }, { sku: '18301-A1', itemId: '999' }]);
+    return hit && hit.itemId === '800741233759' && hit.sku === '1830-G5';
+  })());
+  test('two shelf codes for one SKU stay ambiguous', (function(){
+    var hit = policy.matchSkuPrefix('1830', [{ sku: '1830-G5', itemId: '1' }, { sku: '1830-H2', itemId: '2' }]);
+    return hit && hit.ambiguous && hit.ambiguous.length === 2;
+  })());
+  var allowSrc = exFn('conditionFixApplyAllowed');
+  var allow = null;
+  eval(allowSrc + '\nallow = conditionFixApplyAllowed;');
+  test('the backup token cannot approve a fix', allow({ headers: { authorization: 'Bearer backup-token' }, xrtRole: '' }) === false && allow({ xrtRole: 'staff' }) === false && allow({ xrtRole: 'admin' }) === true);
+  test('apply is admin-only and not a backup-token route', access.isAdminOnly('POST', '/api/condition-fix/apply') && access.isAdminOnly('GET', '/condition-fix') && !access.isPublicPath('POST', '/api/condition-fix/apply') && !access.isPublicPath('GET', '/condition-fix') && access.isPublicPath('GET', '/api/ops/condition-fix'));
+  var previewFn = exFn('readConditionFixPreview');
+  var applyFn = exFn('applyApprovedConditionFixes');
+  test('the ops preview only reads', previewFn.indexOf("ebayTradingCall('GetItem'") > 0 && previewFn.indexOf('getCategoryFeatures') > 0 && !/ReviseItem|ReviseFixedPriceItem|EndItem|AddItem/.test(previewFn));
+  test('apply uses ReviseItem and still refuses a non-admin', /ebayTradingCall\(call/.test(applyFn) && /ReviseItem/.test(applyFn) && applyFn.indexOf('buddyAuth') < 0 && applyFn.indexOf('backupToken') < 0 && has("conditionFixApplyAllowed(req)") && has("'/api/ops/condition-fix'"));
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});

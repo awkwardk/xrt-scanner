@@ -426,6 +426,48 @@ function summarizeGetItem(query, body, err){
   return row;
 }
 
+// "1830" matches the stored eBay SKU "1830-G5" and the item id saved with it.
+// It does not match "18301". Two shelf codes for the same number stay ambiguous.
+function matchSkuPrefix(query, candidates){
+  var q = String(query || '').trim();
+  if(!q) return null;
+  var exact = [];
+  var prefixed = [];
+  var seen = {};
+  var escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  var prefixRe = new RegExp('^' + escaped + '-[A-Za-z0-9]+$');
+  (candidates || []).forEach(function(c){
+    var sku = String(c && c.sku || '').trim();
+    var itemId = String(c && (c.itemId || c.ebay_item_id) || '').replace(/\D/g, '');
+    if(!sku) return;
+    var key = sku.toLowerCase() + '|' + itemId;
+    if(seen[key]) return;
+    seen[key] = 1;
+    var row = { sku: sku, itemId: itemId };
+    if(sku.toLowerCase() === q.toLowerCase()) exact.push(row);
+    else if(prefixRe.test(sku)) prefixed.push(row);
+  });
+  function unique(rows){
+    var ids = {};
+    var out = [];
+    rows.forEach(function(r){
+      var k = r.itemId || ('sku:' + r.sku.toLowerCase());
+      if(ids[k]) return;
+      ids[k] = 1;
+      out.push(r);
+    });
+    return out;
+  }
+  var exactU = unique(exact);
+  if(exactU.length > 1) return { ambiguous: exactU };
+  if(exactU.length === 1 && exactU[0].itemId) return exactU[0];
+  var prefU = unique(prefixed);
+  if(prefU.length > 1) return { ambiguous: prefU };
+  if(prefU.length === 1) return prefU[0];
+  if(exactU.length === 1) return exactU[0];
+  return null;
+}
+
 function parseLookupIds(input){
   var raw = [];
   if(Array.isArray(input)) raw = input;
@@ -458,6 +500,14 @@ function runReadOnlyLookup(queries, options, callback){
     if(i >= ids.length){ finish(); return; }
     var q = ids[i++];
     var target = (typeof options.resolve === 'function') ? (options.resolve(q) || {}) : {};
+    if(target.error){
+      items.push({ query: q, readOnly: true, error: target.error });
+      if(i >= ids.length){ finish(); return; }
+      if(gap > 0 && typeof options.delay === 'function') options.delay(gap, step);
+      else if(gap > 0) setTimeout(step, gap);
+      else step();
+      return;
+    }
     if(!target.itemId && !target.sku){
       if(/^\d{10,15}$/.test(q)) target = { itemId: q, sku: '' };
       else target = { itemId: '', sku: q };
@@ -493,7 +543,9 @@ module.exports = {
   stripUntested: stripUntested,
   stripUntestedHtml: stripUntestedHtml,
   sealedConditionText: sealedConditionText,
+  openBoxConditionText: openBoxConditionText,
   ensureSealedTitle: ensureSealedTitle,
+  matchSkuPrefix: matchSkuPrefix,
   capTitle: capTitle,
   applyToListing: applyToListing,
   applyRecord: applyRecord,
