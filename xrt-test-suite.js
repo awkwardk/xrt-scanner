@@ -2610,7 +2610,7 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
     conditionDescription: 'Untested. Box has wear.',
     description: '<p>New old stock. Box has wear. No functionality testing was performed.</p>'
   }), { validConditions: ['1000', '3000', '7000'] });
-  test('a sealed toner moves to New and keeps the wear that was written', wear.sendable === true && wear.proposed.conditionId === '1000' && /Factory sealed/.test(wear.proposed.conditionDescription) && /Box has wear/.test(wear.proposed.conditionDescription) && /\bSealed\b/.test(wear.proposed.title) && !/Box has shelf wear/.test(wear.proposed.conditionDescription) && !policy.hasUntestedWording(wear.proposed.description));
+  test('a sealed toner moves to New and keeps the wear that was written', wear.sendable === true && wear.proposed.conditionId === '1000' && wear.proposed.conditionDescription === '' && /Box has wear/.test(wear.proposed.description) && /\bSealed\b/.test(wear.proposed.title) && !policy.hasUntestedWording(wear.proposed.description));
 
   var openPlan = fix.planByItemId('800751911647');
   var open = fix.buildPreview(openPlan, live({
@@ -2638,7 +2638,8 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
 
   var xml = fix.reviseXml('ReviseItem', sealedPlan.itemId, nearRow.proposed);
   var fixedXml = fix.reviseXml('ReviseFixedPriceItem', sealedPlan.itemId, nearRow.proposed);
-  test('the revise changes condition, title, and description only', /<ReviseItemRequest\b/.test(xml) && /<ItemID>800741233759<\/ItemID>/.test(xml) && /<ConditionID>1000<\/ConditionID>/.test(xml) && /<Title>/.test(xml) && /<ConditionDescription>/.test(xml) && /<Description>/.test(xml) && xml.indexOf('<StartPrice') < 0 && xml.indexOf('<Quantity') < 0 && xml.indexOf('Picture') < 0 && xml.indexOf('BestOffer') < 0 && xml.indexOf('ItemSpecifics') < 0 && xml.indexOf('Shipping') < 0 && /<ReviseFixedPriceItemRequest\b/.test(fixedXml) && fixedXml.indexOf('<StartPrice') < 0);
+  test('the revise changes condition, title, and description only', /<ReviseItemRequest\b/.test(xml) && /<ItemID>800741233759<\/ItemID>/.test(xml) && /<ConditionID>1000<\/ConditionID>/.test(xml) && /<Title>/.test(xml) && xml.indexOf('ConditionDescription') < 0 && /<Description>/.test(xml) && xml.indexOf('<StartPrice') < 0 && xml.indexOf('<Quantity') < 0 && xml.indexOf('Picture') < 0 && xml.indexOf('BestOffer') < 0 && xml.indexOf('ItemSpecifics') < 0 && xml.indexOf('Shipping') < 0 && /<ReviseFixedPriceItemRequest\b/.test(fixedXml) && fixedXml.indexOf('ConditionDescription') < 0 && fixedXml.indexOf('<StartPrice') < 0);
+  test('New other still sends the condition note', fix.reviseXml('ReviseItem', openPlan.itemId, open.proposed).indexOf('<ConditionDescription>') > 0);
 
   var titles = {
     '1832': 'Paul Mitchell Express Ion Unclipped 1" Bubble Rod Attachment New Old Stock',
@@ -2667,7 +2668,7 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
     title: titles['1943'], conditionDescription: note1943,
     description: '<p>There are some minor tears in the plastic. Has not been tested for functionality.</p><h3>Specifications</h3><ul><li>Blade: 1005 3-hole blade</li></ul>'
   }), { validConditions: ['1000', '3000', '7000'] });
-  test('1943 keeps the tears and the missing box and cord', /minor tears in the plastic/.test(row1943.proposed.conditionDescription) && /No original box or power cord is included/.test(row1943.proposed.conditionDescription) && !/<[^>]+>/.test(row1943.proposed.conditionDescription) && !/3-hole/.test(row1943.proposed.conditionDescription));
+  test('1943 keeps the tears in the description and does not send a New condition note', /minor tears in the plastic/.test(row1943.proposed.description) && /3-hole blade/.test(row1943.proposed.description) && row1943.proposed.conditionId === '1000' && row1943.proposed.conditionDescription === '' && fix.reviseXml('ReviseItem', '800883691805', row1943.proposed).indexOf('ConditionDescription') < 0 && !/3-hole/.test(row1943.proposed.conditionDescription));
 
   var row1902 = fix.buildPreview(fix.planByItemId('800832099776'), live({
     itemId: '800832099776', sku: '1902-A1', title: 'Widget', conditionDescription: 'Inner parts are still in their sealed bags.',
@@ -2730,6 +2731,14 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   var live1846 = phraseRow('800751911647', '<p>No further testing was performed.</p><p>Open box.</p>', 'Open box.');
   var live1894 = phraseRow('800832111205', '<p>The unit has not been powered on or tested.</p><p>It is new.</p>');
   var live2739 = phraseRow('800647126203', '<p>The item has not been removed from its packaging for testing. No power or functional tests were performed.</p><p>Sealed in the original packaging.</p>', 'Sealed. There is no visible wear or damage.');
+  var desc2739 = '<h3>Overview</h3>\nThis is a Samsung Anyway S103 High Voltage Test Pack Jig, designed for diagnostic and service applications for Samsung mobile phones.\n\n<h3>What\'s Included</h3>\n<ul>\n <li>Samsung Anyway S103 High Voltage Test Pack Jig</li>\n</ul>\n\n<h3>Condition</h3>\nThis item is new old stock and remains sealed in its original bubble wrap packaging. It exhibits no signs of use, wear, scratches, or other cosmetic damage. All labels and ports appear clean and intact.\n\n<h3>Testing Notes</h3>\nThis item is new old stock and has not been removed from its packaging for testing. No power or functional tests were performed.\n\n<h3>Specifications</h3>\n<ul>\n <li>Brand: Samsung</li>\n <li>Model: Anyway S103</li>\n <li>Type: High Voltage Test Pack Jig</li>\n <li>Jig Name: Anyway Jig-24V S103</li>\n <li>Serial No: JT - 190930 - 00198</li>\n</ul>';
+  var row2739 = fix.buildPreview(fix.planByItemId('800647126203'), live({
+    itemId: '800647126203', sku: '2739-B1', conditionId: '3000', conditionDisplayName: 'Used',
+    title: 'Samsung Anyway S103 High Voltage Test Pack Jig New Old Stock',
+    conditionDescription: 'New old stock, still sealed in bubble wrap. Appears to be in excellent, unused cosmetic condition with no visible wear or damage.',
+    description: desc2739,
+    specifics: ['Samsung', 'Anyway S103', 'Phone Test Jig']
+  }), { validConditions: ['1000', '3000', '7000'] });
   var live2947 = phraseRow('800780702241', '<p>This has not been powered on or tested.</p>');
   var live3061 = phraseRow('800878652411', '<p>These have not been powered on or tested.</p>');
   var live2396 = phraseRow('800843157426', '<p>The packaging shows no significant wear.</p>', 'The packaging shows no significant wear.');
@@ -2737,16 +2746,29 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   function clean(row){ return fix.stripTestingHtml(row.proposed.description); }
   test('1846 drops No further testing was performed', live1846.sendable === true && !/further testing/i.test(clean(live1846)) && !fix.readinessProblems(live1846.proposed, fix.planByItemId('800751911647')).length && /Open box/.test(clean(live1846)));
   test('1894 drops has not been powered on or tested', live1894.sendable === true && !/powered on|tested/i.test(clean(live1894)) && /It is new/.test(clean(live1894)));
-  test('2739 drops the packaging-for-testing sentence and the power-test sentence', live2739.sendable === true && !/for testing|functional tests|powered on/i.test(clean(live2739)) && /original packaging/.test(clean(live2739)) && !/Box has shelf wear/.test(live2739.proposed.conditionDescription) && /no visible wear or damage/.test(live2739.proposed.conditionDescription));
+  test('2739 drops the packaging-for-testing sentence and the power-test sentence', live2739.sendable === true && !/for testing|functional tests|powered on/i.test(clean(live2739)) && /original packaging/.test(clean(live2739)) && live2739.proposed.conditionId === '1000' && live2739.proposed.conditionDescription === '');
+  test('2739 keeps the product name and drops only the testing claims', row2739.sendable === true && row2739.proposed.conditionId === '1000' && row2739.proposed.conditionDescription === '' && row2739.proposed.title === 'Samsung Anyway S103 High Voltage Test Pack Jig NOS Sealed' && row2739.proposed.title.length <= 80 && /\bSealed\b/.test(row2739.proposed.title) && /This is a Samsung Anyway S103 High Voltage Test Pack Jig, designed for diagnostic and service applications for Samsung mobile phones/.test(row2739.proposed.description) && /<li>Samsung Anyway S103 High Voltage Test Pack Jig<\/li>/.test(row2739.proposed.description) && /<li>Type: High Voltage Test Pack Jig<\/li>/.test(row2739.proposed.description) && /What's Included/.test(row2739.proposed.description) && /<h3>Overview<\/h3>/.test(row2739.proposed.description) && /<h3>Specifications<\/h3>/.test(row2739.proposed.description) && !/for testing|functional tests|Testing Notes/i.test(row2739.proposed.description) && !fix.readinessProblems(row2739.proposed, fix.planByItemId('800647126203')).length);
+  var cut2739 = fix.buildPreview(fix.planByItemId('800647126203'), live({
+    itemId: '800647126203', sku: '2739-B1', conditionId: '1000', conditionDisplayName: 'New',
+    title: 'Samsung Anyway S103 High Voltage Test Pack Jig NOS Sealed',
+    conditionDescription: '',
+    description: '<h3>Overview</h3>\ndesigned for diagnostic and service applications for Samsung mobile phones.\n<h3>What\'s Included</h3>\n<ul></ul>\n<h3>Specifications</h3>\n<ul><li>Brand: Samsung</li></ul>'
+  }), { validConditions: ['1000', '3000'] });
+  test('2739 puts the cut product sections back', cut2739.sendable === true && cut2739.proposed.conditionId === '1000' && /This is a Samsung Anyway S103 High Voltage Test Pack Jig, designed for diagnostic and service applications for Samsung mobile phones/.test(cut2739.proposed.description) && /<li>Samsung Anyway S103 High Voltage Test Pack Jig<\/li>/.test(cut2739.proposed.description) && /Type: High Voltage Test Pack Jig/.test(cut2739.proposed.description) && !/for testing|functional tests|Testing Notes/i.test(cut2739.proposed.description));
   test('2947 and 3061 drop powered-on or tested', !/powered on|tested/i.test(clean(live2947) + clean(live3061)) && live2947.sendable === true && live3061.sendable === true);
-  test('2396 does not invent shelf wear when the note says no wear', !/Box has shelf wear/.test(live2396.proposed.conditionDescription) && /no significant wear/.test(live2396.proposed.conditionDescription));
+  test('2396 does not invent shelf wear and stays blocked', live2396.sendable === false && live2396.status === 'blocked' && /does not use item conditions/.test(live2396.note) && /by hand/.test(live2396.note) && /no significant wear/.test(live2396.proposed.description) && live2396.proposed.conditionDescription === '');
   test('1942 keeps No power cord is included', /No power cord is included/.test(clean(live1942)) && !/functional tests/i.test(clean(live1942)));
   test('the gate flags the same phrases the stripper removes', fix.readinessProblems({ title: 'Fine Sealed', conditionDescription: 'Fine.', description: '<p>No further testing was performed.</p>' }, { sealTitle: true }).some(function(p){ return /testing language/.test(p); }) && fix.readinessProblems(live1846.proposed, fix.planByItemId('800751911647')).length === 0);
   var nestedXml = '<GetCategoryFeaturesResponse><Category><CategoryID>99</CategoryID><Category><CategoryID>16204</CategoryID><ConditionValues><Condition><ID>1000</ID></Condition><Condition><ID>3000</ID></Condition></ConditionValues></Category></Category></GetCategoryFeaturesResponse>';
   var disabledXml = '<GetCategoryFeaturesResponse><Category><CategoryID>555</CategoryID><ConditionEnabled>Disabled</ConditionEnabled></Category><SiteDefaults><ConditionValues><Condition><ID>1000</ID></Condition></ConditionValues></SiteDefaults></GetCategoryFeaturesResponse>';
   test('nested category condition values are still found', fix.conditionIdsFromFeaturesXml(nestedXml, '16204').join(',') === '1000,3000');
   test('a category with conditions disabled does not inherit site defaults', fix.readConditionFeatures(disabledXml, '555').disabled === true && fix.readConditionFeatures(disabledXml, '555').ids.length === 0);
-  test('the phone page has per-item and approve-all buttons', /Approve this listing/.test(fix.pageHtml(fix.summarize([roomyRow]))) && /Approve all/.test(fix.pageHtml(fix.summarize([roomyRow]))) && /Back to listings/.test(fix.pageHtml(fix.summarize([roomyRow]))));
+  var phone = fix.pageHtml(fix.summarize([roomyRow]));
+  test('the phone page has per-item and approve-all buttons', /Approve this listing/.test(phone) && /Approve all/.test(phone) && /Back to listings/.test(phone));
+  test('approve shows progress on the page and does not rely on window.confirm', /Sending /.test(phone) && /to eBay/.test(phone) && /Don't tap again/.test(phone) && /sent, /.test(phone) && /not changed/.test(phone) && /Still working or the connection dropped\. Refresh in a minute to check/.test(phone) && /id="confirmYes"/.test(phone) && /id="confirmNo"/.test(phone) && /90000/.test(phone) && phone.indexOf('window.confirm') < 0);
+  var doneNew = fix.buildPreview(sealedPlan, live({ title: 'HP Toner Sealed', conditionId: '1000', conditionDescription: '', description: '<p>Factory sealed.</p>' }), { validConditions: ['1000'], fixLog: [{ itemId: sealedPlan.itemId, ok: true, at: '2026-12-02T18:29:49.000Z' }] });
+  test('a New listing that already matches is marked done from the log', doneNew.sendable === false && doneNew.status === 'already_ok' && doneNew.note === 'Done — fixed on Dec 2, 2026');
+  test('a product name with Test is not a testing claim', !fix.readinessProblems({ title: 'Voltage Test Lead Sealed', conditionDescription: '', description: '<p>Includes a Test Fixture and a Tester.</p>' }, { sealTitle: true }).some(function(p){ return /testing language/.test(p); }) && /Test Fixture/.test(fix.stripTestingHtml('<p>Includes a Test Fixture. No test was performed.</p>')) && !/No test was performed/.test(fix.stripTestingHtml('<p>Includes a Test Fixture. No test was performed.</p>')));
 
   test('plain SKU 1830 matches 1830-G5 and not 18301', (function(){
     var hit = policy.matchSkuPrefix('1830', [{ sku: '1830-G5', itemId: '800741233759' }, { sku: '18301-A1', itemId: '999' }]);
