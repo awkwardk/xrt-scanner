@@ -373,16 +373,18 @@ function calcShipping(itemWeightOz, dims, opts){
       box_dimensions: gaBox ? _boxStr(gaBox) : (dims ? _boxStr([dims.l+2,dims.w+2,dims.h+2]) : ''), polymailer:false, review:true};
   }
   var special = opts.specialHandling || w > 480;
-  // POLICY 3 — Heavy Calculated: > 15lb (240oz) OR special OR > 30lb
+  // POLICY 3 — Heavy Calculated: > 15lb (240oz) OR special OR > 30lb.
+  // Packaging allowance is 3 lb (was 2 lb), then round up to the next whole pound.
   if(w > 240 || special){
-    var listedLb = Math.ceil((w + 32) / 16); // + 1lb item + 1lb box padding
+    var listedLb = Math.ceil((w + 48) / 16);
     return {shipping_policy:'Heavy Calculated', shipping_profile_id:'272360974015', listed_weight:listedLb, listed_weight_unit:'lbs',
       box_dimensions: dims ? _boxStr([dims.l+3, dims.w+3, dims.h+3]) : '', polymailer:false};
   }
-  // POLICY 2 — FedEx 6lbs or more: 96oz < w <= 240oz
+  // POLICY 2 — FedEx 6lbs or more: 96oz < w <= 240oz.
+  // Packaging allowance is 2 lb 4 oz (was 1 lb 4 oz). The band is the item weight, so 6 lb and under never lands here.
   if(w > 96){
     var box2 = _pickBox(dims, 2, STANDARD_FEDEX_BOXES);
-    return {shipping_policy:'FedEx 6lbs or more', shipping_profile_id:'272434338015', listed_weight: w + 20, listed_weight_unit:'oz',
+    return {shipping_policy:'FedEx 6lbs or more', shipping_profile_id:'272434338015', listed_weight: w + 36, listed_weight_unit:'oz',
       box_dimensions: box2 ? _boxStr(box2) : (dims ? _boxStr([dims.l+2,dims.w+2,dims.h+2]) : ''), polymailer:false};
   }
   // POLICY 1 — GA 6lbs or less: w <= 96oz
@@ -424,11 +426,14 @@ function calculateShippingTier(lbs, oz, sku){
   } else if(totalOz <= 15){
     tier = 2; finalLbs = 1; finalOz = 15; boxSize = '12x8x6';
   } else if(totalOz <= 96){
+    // Ground Advantage, 6 lb or less: +8 oz, then round up to the next whole pound. Unchanged.
     tier = 3; var r3 = packRound(totalOz + 8);  finalLbs = r3.l; finalOz = r3.o; boxSize = '15x12x10';
   } else if(totalOz <= 240){
-    tier = 4; var r4 = packRound(totalOz + 20); finalLbs = r4.l; finalOz = r4.o; boxSize = '22x13x15';
+    // FedEx, over 6 lb through 15 lb: +2 lb 4 oz (was +1 lb 4 oz), then the same round-up.
+    tier = 4; var r4 = packRound(totalOz + 36); finalLbs = r4.l; finalOz = r4.o; boxSize = '22x13x15';
   } else {
-    tier = 5; var combinedLbs = lbs + 2; if(oz > 0){ finalLbs = combinedLbs + 1; } else { finalLbs = combinedLbs; } finalOz = 0; boxSize = '24x18x14';
+    // Heavy, over 15 lb: +3 lb (was +2 lb). Leftover ounces still round up one more pound.
+    tier = 5; var combinedLbs = lbs + 3; if(oz > 0){ finalLbs = combinedLbs + 1; } else { finalLbs = combinedLbs; } finalOz = 0; boxSize = '24x18x14';
   }
   var result = { rawLbs: lbs, rawOz: oz, finalLbs: finalLbs, finalOz: finalOz, boxSize: boxSize, shippingPolicyId: shippingPolicyIdForOz(totalOz), tier: tier };
   console.log('[WEIGHT] SKU ' + (sku == null ? '?' : sku) + ' raw: ' + lbs + 'lb ' + oz + 'oz | tier ' + tier + ' | packed: ' + finalLbs + 'lb ' + finalOz + 'oz | box: ' + boxSize + ' | policy: ' + result.shippingPolicyId);
@@ -554,9 +559,10 @@ function selectBestBox(rawWeightOz, itemDims){
   // stock height must never be the headline number once it has been cut down.
   var boxName = chosen.l + 'x' + chosen.w + 'x' + finalH + (wasCut ? (' (from ' + chosen.l + 'x' + chosen.w + 'x' + chosen.h + ')') : '');
 
-  // Calculated Shipping Weight: small/medium/>15lb tare tiers, matching the GA (<=6lb) / FedEx
-  // (6-15lb) / Heavy (>15lb) weight boundaries calculateShippingTier already uses elsewhere.
-  var addedOz = rawWeightOz <= 96 ? 8 : (rawWeightOz <= 240 ? 16 : 32);
+  // Packaging allowance from the ITEM weight, same bands as calculateShippingTier.
+  // 6 lb or less stays +8 oz. Over 6 lb through 15 lb is +2 lb (was +1 lb). Over 15 lb is +3 lb (was +2 lb).
+  // The band is chosen before this allowance is added, so a 6 lb item does not pick up the FedEx pound.
+  var addedOz = rawWeightOz <= 96 ? 8 : (rawWeightOz <= 240 ? 32 : 48);
 
   return { box_name: boxName, length: chosen.l, width: chosen.w, height: finalH, added_weight_oz: addedOz };
 }
