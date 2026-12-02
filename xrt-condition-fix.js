@@ -35,7 +35,7 @@ var PLANS = [
   { sku: '1977', itemId: '800906217322', seen: 'used', target: '1000', stripUntested: true, verdict: 'Used: change to New and remove untested wording (sealed HP toner)' },
   { sku: '1981', itemId: '800906214225', seen: '1000', target: '1000', sealTitle: true, verdict: 'New: add Sealed to the title' },
   { sku: '2296', itemId: '800883693465', seen: '1000', target: '1000', sealTitle: true, verdict: 'New: add Sealed to the title' },
-  { sku: '2396', itemId: '800843157426', seen: 'blank', target: '1000', verdict: 'Blank condition: set New' },
+  { sku: '2396', itemId: '800843157426', seen: 'blank', target: '1000', manual: true, verdict: 'Blank condition: set New' },
   { sku: '2404', itemId: '800826184289', seen: '1000', target: '1000', stripUntested: true, verdict: 'New: remove untested wording' },
   { sku: '2624', itemId: '800567979792', seen: '1000', target: '1500', verdict: 'New: change to New other' },
   { sku: '2625', itemId: '800567979274', seen: '1000', target: '1500', verdict: 'New: change to New other' },
@@ -56,7 +56,7 @@ function plans(){
   return PLANS.map(function(p){
     return {
       sku: p.sku, itemId: p.itemId, seen: p.seen, target: p.target,
-      sealTitle: !!p.sealTitle, stripUntested: !!p.stripUntested, verdict: p.verdict
+      sealTitle: !!p.sealTitle, stripUntested: !!p.stripUntested, manual: !!p.manual, verdict: p.verdict
     };
   });
 }
@@ -163,12 +163,30 @@ function parseLiveItem(body, err){
     quantity: parseInt(xmlTag(xml, 'Quantity') || '0', 10) || 0,
     categoryId: xmlTag(primary, 'CategoryID') || '',
     categoryName: xmlTag(primary, 'CategoryName') || '',
+    specifics: specificValues(xml),
     seller: seller
   };
+}
+function specificValues(xml){
+  var body = String(xml || '');
+  var start = body.search(/<ItemSpecifics\b/i);
+  if(start < 0) return [];
+  var end = body.toLowerCase().indexOf('</itemspecifics>', start);
+  var slice = end > start ? body.slice(start, end) : body.slice(start);
+  var values = [];
+  var re = /<Value>([\s\S]*?)<\/Value>/gi;
+  var m;
+  while((m = re.exec(slice)) !== null){
+    var value = m[1].replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+    if(value && values.indexOf(value) < 0) values.push(value);
+  }
+  return values;
 }
 
 // One list for the stripper and the ready-check. A match in the proposed text
 // means the listing is not ready, so the stripper has to remove the same words.
+// These are claims about whether this item was tested. A product name such as
+// "Test Pack Jig" is not a claim.
 var TESTING_PATTERNS = [
   /\buntested\b/i,
   /\bnot tested\b/i,
@@ -186,8 +204,45 @@ var TESTING_PATTERNS = [
   /\btests\b/i,
   /\btest\b/i
 ];
-function hasTestingLanguage(text){
-  var s = plain(text);
+var PRODUCT_TEST_RE = /\b(?:[A-Za-z0-9][A-Za-z0-9.-]*\s+){0,6}(?:testers?|test[\s-]+(?:pack|jig|lead|leads|fixture|fixtures|kit|kits|set|sets|equipment)(?:\s+jig)?)\b/gi;
+function addPhrase(phrases, seen, phrase){
+  var p = String(phrase || '').replace(/\s+/g, ' ').trim();
+  var key = p.toLowerCase();
+  if(!p || seen[key]) return;
+  seen[key] = 1;
+  phrases.push(p);
+}
+function nounPhrasesIn(src, phrases, seen){
+  var local = new RegExp(PRODUCT_TEST_RE.source, 'gi');
+  var m;
+  while((m = local.exec(String(src || ''))) !== null) addPhrase(phrases, seen, m[0]);
+}
+function productTestPhrases(text, sources){
+  var phrases = [];
+  var seen = {};
+  nounPhrasesIn(text, phrases, seen);
+  (sources || []).forEach(function(src){
+    nounPhrasesIn(src, phrases, seen);
+    var value = String(src || '').replace(/\s+/g, ' ').trim();
+    if(!value || value.length > 140) return;
+    if(!/\b(?:test|tests|tester|testers)\b/i.test(value)) return;
+    var leftover = value.replace(new RegExp(PRODUCT_TEST_RE.source, 'gi'), ' ');
+    if(TESTING_PATTERNS.some(function(re){ return re.test(leftover); })) return;
+    addPhrase(phrases, seen, value);
+  });
+  phrases.sort(function(a, b){ return b.length - a.length; });
+  return phrases;
+}
+function maskProductNames(text, sources){
+  var s = String(text || '');
+  productTestPhrases(s, sources).forEach(function(phrase){
+    var esc = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    s = s.replace(new RegExp(esc, 'gi'), ' ');
+  });
+  return s;
+}
+function hasTestingLanguage(text, sources){
+  var s = plain(maskProductNames(text, sources));
   if(!s) return false;
   for(var i = 0; i < TESTING_PATTERNS.length; i++){
     if(TESTING_PATTERNS[i].test(s)) return true;
@@ -223,48 +278,48 @@ function splitSentences(text){
   }
   return out;
 }
-function splitMixedClauses(sentence){
+function splitMixedClauses(sentence, sources){
   var splitters = [/\s*;\s*/, /\s*,\s+/, /\s+\band\b\s+/i];
   var chunks = [String(sentence || '').trim()];
   splitters.forEach(function(splitter){
     var next = [];
     chunks.forEach(function(chunk){
       var bits = chunk.split(splitter).map(function(b){ return b.trim(); }).filter(Boolean);
-      if(bits.length < 2 || !bits.some(hasTestingLanguage)){ next.push(chunk); return; }
+      if(bits.length < 2 || !bits.some(function(b){ return hasTestingLanguage(b, sources); })){ next.push(chunk); return; }
       bits.forEach(function(b){ next.push(b); });
     });
     chunks = next;
   });
   return chunks;
 }
-function cleanSentence(sentence){
+function cleanSentence(sentence, sources){
   var s = String(sentence || '').replace(/\s+/g, ' ').trim();
   if(!s) return '';
   if(isPackagingForTesting(s) && !/\bpower cord\b/i.test(s)) return '';
-  if(!hasTestingLanguage(s)){
+  if(!hasTestingLanguage(s, sources)){
     if(!/[.!?]$/.test(s)) s += '.';
     return s.replace(/\.{2,}/g, '.');
   }
   var kept = [];
-  splitMixedClauses(s).forEach(function(chunk){
+  splitMixedClauses(s, sources).forEach(function(chunk){
     var c = chunk.replace(/^(?:and|but|therefore)\s+/i, '').replace(/[.;,]+$/g, '').trim();
-    if(!c || hasTestingLanguage(c) || isPackagingForTesting(c)) return;
+    if(!c || hasTestingLanguage(c, sources) || isPackagingForTesting(c)) return;
     if(/^(?:therefore|as the item is(?: factory-sealed)?)$/i.test(c)) return;
     kept.push(c);
   });
   if(!kept.length) return '';
   var text = kept.join(', ').replace(/\s+/g, ' ').trim();
-  if(hasTestingLanguage(text) || isPackagingForTesting(text)) return '';
+  if(hasTestingLanguage(text, sources) || isPackagingForTesting(text)) return '';
   if(!/[.!?]$/.test(text)) text += '.';
   return text.replace(/\.{2,}/g, '.');
 }
-function dropTestingSentences(text){
+function dropTestingSentences(text, sources){
   var src = String(text || '');
   if(!src) return src;
-  if(!hasTestingLanguage(src) && !isPackagingForTesting(src) && !/\.{2,}/.test(src)) return src;
+  if(!hasTestingLanguage(src, sources) && !isPackagingForTesting(src) && !/\.{2,}/.test(src)) return src;
   var kept = [];
   splitSentences(src).forEach(function(sentence){
-    var next = cleanSentence(sentence);
+    var next = cleanSentence(sentence, sources);
     if(next) kept.push(next);
   });
   var lead = (src.match(/^\s*/) || [''])[0];
@@ -272,17 +327,18 @@ function dropTestingSentences(text){
   var body = kept.join(' ').replace(/\.{2,}/g, '.').replace(/[ \t]{2,}/g, ' ').trim();
   return body ? (lead + body + tail) : '';
 }
-function stripTestingHtml(html){
+function stripTestingHtml(html, sources){
   var s = String(html || '');
   if(!s) return s;
-  if(s.indexOf('<') < 0) return dropTestingSentences(s);
+  if(s.indexOf('<') < 0) return dropTestingSentences(s, sources);
   s = s.replace(/(^|>)([^<]+)/g, function(m, lead, text){
-    var cleaned = dropTestingSentences(text);
+    var cleaned = dropTestingSentences(text, sources);
     return lead + (cleaned ? (text.match(/^\s*/)[0] + cleaned + text.match(/\s*$/)[0]) : '');
   });
   s = s.replace(/<(p|li|div|span)\b[^>]*>\s*<\/\1>/gi, '');
+  s = s.replace(/<h[23]\b[^>]*>\s*<\/h[23]>/gi, '');
   s = s.replace(/<h[23]\b[^>]*>\s*Testing Notes\s*<\/h[23]>([\s\S]*?)(?=<h[23]\b|$)/gi, function(m, body){
-    if(hasTestingLanguage(body)) return m;
+    if(hasTestingLanguage(body, sources)) return m;
     return body;
   });
   s = s.replace(/<h[23]\b[^>]*>\s*Testing Notes\s*<\/h[23]>\s*(?:<(?:p|div|ul|li)\b[^>]*>\s*<\/(?:p|div|ul|li)>\s*)*(?=<h[23]\b|$)/gi, '');
@@ -362,7 +418,7 @@ function readinessProblems(proposed, plan){
   proposed = proposed || {};
   var problems = titleProblems(proposed.title, plan);
   var copy = [proposed.title, proposed.conditionDescription, proposed.description].join('\n');
-  if(hasTestingLanguage(copy)) problems.push('The proposed text still has testing language.');
+  if(hasTestingLanguage(copy, [proposed.title])) problems.push('The proposed text still has testing language.');
   if(/<[^>]+>/.test(String(proposed.conditionDescription || ''))) problems.push('The condition note contains HTML.');
   return problems;
 }
@@ -424,10 +480,26 @@ function listingClosed(live){
   return '';
 }
 
+// The description eBay still serves for 2739. The last revise cut the product
+// name out of it, so a live copy that is missing these sections is put back.
+var DESC_2739 = '<h3>Overview</h3>\nThis is a Samsung Anyway S103 High Voltage Test Pack Jig, designed for diagnostic and service applications for Samsung mobile phones.\n\n<h3>What\'s Included</h3>\n<ul>\n <li>Samsung Anyway S103 High Voltage Test Pack Jig</li>\n</ul>\n\n<h3>Condition</h3>\nThis item is new old stock and remains sealed in its original bubble wrap packaging. It exhibits no signs of use, wear, scratches, or other cosmetic damage. All labels and ports appear clean and intact.\n\n<h3>Testing Notes</h3>\nThis item is new old stock and has not been removed from its packaging for testing. No power or functional tests were performed.\n\n<h3>Specifications</h3>\n<ul>\n <li>Brand: Samsung</li>\n <li>Model: Anyway S103</li>\n <li>Type: High Voltage Test Pack Jig</li>\n <li>Jig Name: Anyway Jig-24V S103</li>\n <li>Serial No: JT - 190930 - 00198</li>\n <li>Vendor: JIGTECH</li>\n <li>Purchase Code: 1236030400</li>\n <li>Make Date: 19.09.30</li>\n <li>Input Voltage: DC 5V</li>\n <li>Consumption Power: 1A</li>\n <li>Connectivity: USB, DB25, DB9, DC5V barrel jack, 4x banana plug ports</li>\n <li>Features: VBATT On-Off switch, DIP switches for solution selection</li>\n</ul>';
+function copySources(live){
+  var sources = [];
+  if(live && live.title) sources.push(live.title);
+  (live && live.specifics || []).forEach(function(value){ if(value) sources.push(value); });
+  return sources;
+}
 function buildProposal(plan, live){
   var title = proposedTitle(live.title, plan);
-  var condDesc = conditionNote(live.conditionDescription, plan);
-  var html = stripTestingHtml(live.description || '');
+  var condDesc = String(plan && plan.target) === '1000' ? '' : conditionNote(live.conditionDescription, plan);
+  var sources = copySources(live);
+  var html = stripTestingHtml(live.description || '', sources);
+  if(String(plan && plan.itemId) === '800647126203'){
+    var liveHtml = String(live.description || '');
+    var hasProduct = /Type:\s*High Voltage Test Pack Jig/i.test(liveHtml) && /What.s Included[\s\S]*Test Pack Jig/i.test(liveHtml);
+    var looksCut = /designed for diagnostic and service applications/i.test(liveHtml) && !hasProduct;
+    if(looksCut) html = stripTestingHtml(DESC_2739, sources);
+  }
   if(!plain(html)) html = '<p>' + htmlEscape(condDesc || title || 'See photos.') + '</p>';
   if(condDesc.length > 1000) condDesc = condDesc.slice(0, 1000).trim();
   return {
@@ -489,6 +561,15 @@ function buildPreview(plan, live, options){
     row.note = closed + ' Nothing will be sent.';
     return row;
   }
+  if(plan.manual){
+    var categoryLabelEarly = 'Category ' + (live.categoryId || 'unknown') + (live.categoryName ? ' (' + live.categoryName + ')' : '');
+    row.proposed = buildProposal(plan, live);
+    row.descriptionChange = sentenceDelta(live.description, row.proposed.description);
+    row.status = 'blocked';
+    row.sendable = false;
+    row.note = categoryLabelEarly + ' does not use item conditions on eBay. Kendall will move this listing by hand. Nothing will be sent.';
+    return row;
+  }
   var notes = [live.title, live.conditionDescription, live.description].join('\n');
   var pack = condition.classifyNotes(notes);
   if(plan.sealTitle && pack.opened && !pack.sealed){
@@ -526,20 +607,23 @@ function buildPreview(plan, live, options){
   }
   var titleSame = sameText(live.title, proposed.title);
   var condSame = String(live.conditionId || '') === String(proposed.conditionId);
-  var boxSame = sameText(live.conditionDescription, proposed.conditionDescription);
+  var noteIgnored = String(proposed.conditionId) === '1000';
+  var boxSame = noteIgnored || sameText(live.conditionDescription, proposed.conditionDescription);
   var descSame = sameText(live.description, proposed.description);
   row.proposed = proposed;
   row.descriptionChange = sentenceDelta(live.description, proposed.description);
-  if(titleSame && condSame && boxSame && descSame){
-    row.status = 'already_ok';
-    row.note = 'This listing already matches the fix. Nothing will be sent.';
-    return row;
-  }
   var problems = readinessProblems(proposed, plan);
   if(problems.length){
     row.status = 'blocked';
     row.sendable = false;
     row.note = problems.join(' ') + ' Nothing will be sent.';
+    return row;
+  }
+  if(titleSame && condSame && boxSame && descSame){
+    row.status = 'already_ok';
+    row.sendable = false;
+    var done = doneLabel(options.fixLog, row.itemId);
+    row.note = done || 'This listing already matches the fix. Nothing will be sent.';
     return row;
   }
   row.status = 'ready';
@@ -548,6 +632,20 @@ function buildPreview(plan, live, options){
   return row;
 }
 
+function doneLabel(log, itemId){
+  var id = String(itemId || '');
+  var best = '';
+  (log || []).forEach(function(entry){
+    if(!entry || !entry.ok || String(entry.itemId) !== id) return;
+    var at = String(entry.at || '');
+    if(at && (!best || at > best)) best = at;
+  });
+  if(!best) return '';
+  var when = new Date(best);
+  if(isNaN(when.getTime())) return 'Done — fixed on ' + best.slice(0, 10);
+  var formatted = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric', year: 'numeric' }).format(when);
+  return 'Done — fixed on ' + formatted;
+}
 function summarize(items){
   var ready = 0, skipped = 0;
   (items || []).forEach(function(row){ if(row && row.sendable) ready++; else skipped++; });
@@ -565,7 +663,7 @@ function reviseXml(callName, itemId, proposed){
     + '<Title>' + xmlEscape(String(proposed.title || '').slice(0, 80)) + '</Title>'
     + '<Description><![CDATA[' + cdataSafe(proposed.description || '') + ']]></Description>'
     + '<ConditionID>' + xmlEscape(proposed.conditionId) + '</ConditionID>'
-    + '<ConditionDescription>' + xmlEscape(proposed.conditionDescription || '') + '</ConditionDescription>'
+    + (String(proposed.conditionId) === '1000' ? '' : ('<ConditionDescription>' + xmlEscape(proposed.conditionDescription || '') + '</ConditionDescription>'))
     + '</Item></' + call + 'Request>';
 }
 
@@ -597,14 +695,16 @@ function pageHtml(preview){
       + block('After', (next.conditionName || '') + (next.conditionId ? ' (' + next.conditionId + ')' : ''))
       + '<h3 style="font-size:16px;margin:14px 0 6px;">Title</h3>'
       + block('Now', cur.title) + block('After', next.title)
-      + '<h3 style="font-size:16px;margin:14px 0 6px;">Condition description</h3>'
-      + block('Now', cur.conditionDescription) + block('After', next.conditionDescription)
+      + (String(next.conditionId) === '1000'
+        ? '<p style="color:#555;margin:8px 0;">New listings do not keep a condition note on eBay, so none will be sent.</p>'
+        : ('<h3 style="font-size:16px;margin:14px 0 6px;">Condition description</h3>'
+          + block('Now', cur.conditionDescription) + block('After', next.conditionDescription)))
       + descBits
     ) : (cur.title ? block('Title now', cur.title) : '');
     return '<article id="item-' + htmlEscape(row.itemId) + '" style="background:#fff;border-radius:12px;padding:14px;margin:0 0 14px;">'
       + '<div style="font-size:18px;font-weight:bold;">SKU ' + htmlEscape(row.sku) + '</div>'
       + '<div style="color:#555;margin-bottom:8px;">Item ' + htmlEscape(row.itemId) + (cur.sku ? ' · eBay SKU ' + htmlEscape(cur.sku) : '') + '</div>'
-      + '<div style="background:' + bannerColor + ';border-radius:8px;padding:10px;margin-bottom:8px;">' + htmlEscape(row.note || row.status) + '</div>'
+      + '<div id="banner-' + htmlEscape(row.itemId) + '" style="background:' + bannerColor + ';border-radius:8px;padding:10px;margin-bottom:8px;">' + htmlEscape(row.note || row.status) + '</div>'
       + '<div style="color:#333;margin-bottom:8px;">' + htmlEscape(row.verdict || '') + '</div>'
       + compare + button
       + '<p class="fix-result" data-result="' + htmlEscape(row.itemId) + '" style="font-weight:bold;"></p>'
@@ -616,15 +716,26 @@ function pageHtml(preview){
     + '<p style="margin:0 0 8px;"><a href="/api/listings">Back to listings</a></p>'
     + '<h1 style="font-size:24px;margin:0 0 8px;">Fix sealed listings</h1>'
     + '<p style="margin:0 0 12px;">' + ready + ' ready to send. ' + ((preview.skipped || 0)) + ' will be left alone. Price, quantity, photos, shipping, and offers are not changed. Sold or ended listings are skipped.</p>'
-    + '<div style="position:sticky;top:0;background:#f4f4f4;padding:8px 0 12px;">'
+    + '<div style="position:sticky;top:0;background:#f4f4f4;padding:8px 0 12px;z-index:2;">'
     + '<button type="button" id="approveAll" ' + (ready ? '' : 'disabled') + ' style="width:100%;min-height:52px;background:#2e7d32;color:#fff;border:none;border-radius:10px;font-size:18px;font-weight:bold;">Approve all ' + ready + ' ready listings</button>'
-    + '<p id="approveAllMsg" style="font-weight:bold;"></p></div>'
+    + '<div id="confirmBox" hidden style="background:#fff;border:2px solid #1565c0;border-radius:12px;padding:14px;margin-top:10px;">'
+    + '<p id="confirmText" style="font-size:18px;margin:0 0 12px;"></p>'
+    + '<button type="button" id="confirmYes" style="width:100%;min-height:48px;background:#2e7d32;color:#fff;border:none;border-radius:8px;font-size:17px;font-weight:bold;">Send to eBay</button>'
+    + '<button type="button" id="confirmNo" style="width:100%;min-height:48px;margin-top:8px;background:#eee;color:#222;border:none;border-radius:8px;font-size:17px;">Cancel</button>'
+    + '</div>'
+    + '<p id="approveAllMsg" aria-live="polite" style="font-weight:bold;font-size:18px;margin:10px 0 0;"></p></div>'
     + cards
     + '</div><script>'
-    + 'function postFix(body, done){fetch("/api/condition-fix/apply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){d._status=r.status;return d;});}).then(done).catch(function(){done({error:"Network error"});});}'
-    + 'function showResults(d){(d.results||[]).forEach(function(row){var el=document.querySelector("[data-result=\\""+row.itemId+"\\"]");if(!el)return;el.style.color=row.ok?"#1b5e20":"#c62828";el.textContent=row.ok?"Sent to eBay.":("Not changed. "+(row.error||"eBay did not accept it."));});}'
-    + 'document.querySelectorAll("[data-approve]").forEach(function(btn){btn.onclick=function(){btn.disabled=true;postFix({itemIds:[btn.getAttribute("data-approve")]},function(d){btn.disabled=false;if(d.error){document.getElementById("approveAllMsg").textContent=d.error;return;}showResults(d);});};});'
-    + 'var all=document.getElementById("approveAll");if(all)all.onclick=function(){if(!window.confirm("Send the ready fixes to eBay? Price, photos, and shipping stay as they are."))return;all.disabled=true;postFix({all:true},function(d){all.disabled=false;var m=document.getElementById("approveAllMsg");if(d.error){m.style.color="#c62828";m.textContent=d.error;return;}m.style.color="#1b5e20";m.textContent=(d.revised||0)+" sent, "+(d.failed||0)+" not changed.";showResults(d);});};'
+    + 'var readyCount=' + ready + ';'
+    + 'var dropped="Still working or the connection dropped. Refresh in a minute to check.";'
+    + 'function say(text,color){var m=document.getElementById("approveAllMsg");m.style.color=color||"#1b5e20";m.textContent=text;window.scrollTo(0,0);}'
+    + 'function setBusy(on){document.querySelectorAll("[data-approve],#approveAll,#confirmYes,#confirmNo").forEach(function(b){if(on){if(!b.hasAttribute("data-lock"))b.setAttribute("data-lock",b.disabled?"1":"0");b.disabled=true;}else{b.disabled=b.getAttribute("data-lock")==="1";b.removeAttribute("data-lock");}});}'
+    + 'function askConfirm(message,onYes){var box=document.getElementById("confirmBox");document.getElementById("confirmText").textContent=message;box.hidden=false;document.getElementById("confirmYes").onclick=function(){box.hidden=true;onYes();};document.getElementById("confirmNo").onclick=function(){box.hidden=true;};}'
+    + 'function showResults(d){(d.results||[]).forEach(function(row){var el=document.querySelector("[data-result=\\""+row.itemId+"\\"]");var banner=document.getElementById("banner-"+row.itemId);var text=row.ok?"Sent to eBay.":("Not changed. "+(row.error||"eBay did not accept it."));if(el){el.style.color=row.ok?"#1b5e20":"#c62828";el.textContent=text;}if(banner){banner.style.background=row.ok?"#e8f5e9":"#ffebee";banner.textContent=text;}});}'
+    + 'function finish(d){if(d&&d.error&&!(d.results&&d.results.length)){say(d.error,"#c62828");setBusy(false);return;}say((d.revised||0)+" sent, "+(d.failed||0)+" not changed.","#1b5e20");showResults(d||{});}'
+    + 'function postFix(body){var n=body.all?readyCount:((body.itemIds||[]).length||1);say("Sending "+n+" listing"+(n===1?"":"s")+" to eBay\\u2026 this takes about a minute. Don\'t tap again.","#1b5e20");setBusy(true);var finished=false;var timer=setTimeout(function(){if(finished)return;finished=true;say(dropped,"#e65100");},90000);var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;var abortTimer=ctrl?setTimeout(function(){try{ctrl.abort();}catch(e){}},90000):null;fetch("/api/condition-fix/apply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:ctrl?ctrl.signal:undefined}).then(function(r){return r.json().then(function(d){d._status=r.status;return d;},function(){throw new Error("bad json");});}).then(function(d){if(finished)return;finished=true;clearTimeout(timer);if(abortTimer)clearTimeout(abortTimer);finish(d);}).catch(function(){if(finished)return;finished=true;clearTimeout(timer);if(abortTimer)clearTimeout(abortTimer);say(dropped,"#e65100");});}'
+    + 'document.querySelectorAll("[data-approve]").forEach(function(btn){btn.onclick=function(){if(btn.disabled)return;askConfirm("Send this fix to eBay? Price, photos, and shipping stay as they are.",function(){postFix({itemIds:[btn.getAttribute("data-approve")]});});};});'
+    + 'var all=document.getElementById("approveAll");if(all)all.onclick=function(){if(all.disabled)return;askConfirm("Send the ready fixes to eBay? Price, photos, and shipping stay as they are.",function(){postFix({all:true});});};'
     + '</script></body></html>';
 }
 

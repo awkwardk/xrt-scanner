@@ -2089,6 +2089,9 @@ function readConditionFixPreview(callback, opts){
       var lookupNote = {};
       var j = 0;
       function finish(){
+        var fixLog = [];
+        try { fixLog = JSON.parse(fs.readFileSync(CONDITION_FIX_LOG, 'utf8')); } catch(e){ fixLog = []; }
+        if(!Array.isArray(fixLog)) fixLog = [];
         var items = lives.map(function(row){
           var cat = row.live && row.live.categoryId;
           var info = cat ? map[cat] : null;
@@ -2097,7 +2100,8 @@ function readConditionFixPreview(callback, opts){
             validConditions: ids && ids.length ? ids : null,
             validConditionsChecked: !!(cat && checked[cat]),
             conditionsDisabled: !!(info && info.disabled),
-            lookupNote: cat ? (lookupNote[cat] || '') : ''
+            lookupNote: cat ? (lookupNote[cat] || '') : '',
+            fixLog: fixLog
           });
         });
         if(!opts.hold) conditionFixBusy = false;
