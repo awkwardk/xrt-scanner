@@ -6,6 +6,7 @@ const path = require('path');
 const child_process = require('child_process');
 const access = require('./xrt-access');
 const ops = require('./xrt-seller-ops');
+const conditionPolicy = require('./xrt-condition');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || '/data/xrt-data'; // Render persistent disk mounts at /data
@@ -1898,6 +1899,65 @@ function runPhotoRepair(apply, callback){
     step();
   });
 }
+var conditionLookupState = { busy: false, stamps: [] };
+function resolveConditionTarget(query){
+  var q = (conditionPolicy.parseLookupIds([query]) || [])[0] || '';
+  if(!q) return { itemId: '', sku: '' };
+  if(/^\d{10,15}$/.test(q)) return { itemId: q, sku: '' };
+  var skuNum = q.match(/^(\d{1,6})(?:-[A-Za-z0-9]+)?$/);
+  if(skuNum){
+    try {
+      var lp = path.join(DATA_DIR, 'items', skuNum[1], 'listing.json');
+      if(fs.existsSync(lp)){
+        var rec = JSON.parse(fs.readFileSync(lp, 'utf8'));
+        var itemId = String(rec.ebay_item_id || '').replace(/\D/g, '');
+        var custom = (rec.listing && rec.listing.custom_sku) ? String(rec.listing.custom_sku) : q;
+        if(itemId) return { itemId: itemId, sku: custom };
+        if(custom) return { itemId: '', sku: custom };
+      }
+    } catch(e){}
+  }
+  return { itemId: '', sku: q };
+}
+// Read ConditionID / title / untested-wording for the XRT eBay account only.
+// GetItem is the only Trading call. Nothing here revises, ends, or relists.
+function readListingConditions(queries, callback){
+  var ids = conditionPolicy.parseLookupIds(queries);
+  if(ids.length > conditionPolicy.LOOKUP_MAX){
+    callback(new Error('Send at most ' + conditionPolicy.LOOKUP_MAX + ' item ids or SKUs at a time.'));
+    return;
+  }
+  if(conditionLookupState.busy){
+    callback(new Error('A condition lookup is already running. Try again in a moment.'));
+    return;
+  }
+  var now = Date.now();
+  conditionLookupState.stamps = conditionLookupState.stamps.filter(function(t){ return now - t < 60000; });
+  if(conditionLookupState.stamps.length + ids.length > 80){
+    callback(new Error('Too many eBay reads. Wait a minute and try again.'));
+    return;
+  }
+  conditionLookupState.busy = true;
+  getEbayToken(function(err, token){
+    if(err || !token){
+      conditionLookupState.busy = false;
+      callback(new Error('eBay is not connected'));
+      return;
+    }
+    conditionPolicy.runReadOnlyLookup(ids, {
+      gapMs: 250,
+      resolve: resolveConditionTarget,
+      getItem: function(xml, cb){
+        conditionLookupState.stamps.push(Date.now());
+        ebayTradingCall('GetItem', xml, token, function(callErr, status, body){ cb(callErr, body); });
+      },
+      delay: function(ms, fn){ setTimeout(fn, ms); }
+    }, function(lookupErr, result){
+      conditionLookupState.busy = false;
+      callback(lookupErr, result);
+    });
+  });
+}
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
   var query = require('url').parse(req.url, true).query;
@@ -1974,6 +2034,31 @@ function handleSellerOps(req, res){
     if(!buddyAuth(req, res)) return true;
     var feed = readJsonFile(ORDERS_FILE, { orders: [] });
     sendJSON(res, 200, { orders: ops.ordersSince(feed.orders, query.since || ''), updated: feed.at || null });
+    return true;
+  }
+  if((req.method === 'GET' || req.method === 'POST') && pathOnly === '/api/ops/listing-condition'){
+    if(!buddyAuth(req, res)) return true;
+    function replyLookup(ids){
+      readListingConditions(ids, function(err, result){
+        if(err){
+          var tooMany = /at a time/.test(err.message);
+          var limited = /already running|Wait a minute/.test(err.message);
+          sendJSON(res, tooMany ? 400 : (limited ? 429 : 200), { readOnly: true, wrote: false, error: err.message });
+          return;
+        }
+        sendJSON(res, 200, result || { readOnly: true, wrote: false, items: [] });
+      });
+    }
+    if(req.method === 'GET'){
+      var rawIds = query.ids || query.id || '';
+      if(Array.isArray(rawIds)) rawIds = rawIds.join(',');
+      replyLookup(String(rawIds));
+      return true;
+    }
+    parseBody(req, function(err, body){
+      if(err || !body){ sendJSON(res, 400, { readOnly: true, wrote: false, error: 'Bad request' }); return; }
+      replyLookup(body.ids || body.id || []);
+    });
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/api/ops/payouts'){
@@ -2344,9 +2429,11 @@ function normalizeManualPackage(input){
 function buildVoiceListingRecord(sku, parsedVoice, shelf, photoCount, extra){
   extra = extra || {};
   var p = parsedVoice || {};
-  var grade = String(p.grade || extra.grade || 'B').toUpperCase();
+  var explicit = /^[ABCD]$/.test(String(p.grade || extra.grade || '').toUpperCase()) ? String(p.grade || extra.grade).toUpperCase() : '';
+  var grade = explicit || 'B';
   var powerTest = p.power_test || extra.power_test || '';
-  var partsRepair = !!(p.parts_repair || grade === 'D' || powerTest === 'Fail');
+  var spokenParts = !!(p.parts_repair || grade === 'D' || powerTest === 'Fail');
+  var partsRepair = spokenParts;
   // Lot (one listing, quantity:1, count is copy-only) vs. available quantity (the real eBay
   // Quantity — each of these units is separately purchasable). See parseVoiceTranscript.
   var isLot = !!p.is_lot;
@@ -2408,7 +2495,8 @@ function buildVoiceListingRecord(sku, parsedVoice, shelf, photoCount, extra){
   };
 
   var meta = {
-    sku: sku, grade: grade, powerTest: powerTest || null, notes: p.raw || '', shelf: shelf || '',
+    sku: sku, grade: grade, grade_explicit: !!explicit, parts_spoken: spokenParts,
+    powerTest: powerTest || null, notes: p.raw || '', shelf: shelf || '',
     quantity: quantity, source: 'voice_intake', voice_transcript: p.raw || '',
     weight: tier ? (tier.rawLbs + 'lb ' + tier.rawOz + 'oz') : null,
     weightLbs: tier ? tier.rawLbs : null, weightOzPart: tier ? tier.rawOz : null,
@@ -2419,7 +2507,7 @@ function buildVoiceListingRecord(sku, parsedVoice, shelf, photoCount, extra){
   var outputPhotos = [];
   for(var i = 1; i <= (photoCount || 0); i++) outputPhotos.push('photo_' + i);
 
-  return {
+  var record = {
     sku: sku, meta: meta, listing: listing, source: 'voice_intake',
     visionData: { item_name: title, brand: p.brand || '', model: p.model || '' },
     quantity: quantity, photoCount: photoCount || 0, outputPhotos: outputPhotos,
@@ -2428,6 +2516,9 @@ function buildVoiceListingRecord(sku, parsedVoice, shelf, photoCount, extra){
     noWeightFlag: !tier, threshold: MIN_THRESHOLD, belowThreshold: false,
     generatedAt: meta.timestamp
   };
+  try { require('./xrt-condition').applyRecord(record); }
+  catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' voice fallback apply failed: ' + condErr.message); }
+  return record;
 }
 
 
@@ -2513,6 +2604,8 @@ function generateVoiceListingAI(sku, transcript, shelf, pvHints, weightLine, vis
       'VOICE INTAKE — ADDITIONAL RULES:\n' +
       'Extract the condition grade (A/B/C/D) and whether the item powers on/works from the seller\'s spoken notes below. Return them as "grade" and "parts_repair" in the JSON.\n' +
       'Grade scale: A = Like New/Open Box, B = Good/normal used, C = Fair/heavy wear, D = Parts or not working.\n' +
+      'Only return a grade when the seller actually said "grade A/B/C/D". If they did not, leave grade empty. Do not guess grade B for a sealed, new-old-stock, or open-box item.\n' +
+      'Follow the CONDITION RULES FOR NEW, SEALED, AND OPEN-BOX ITEMS in the system prompt. Sealed and new old stock stay New even if the box has wear. Open box is New other, not New.\n' +
       'If the seller said the item does not power on, fails, or is for parts, OR you determine grade D, set parts_repair:true and include "For Parts or Repair" in the title.\n' +
       'LOT vs. AVAILABLE QUANTITY — these are NOT the same thing and must not be confused. Both fields are required in the JSON (available_quantity, is_lot, lot_quantity):\n' +
       '"is_lot" true + "lot_quantity" N: the seller is bundling N units into ONE purchase. This includes "lot of two", "lot of 2", "2-pack", "set of 3", "bundle of 10". eBay Quantity / available_quantity stays 1. Put "Lot of N" in the title. Never copy N into available_quantity.\n' +
@@ -2607,9 +2700,15 @@ function transcribeVoiceAudio(base64Audio, mimeType, callback){
 // and every other consumer of a voice-intake record keep working unchanged. Prices are never left at
 // $0: falls through the AI's own numbers, then a safe manual default (per spec).
 function assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo, weightPhotoIndex, noScaleDetected, tier, visionInfo, aiData){
-  var grade = String(aiData.grade || pvHints.grade || 'B').toUpperCase();
-  if(['A','B','C','D'].indexOf(grade) < 0) grade = 'B';
-  var partsRepair = !!(aiData.parts_repair || grade === 'D' || pvHints.power_test === 'Fail');
+  pvHints = pvHints || {};
+  aiData = aiData || {};
+  // A grade counts as the operator's choice only when someone said "grade B" (or the
+  // form sent a grade). An AI guess, and the B we use when nobody said a grade, do not.
+  var explicit = /^[ABCD]$/.test(String(pvHints.grade || '').toUpperCase()) ? String(pvHints.grade).toUpperCase() : '';
+  var aiGrade = /^[ABCD]$/.test(String(aiData.grade || '').toUpperCase()) ? String(aiData.grade).toUpperCase() : '';
+  var grade = explicit || aiGrade || 'B';
+  var spokenParts = !!(pvHints.parts_repair || pvHints.power_test === 'Fail' || explicit === 'D');
+  var partsRepair = spokenParts || (!explicit && (!!aiData.parts_repair || grade === 'D'));
   // Notes are authoritative when they state a count. The model field is only a fallback:
   // Flash-Lite follows the JSON example and used to omit available_quantity entirely, and
   // it also copies a lot size into quantity. resolveListingCounts keeps those apart.
@@ -2709,7 +2808,8 @@ function assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo
   if(priceWasFallback) listing.price_is_fallback = true;
 
   var meta = {
-    sku: sku, grade: grade, powerTest: pvHints.power_test || (partsRepair ? 'Fail' : null), notes: transcript || '', shelf: shelf || '',
+    sku: sku, grade: grade, grade_explicit: !!explicit, parts_spoken: spokenParts,
+    powerTest: pvHints.power_test || (spokenParts ? 'Fail' : null), notes: transcript || '', shelf: shelf || '',
     quantity: quantity, is_lot: isLot, lot_quantity: lotQty, source: 'voice_intake', voice_transcript: transcript || '',
     weight: tier ? (tier.rawLbs + 'lb ' + tier.rawOz + 'oz') : null,
     weightLbs: tier ? tier.rawLbs : null, weightOzPart: tier ? tier.rawOz : null,
@@ -2737,6 +2837,10 @@ function assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo
     noWeightFlag: !tier, threshold: MIN_THRESHOLD, belowThreshold: (suggested > 0 && suggested < MIN_THRESHOLD),
     generatedAt: meta.timestamp
   };
+  // Packaging keywords (sealed / NOS / open box) override a guessed or default grade.
+  // require() is inside this function so the test suite can eval it on its own.
+  try { require('./xrt-condition').applyRecord(record); }
+  catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' voice apply failed: ' + condErr.message); }
   // Universal Value Sanitizer (Error 240 prevention) — clean before this ever hits disk.
   return sanitizeListingData(record);
 }
@@ -3824,7 +3928,9 @@ const server = http.createServer(function(req, res) {
         camFormat: parsed.camFormat || '1:1',
         timestamp: parsed.timestamp,
         photoCount: (parsed.photos||[]).length,
-        processed: false
+        processed: false,
+        grade_explicit: !!(parsed.grade && /^[ABCD]$/i.test(String(parsed.grade))),
+        parts_spoken: !!(parsed.powerTest === 'Fail' || String(parsed.grade || '').toUpperCase() === 'D')
       };
       var _counted = countsFromItemText(meta);
       meta.quantity = _counted.quantity;
@@ -3950,6 +4056,9 @@ const server = http.createServer(function(req, res) {
         // if OpenRouter is unreachable or returns unusable output at any stage, the item still gets a
         // real listing.json written (via fallbackToDeterministic below) so it is never left invisible.
         setTimeout(function(){
+          if(!pvHints.grade && parsed.grade && /^[ABCD]$/i.test(String(parsed.grade))){
+            pvHints.grade = String(parsed.grade).toUpperCase();
+          }
           var lastIdx = saved;
           var scaleB64 = [];
           if(lastIdx > 0){ try { scaleB64.push(fs.readFileSync(path.join(itemDir,'photo_'+lastIdx+'.jpg')).toString('base64')); } catch(e){} }
@@ -6563,6 +6672,13 @@ function buildListingSystemPrompt(){
     '- lot_comp_median: the median sold price of a comparable LOT of this same count (search "lot of N [item] sold"). Use 0 if you did not find real lot comps. Never copy the single-unit price into lot_comp_median.',
     '- The server sets the listing price: lot comps when lot_comp_median > 0, otherwise per-unit median × lot size with a bundle discount. suggested_price for a lot may be overwritten.',
     '',
+    'CONDITION RULES FOR NEW, SEALED, AND OPEN-BOX ITEMS:',
+    '- Sealed, unopened, new old stock, NOS, new in box, or factory sealed is eBay New (condition 1000), even when the box has shelf wear or some box damage. Box wear does not make it used. The title must include the word Sealed (for example "New Old Stock Sealed" or "Factory Sealed"). Drop less useful words to stay inside 80 characters before you drop Sealed. Condition text says factory sealed, says the box has shelf wear when the notes mention wear, and states any real box damage in plain words.',
+    '- Open box, opened, unsealed, box opened, or new open box is New other (condition 1500), not New and not Used.',
+    '- Unused, or new with no original packaging mentioned, is New other (condition 1500).',
+    '- A grade the operator actually said ("grade A", "grade B", "grade C", or "grade D") wins over those keywords. A sealed or NOS item is still never listed as Used unless that spoken grade is a used grade.',
+    '- Never write "untested", "not tested", "no testing was performed", or a Testing Notes section that says nothing was tested on New, New other, sealed, NOS, or unused items. Untested wording is only for used or for-parts items whose notes say untested.',
+    '',
     'SELLER NOTES:',
     'The seller has provided condition notes and testing notes. These represent what was observed during hands-on inspection and testing. Incorporate these into the description honestly. If the notes say something is not working or missing, that must be clearly stated in the listing — never omit negative information provided by the seller.',
     '',
@@ -6598,9 +6714,12 @@ function buildListingSystemPrompt(){
     '- What\'s Included: a <ul> listing ONLY what is physically visible in the photos. One line per item.',
     '- Condition: cosmetic state only — wear, scuffs, scratches, dents, discoloration, and their',
     '  locations. Also note what is clean or undamaged. No functionality claims here.',
-    '- Testing Notes: what was and was NOT tested, and the result. Every negative or limiting fact from',
-    '  the seller notes goes HERE (e.g. "powers on, no further testing done", "no power cord included").',
-    '  If nothing was tested, say so plainly.',
+    '- Testing Notes: what was tested and the result, when a test actually happened. Every negative or',
+    '  limiting fact from the seller notes goes HERE (e.g. "powers on, no further testing done",',
+    '  "no power cord included"). For a used or for-parts item whose notes say it was not tested, say',
+    '  that plainly. For New, New other, sealed, new old stock, NOS, or unused items, NEVER write',
+    '  "untested", "not tested", "no testing was performed", "no functionality testing", or a Testing',
+    '  Notes section that says nothing was tested. Describe the packaging instead.',
     '- Specifications: a <ul> or <table> of manufacturer specs. Facts only, no prose.',
     '',
     'NO-REPETITION RULE — THIS IS STRICT:',
@@ -6706,6 +6825,8 @@ function regenerateListing(sku, userNotes, callback){
       applyLotPrice(record.listing, parseInt(record.listing.lot_quantity, 10));
     }
     try { settleNewAiPrice(record, 'regenerate'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' regen settle error: ' + e.message); }
+    try { conditionPolicy.applyRecord(record); }
+    catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' regen apply failed: ' + condErr.message); }
     try { fs.writeFileSync(lp, JSON.stringify(record, null, 2)); } catch(e){ callback({success:false, error:'Write failed'}); return; }
     scheduleListingAudit(sku);
     console.log('[REGEN] SKU ' + sku + ' complete: "' + record.listing.title + '"');
@@ -7379,6 +7500,8 @@ function runDualPipeline(sku, callback){
       // These still repair the listing in place; the AI Checker layer they used to report through
       // has been removed, so their findings are applied silently and never block publication.
       applyHumanFactGuards(sku, record.listing, hf, null);
+      try { conditionPolicy.applyRecord(record); }
+      catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' post-guard apply failed: ' + condErr.message); }
       (function(){
         // Re-read fresh and merge the corrected copy fields + reports (preserves scaffolding + any
         // concurrent user edits to shipping/category/etc).
@@ -7547,17 +7670,16 @@ function processItem(item, callback) {
     for(var mk=1; mk<mains.length; mk++) outputPhotos.push(mains[mk]);
     if(_testStems.length) console.log('[LISTING] SKU ' + sku + ' merged ' + _testStems.length + ' testing photos into listing photos');
 
-    // Power test phrasing (FEATURE 2 — N/A handling)
+    // Power test phrasing. Sealed / open-box items are not described as untested.
     var powerLabel;
+    var packagingNotes = [meta.notes || '', meta.test_notes || '', (idItem && idItem.sealed) ? 'sealed' : ''].join(' ');
+    var packaging = conditionPolicy.classifyNotes(packagingNotes);
     if(meta.powerTest === 'N/A' || meta.powerTest === 'NA') {
-      powerLabel = (meta.identified_item && meta.identified_item.sealed) ?
-        'Sealed in original packaging — untested' : 'Not applicable';
+      powerLabel = packaging.sealed ? 'Factory sealed in original packaging'
+        : (packaging.opened ? 'New, open box' : 'Not applicable');
     } else {
       powerLabel = meta.powerTest || 'Pass';
     }
-
-    // Combine test notes + additional notes
-    var combinedNotes = [meta.test_notes||'', meta.notes||''].filter(function(s){return s && s.trim();}).join(' | ') || 'None';
 
     // CHANGE 2: warmer, buyer-focused system prompt (Quick Lister style)
     var gradeLetter = String(meta.grade || 'B').toUpperCase();
@@ -7586,11 +7708,18 @@ function processItem(item, callback) {
     // FIX 5: force the model to enumerate every visible accessory/cable/adapter/included item
     promptLines.push('Carefully examine ALL photos to identify every accessory, cable, adapter, power supply, remote, manual, or included item visible. List ALL included accessories explicitly in both the title (if space allows) and the description. If a power supply or adapter is visible in any photo, it MUST be mentioned as included. Do not miss accessories — buyers make purchase decisions based on what is included.');
 
-    // FIX 1: if the processor notes imply a specific condition, tell the AI so the
-    // condition_box / description match what will actually be listed on eBay.
-    var notesCond = notesToConditionId(combinedNotes);
-    if(notesCond){
-      promptLines.push('Condition hint from processor notes: this item should be described as "' + notesCond.name + '" (eBay condition ' + notesCond.id + '). Write the condition_box and description to match this exact condition — do not contradict it.');
+    // Packaging words and an explicit processor grade decide the condition the copy must match.
+    var batchDecision = conditionPolicy.resolveCondition({
+      notes: packagingNotes,
+      grade: gradeLetter,
+      explicitGrade: meta.grade ? gradeLetter : '',
+      partsSpoken: (meta.powerTest === 'Fail' || gradeLetter === 'D')
+    });
+    if(batchDecision){
+      promptLines.push('Condition hint from processor notes: this item should be described as "' + batchDecision.name + '" (eBay condition ' + batchDecision.id + '). Write the condition_box and description to match this exact condition — do not contradict it.');
+    }
+    if(batchDecision.pack && batchDecision.pack.sealed && batchDecision.id !== 7000){
+      promptLines.push('The notes say this item is sealed or new old stock. Put the word Sealed in the title. Say factory sealed in the condition text. If the notes mention box wear, say the box has shelf wear. Do not say untested.');
     }
 
     if(isLot && lotQty > 1){
@@ -7621,8 +7750,8 @@ function processItem(item, callback) {
       promptLines.push('Confirmed eBay category from completed sold listings: ' + (meta.identified_item.ebay_category_name || '') + ' (ID: ' + confirmedCategoryId + '). Use this exact category_id in your JSON response. Generate item_specifics appropriate for this category.');
     }
     promptLines.push('Title: include brand, model number, key descriptive terms, and a condition hint. Format: [Brand] [Model] [Type] [Key Feature] [Condition]. Example: "Cisco WS-C2960-24TT-L 24-Port Network Switch Used Working". Max 80 characters; front-load the most important search terms.');
-    if(meta.powerTest === 'N/A' && (idItem.sealed || meta.grade === 'A')){
-      promptLines.push('This item is NEW/UNUSED — NEVER use the word "untested". Use new/unused language such as "New, unused — original sealed packaging", "New, unused — opened for inspection only", or "New old stock — unused, may show storage wear on packaging".');
+    if(batchDecision.forbidUntested){
+      promptLines.push('This item is NEW or NEW OTHER (sealed, new old stock, unused, or open box). NEVER use the words "untested", "not tested", or "no testing was performed", and do not write a Testing Notes section that says nothing was tested. Describe the packaging in plain words: factory sealed, box has shelf wear when the notes say the box is worn, or new open box.');
     }
     if(isPartsRepair){
       promptLines.push('This item FAILED testing but has parts/repair demand. Title MUST include "For Parts or Repair" or "As-Is". Use parts/repair pricing around $'+partsRepairPrice+'. Include a clear AS-IS banner in the description.');
@@ -7727,6 +7856,9 @@ function processItem(item, callback) {
         listing.price_is_fallback = (_src === 'manual_fallback');
       }
 
+      // Operator picked the grade on the processor. A missing grade is not a choice.
+      meta.grade_explicit = !!(meta.grade && /^[ABCD]$/i.test(String(meta.grade)));
+      meta.parts_spoken = !!(meta.powerTest === 'Fail' || String(meta.grade || '').toUpperCase() === 'D');
       // Mark processed
       meta.processed = true;
       meta.processedAt = new Date().toISOString();
@@ -7762,6 +7894,10 @@ function processItem(item, callback) {
 
       // FIX 3: persist listing.json per item so listings survive /tmp wipes
       try { settleNewAiPrice(result, 'initial'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' settle error: ' + e.message); }
+      try {
+        var condDecision = conditionPolicy.applyRecord(result, packagingNotes);
+        console.log('[CONDITION] SKU ' + sku + ' ' + (condDecision ? condDecision.source : '?') + ' -> ' + (result.listing && result.listing.condition_id));
+      } catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' batch apply failed: ' + condErr.message); }
       try { fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(result, null, 2)); }
       catch(e){ console.log('[LISTING] write error:', e.message); }
       scheduleListingAudit(sku);
@@ -8140,14 +8276,36 @@ function buildAddItemXml(record, opts){
   // Universal Error 240 safety net: strip external links/citations here too, regardless of whether
   // sanitizeListingData already ran upstream for this record's pipeline — every AddItem/Revise call
   // goes through this one function, so this guarantees no pipeline can slip a link past it.
-  var title = String(stripExternalLinks(listing.title || ('SKU ' + sku))).slice(0, 80); // truncate title to 80
-  var desc = cdataSafe(stripExternalLinks(listing.description_html || listing.condition_box || ('<p>' + xmlEscape(title) + '</p>')));
+  var title = String(stripExternalLinks(listing.title || ('SKU ' + sku)));
+  try {
+    if(/\bsealed\b/i.test(title)) title = require('./xrt-condition').capTitle(title, 'Sealed');
+  } catch(capErr){}
+  title = title.slice(0, 80); // truncate title to 80
+  var descHtml = stripExternalLinks(listing.description_html || listing.condition_box || ('<p>' + xmlEscape(title) + '</p>'));
   var categoryId = opts.categoryId || listing.category_id || 293;
   var price = listing.suggested_price || listing.avg_sold_price || 0;
-  // opts.validConditions = this category's ConditionValues (authoritative). Without it we fall back to
-  // the safe cross-category default rather than a fixed grade map that can be invalid here.
-  var condId = opts.conditionId || conditionIdForCategory(meta.grade, categoryId, listing.parts_repair, opts.validConditions || record.ebay_valid_conditions);
+  // opts.conditionId is the publish decision (keyword or grade). A stored condition_id is next,
+  // so a sealed/open-box choice survives when the category list was missing. Otherwise the
+  // grade map.
+  var storedCond = parseInt(listing.condition_id || record.condition_id, 10);
+  var condId = opts.conditionId || (storedCond > 0 ? storedCond : null) || conditionIdForCategory(meta.grade, categoryId, listing.parts_repair, opts.validConditions || record.ebay_valid_conditions);
   var condDesc = stripExternalLinks((listing.condition_box && listing.condition_box.trim()) ? listing.condition_box : ('Grade ' + (meta.grade || 'B') + ' - used, tested. See photos.'));
+  try {
+    var condMod = require('./xrt-condition');
+    var condCheck = condMod.resolveCondition({
+      notes: [(meta && meta.voice_transcript) || '', (meta && meta.notes) || '', (meta && meta.test_notes) || ''].join('\n'),
+      grade: meta && meta.grade,
+      explicitGrade: (meta && meta.grade_explicit) ? meta.grade : '',
+      partsSpoken: !!(meta && (meta.parts_spoken || meta.powerTest === 'Fail'))
+    });
+    if(condCheck.forbidUntested){
+      title = condMod.stripUntested(title);
+      condDesc = condMod.stripUntested(condDesc);
+      descHtml = condMod.stripUntestedHtml(descHtml);
+      if(condCheck.pack && condCheck.pack.sealed && !/\bsealed\b/i.test(title)) title = condMod.ensureSealedTitle(title, condCheck.pack);
+    }
+  } catch(wordErr){}
+  var desc = cdataSafe(descHtml);
   // FIX 4: quantity may be set on the listing record (PATCH /api/listings/:sku) or meta
   var qty = parseInt(listing.quantity || record.quantity || meta.quantity || 1, 10) || 1;
   if(qty < 1) qty = 1;
@@ -8660,20 +8818,23 @@ function pickValidCondition(grade, partsRepair, validIds){
   }
   return conditionIdForCategory(grade, null, partsRepair);
 }
-// FIX 1: map keywords in the processor notes field to an eBay condition ID. Returns
-// {id, name} or null. Never throws — caller only uses the result if it is valid for the category.
-function notesToConditionId(notes){
-  var s = String(notes || '').toLowerCase();
-  if(!s.trim()) return null;
-  try {
-    if(/for parts|parts only|not working/.test(s)) return { id: 7000, name: 'For parts or not working' };
-    if(/open box/.test(s)) return { id: 1500, name: 'New: Open Box' };            // covers "new open box"
-    if(/like new/.test(s)) return { id: 1500, name: 'New: Open Box' };            // closest match
-    if(/refurbished|seller refurbished/.test(s)) return { id: 2500, name: 'Seller Refurbished' };
-    if(/new sealed|factory sealed|sealed/.test(s)) return { id: 1000, name: 'New' };
-    if(/\bnew\b/.test(s)) return { id: 1000, name: 'New' };                       // "new" alone
-  } catch(e){}
-  return null;
+// Sealed / NOS is New even when the box is worn. Open box is New other. Plain "new"
+// or "unused" with no packaging is New other. A grade the operator actually chose wins.
+// Keyword conditions are returned even when the category valid-conditions list is missing.
+function resolvePublishCondition(record, validIds){
+  var listing = (record && record.listing) || {};
+  var meta = (record && record.meta) || {};
+  var noteText = [meta.voice_transcript, meta.notes, meta.test_notes, listing.notes].filter(Boolean).join('\n');
+  var explicit = (meta.grade_explicit && /^[ABCD]$/i.test(String(meta.grade || ''))) ? String(meta.grade).toUpperCase() : '';
+  var decision = conditionPolicy.resolveCondition({
+    notes: noteText,
+    grade: meta.grade,
+    explicitGrade: explicit,
+    partsSpoken: !!(meta.parts_spoken || meta.powerTest === 'Fail'),
+    partsRepair: !!(listing.parts_repair && !explicit)
+  });
+  var picked = conditionPolicy.publishConditionId(decision, validIds, meta.grade, listing.parts_repair, pickValidCondition);
+  return picked;
 }
 // Required + recommended item-specific names for a category (GetCategorySpecifics)
 function getCategorySpecifics(categoryId, token, callback){
@@ -8867,11 +9028,18 @@ function createEbayListing(sku, callback, scheduleTime){
   // Universal Value Sanitizer (Error 240 prevention) — clean stored title/specifics before anything
   // else runs, so every downstream check (validateForPublish, buildAddItemXml) sees clean data.
   sanitizeListingData(record);
+  // Last pass before AddItem: sealed/open-box condition and no "untested" on new items.
+  // This does not revise a listing that is already on eBay (that return is above).
+  try {
+    var preDecision = conditionPolicy.applyRecord(record);
+    if(preDecision) console.log('[CONDITION] SKU ' + sku + ' publish ' + preDecision.source + ' -> ' + preDecision.id);
+  } catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' publish apply failed: ' + condErr.message); }
 
   // Auto-truncate an over-long title to 80 chars up front (eBay hard limit) so it
   // never blocks listing — the spec calls for auto-truncate, not rejection.
   if(record.listing && record.listing.title && String(record.listing.title).length > 80){
-    record.listing.title = String(record.listing.title).slice(0, 80);
+    var rawTitle = String(record.listing.title);
+    record.listing.title = /\bsealed\b/i.test(rawTitle) ? conditionPolicy.capTitle(rawTitle, 'Sealed') : rawTitle.slice(0, 80);
     console.log('[EBAY] title over 80 chars — auto-truncated before listing');
   }
 
@@ -9021,10 +9189,11 @@ function createEbayListing(sku, callback, scheduleTime){
           // failures, and it is also why manually re-entering the correct category never helped:
           // the category was never the problem, and the fallback overwrote it every time.
           if(/21916883|invalid condition|condition id|conditionid/.test(blob) && condIdx < condFallbacks.length - 1){
+            var rejectedCondition = condIdx >= 0 ? condFallbacks[condIdx] : forcedCondition;
             condIdx++;
-            console.log('[EBAY] CONDITION ERROR for SKU', sku, '- condition rejected for category', categoryId,
+            console.log('[EBAY] CONDITION ERROR for SKU', sku, '- eBay rejected condition', rejectedCondition, 'for category', categoryId,
               '(' + (msgs.join('; ') || ('code ' + ebayErrorCodes(body).join(','))) + ')');
-            console.log('[EBAY] condition invalid — retrying with condition ID', condFallbacks[condIdx]);
+            console.log('[EBAY] condition invalid — retrying with condition ID', condFallbacks[condIdx], '(fallback after eBay rejected', rejectedCondition + ')');
             attempt(); return;
           }
           // Category not a leaf (error 87). Matched ONLY on explicit leaf/87 signals — never on the
@@ -9048,7 +9217,8 @@ function createEbayListing(sku, callback, scheduleTime){
           // Title too long -> truncate to 80 and retry
           if(/title/.test(blob) && !titleTrunc){
             titleTrunc = true;
-            record.listing.title = String(record.listing.title || '').slice(0, 80);
+            var longTitle = String(record.listing.title || '');
+            record.listing.title = /\bsealed\b/i.test(longTitle) ? conditionPolicy.capTitle(longTitle, 'Sealed') : longTitle.slice(0, 80);
             console.log('[EBAY] title too long — truncating to 80 and retrying');
             attempt(); return;
           }
@@ -9082,10 +9252,12 @@ function createEbayListing(sku, callback, scheduleTime){
             record.ebay_category_id = newCatId;
             if(conds.length){
               record.ebay_valid_conditions = conds;
-              forcedCondition = pickValidCondition(meta.grade, listing.parts_repair, conds);
-              condIdx = -1; // new category -> restart the condition ladder from the derived value
-              console.log('[EBAY] SKU', sku, 'category', newCatId, 'valid conditions [' + conds.join(',') + '] — using', forcedCondition);
             }
+            var rechecked = resolvePublishCondition(record, conds);
+            forcedCondition = rechecked.id;
+            condIdx = -1; // new category -> restart the condition ladder from the derived value
+            if(rechecked.note) console.log('[EBAY] SKU ' + sku + ' ' + rechecked.note + '. If eBay rejects it, the condition fallback will retry.');
+            console.log('[EBAY] SKU', sku, 'category', newCatId, 'valid conditions [' + (conds.join(',') || 'none') + '] — using', forcedCondition);
             getCategorySpecifics(newCatId, token, function(spErr, specs){
               if(!spErr && specs && specs.required){
                 record.ebay_required_specifics = specs.required;
@@ -9115,24 +9287,18 @@ function createEbayListing(sku, callback, scheduleTime){
         categoryId = catId;
         record.ebay_category_id = catId;
         record.ebay_category_name = catName;
-        if(conditions && conditions.length){
-          record.ebay_valid_conditions = conditions;
-          forcedCondition = pickValidCondition(meta.grade, listing.parts_repair, conditions);
-        }
-        // FIX 1: prefer a condition matched from the processor notes keywords, but only when it
-        // is valid for this category; otherwise keep the grade-derived default. Never blocks.
+        if(conditions && conditions.length) record.ebay_valid_conditions = conditions;
+        // Keyword conditions (sealed, NOS, open box) apply even when this category did not
+        // return a valid-conditions list. A grade the operator actually chose still wins.
+        // If eBay rejects the id, the condition fallback below retries and logs it.
         try {
-          var noteText = [listing.notes, record.notes, meta.notes, meta.test_notes].filter(Boolean).join(' ');
-          var km = notesToConditionId(noteText);
-          if(km){
-            if(conditions && conditions.length && conditions.indexOf(String(km.id)) >= 0){
-              forcedCondition = km.id;
-              console.log('[EBAY] SKU ' + sku + ' notes keyword matched condition ' + km.id + ' (' + km.name + ')');
-            } else {
-              console.log('[EBAY] SKU ' + sku + ' keyword condition ' + km.id + ' not valid for category — using default');
-            }
-          }
-        } catch(e){}
+          var picked = resolvePublishCondition(record, conditions || []);
+          forcedCondition = picked.id;
+          if(picked.note) console.log('[EBAY] SKU ' + sku + ' ' + picked.note + '. If eBay rejects it, the condition fallback will retry.');
+          else console.log('[EBAY] SKU ' + sku + ' condition ' + picked.id + ' (' + (picked.decision && picked.decision.name) + ', ' + (picked.decision && picked.decision.source) + ')');
+        } catch(e){
+          console.log('[EBAY] SKU ' + sku + ' condition resolve failed: ' + e.message);
+        }
         console.log('[EBAY] category resolved for SKU', sku, '->', catId, '(' + catName + ') | leaf | conditions', (conditions||[]).join(',') || 'n/a', '| using condition', forcedCondition);
         // Required item specifics for this category -> auto-fill any missing ones (known-model
         // knowledge first, then a generic fallback — never a blind "Not Specified" that could

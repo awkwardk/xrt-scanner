@@ -311,7 +311,7 @@ test('eBay debug full fields',        has('env_user_token_present') && has('ebay
 
 section('eBay AddItem PRODUCTION HARDENING');
 test('CDATA-safe helper',             has('function cdataSafe(') && has(']]]]><![CDATA[>'));
-test('Description uses cdataSafe',     has('cdataSafe(stripExternalLinks(listing.description_html'));
+test('Description uses cdataSafe',     has('cdataSafe(descHtml)') && has('stripExternalLinks(listing.description_html'));
 test('Title truncated to 80',         has(".slice(0, 80); // truncate title to 80"));
 test('Duplicate SKU -> Revise',       has('ReviseFixedPriceItem') && has('reviseItemId') && has('switching to ReviseFixedPriceItem'));
 test('Revise XML root + ItemID',      has('ReviseFixedPriceItemRequest') && has("'<ItemID>' + xmlEscape(opts.reviseItemId)"));
@@ -321,7 +321,7 @@ test('Token refresh + retry',         has('refreshEbayToken(function(rErr, nt){ 
 test('Category 87 -> 183446 fallback', has('CATEGORY ERROR for SKU') && has('falling back to 183446'));
 test('GetCategoryFeatures helper',     has('function getCategoryFeatures(') && has('GetCategoryFeatures') && has('ConditionValues'));
 test('Valid conditions stored',        has('ebay_valid_conditions') && has('function pickValidCondition('));
-test('Condition constrained to valid', has('forcedCondition = pickValidCondition('));
+test('Condition constrained to valid', has('function resolvePublishCondition(') && has('pickValidCondition'));
 test('GetCategorySpecifics helper',    has('function getCategorySpecifics(') && has('GetCategorySpecifics') && has('NameRecommendation'));
 test('Required specifics added',       has('ebay_required_specifics') && has("'Not Specified'"));
 test('Required by MinValues',          has("parseInt(parseXmlTag(rc, 'MinValues')"));
@@ -1518,6 +1518,25 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
     test('(nintendo) custom SKU matches [SKU]-[SHELF]',      nXml.indexOf('<SKU>602-C1</SKU>') >= 0 && nRecord.listing.custom_sku === '602-C1');
     test('(nintendo) scale photo stripped from listing images', nRecord.outputPhotos.indexOf('photo_6') < 0 && nRecord.outputPhotos.length === 5 && nXml.indexOf('photo_6') < 0);
     test('(nintendo) five non-scale photos uploaded',        (nXml.match(/<PictureURL>/g) || []).length === 5);
+
+    function voiceBlob(rec){ return [rec.listing.title, rec.listing.condition_box, rec.listing.description_html].join('\n'); }
+    var nosAi = { title: 'HP 55X CE255XC Black High Yield Toner Cartridge', grade: 'B', parts_repair: false,
+      condition_box: 'Unused and untested. No functionality testing was performed.',
+      description_html: '<h3>Overview</h3><p>HP 55X toner.</p><h3>Testing Notes</h3><p>No testing was performed.</p>',
+      avg_sold_price: 48, suggested_price: 48, item_specifics: { Brand: 'HP', Model: 'CE255XC', Type: 'Toner' } };
+    var nosRec = box.assemble('3096', 'B1', 2, 'new old stock. Box has wear.', { grade: '', power_test: '', brand: 'HP', model: 'CE255XC', product_type: 'Toner', includes: [], features: [], quantity: 1 }, null, null, false, box.tier(1, 0, 3096), { item_name: 'HP 55X CE255XC toner', brand: 'HP', model: 'CE255XC' }, nosAi);
+    test('(nos) new old stock with box wear is New 1000', nosRec.listing.condition_id === 1000);
+    test('(nos) title includes Sealed within 80 characters', /\bSealed\b/.test(nosRec.listing.title) && nosRec.listing.title.length <= 80);
+    test('(nos) says factory sealed and shelf wear, with no untested wording', /factory sealed/i.test(nosRec.listing.condition_box) && /shelf wear/i.test(nosRec.listing.condition_box) && !/\buntested\b|\bnot tested\b|\bno testing was performed\b|\bno functionality testing\b/i.test(voiceBlob(nosRec)));
+    var openRec = box.assemble('3112', 'E3', 2, 'new open box', { grade: '', power_test: '', brand: 'EVGA', product_type: 'Cooler', includes: [], features: [], quantity: 1 }, null, null, false, box.tier(1, 0, 3112), { brand: 'EVGA' }, { title: 'EVGA CPU Cooler New', grade: 'A', parts_repair: false, condition_box: 'New, unused and untested.', description_html: '<h3>Testing Notes</h3><p>No functionality testing was performed.</p>', avg_sold_price: 30, suggested_price: 30, item_specifics: { Brand: 'EVGA', Type: 'Cooler' } });
+    test('(open box) new open box is New other 1500', openRec.listing.condition_id === 1500);
+    test('(open box) no untested wording', !/\buntested\b|\bno functionality testing\b|\bno testing was performed\b/i.test(voiceBlob(openRec)));
+    var sealedOnly = box.assemble('3099', 'B1', 1, 'sealed', { grade: '', brand: 'HP', product_type: 'Toner', includes: [], features: [], quantity: 1 }, null, null, false, box.tier(1, 0, 3099), { brand: 'HP' }, { title: 'HP 410A Toner', grade: 'B', condition_box: 'untested', description_html: '<p>untested</p>', avg_sold_price: 40, suggested_price: 40, item_specifics: { Brand: 'HP' } });
+    test('(sealed) the word sealed is New 1000', sealedOnly.listing.condition_id === 1000 && /\bSealed\b/.test(sealedOnly.listing.title) && !/untested/i.test(voiceBlob(sealedOnly)));
+    var usedRec = box.assemble('4001', 'A1', 1, 'used, untested, scratches on the bezel', { grade: '', brand: 'Dell', product_type: 'Monitor', includes: [], features: [], quantity: 1 }, null, null, false, box.tier(1, 0, 4001), { brand: 'Dell' }, { title: 'Dell Monitor', grade: 'B', condition_box: 'Scratches on the bezel. Untested.', description_html: '<p>Untested. Sold as-is.</p>', avg_sold_price: 40, suggested_price: 40, item_specifics: { Brand: 'Dell' } });
+    test('(used) untested notes stay Used and keep the wording', usedRec.listing.condition_id === 3000 && /untested/i.test(usedRec.listing.condition_box) && /untested/i.test(usedRec.listing.description_html));
+    var spoken = box.assemble('4002', 'A1', 1, 'grade B light scratches', { grade: 'B', brand: 'Dell', product_type: 'Laptop', includes: [], features: [], quantity: 1 }, null, null, false, box.tier(1, 0, 4002), { brand: 'Dell' }, { title: 'Dell Laptop', grade: 'A', condition_box: 'Nice.', description_html: '<p>Nice.</p>', avg_sold_price: 40, suggested_price: 40, item_specifics: {} });
+    test('(grade) a spoken grade B wins over an AI grade of A', spoken.listing.condition_id === 3000 && spoken.meta.grade_explicit === true);
   } catch(e){
     test('voice -> AddItem builder functional eval', false);
     console.log('    ERROR:', e.message);
@@ -2354,6 +2373,96 @@ section('DISK CLEANUP');
   test('disk endpoint is a backup-token dry run unless apply=1', access.isPublicPath('GET', '/api/ops/disk') && has("'/api/ops/disk'") && has('fs.statfsSync(DATA_DIR)') && has("safeJob('[CLEANUP]'") && has('maybeDailyCleanup'));
   var body = exFn('runDiskCleanup');
   test('cleanup log matches the daily line and leaves orders and offers alone', body.indexOf('cleanupLogLine') > 0 && ops.cleanupLogLine(2, 3 * 1024 * 1024, 1) === '[CLEANUP] photos removed for 2 items, freed 3 MB; snapshots removed 1' && body.indexOf('ORDERS') < 0 && body.indexOf('applyAutoAccept') < 0 && body.indexOf('beginOfferRun') < 0 && body.indexOf('hidden_from_page') < 0);
+})();
+
+section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
+(function(){
+  var cond = require('./xrt-condition');
+  var access = require('./xrt-access');
+  function blob(listing){ return [listing.title, listing.condition_box, listing.description_html].join('\n'); }
+  function draft(title, box, html){
+    return { listing: { title: title, condition_box: box, description_html: html, condition_id: 3000 }, meta: { grade: 'B', grade_explicit: false, notes: '' } };
+  }
+  var nos = draft('HP 55X CE255XC Black High Yield Toner Cartridge', 'Unused and untested. No functionality testing was performed.', '<h3>Testing Notes</h3><p>No testing was performed. The item is unused and untested.</p>');
+  nos.meta.notes = 'new old stock. Box has wear.';
+  nos.meta.voice_transcript = nos.meta.notes;
+  var nosDecision = cond.applyRecord(nos);
+  test('NOS with box wear is condition 1000', nosDecision.id === 1000 && nos.listing.condition_id === 1000);
+  test('NOS title keeps Sealed inside 80 characters', /\bSealed\b/.test(nos.listing.title) && /New Old Stock/i.test(nos.listing.title) && nos.listing.title.length <= 80);
+  test('NOS condition text is factory sealed with shelf wear', /Factory sealed/.test(nos.listing.condition_box) && /Box has shelf wear/.test(nos.listing.condition_box));
+  test('NOS copy has no untested wording', !cond.hasUntestedWording(blob(nos.listing)));
+
+  var opened = draft('EVGA CPU Cooler New', 'New, unused and untested.', '<p>No functionality testing was performed.</p>');
+  opened.meta.notes = 'new open box';
+  opened.meta.voice_transcript = opened.meta.notes;
+  opened.meta.grade = 'A';
+  var openDecision = cond.applyRecord(opened);
+  test('new open box is condition 1500 even if a guessed grade was A', openDecision.id === 1500 && opened.listing.condition_id === 1500);
+  test('open box copy has no untested wording', !cond.hasUntestedWording(blob(opened.listing)) && /open box/i.test(opened.listing.condition_box));
+
+  var sealed = draft('HP 410A Toner', 'untested', '<p>not tested</p>');
+  sealed.meta.notes = 'sealed';
+  test('the word sealed is condition 1000', cond.applyRecord(sealed).id === 1000 && /\bSealed\b/.test(sealed.listing.title) && !cond.hasUntestedWording(blob(sealed.listing)));
+
+  var used = draft('Dell Monitor', 'Scratches on the bezel. Untested.', '<p>Untested. Sold as-is.</p>');
+  used.meta.notes = 'used, untested, scratches on the bezel';
+  used.meta.grade = 'B';
+  var usedDecision = cond.applyRecord(used);
+  test('a used item with untested notes stays Used and keeps the wording', usedDecision.id === 3000 && /untested/i.test(used.listing.condition_box) && /untested/i.test(used.listing.description_html));
+
+  var chosen = draft('Widget', 'See photos.', '<p>See photos.</p>');
+  chosen.meta.grade = 'B';
+  chosen.meta.grade_explicit = true;
+  chosen.meta.notes = 'light scratches';
+  test('an explicit grade B is still Used', cond.applyRecord(chosen).id === 3000 && chosen.meta.condition_source === 'explicit_grade');
+  var chosenNos = draft('HP Toner', 'untested', '<p>untested</p>');
+  chosenNos.meta.grade = 'C';
+  chosenNos.meta.grade_explicit = true;
+  chosenNos.meta.notes = 'factory sealed, box has wear';
+  test('an explicit used grade wins over NOS, and untested wording still comes out', cond.applyRecord(chosenNos).id === 5000 && !cond.hasUntestedWording(blob(chosenNos.listing)) && /\bSealed\b/.test(chosenNos.listing.title));
+
+  test('unopened is New and unsealed is New other', cond.resolveCondition({ notes: 'unopened' }).id === 1000 && cond.resolveCondition({ notes: 'unsealed' }).id === 1500);
+  test('box damage is kept and does not downgrade a sealed item', (function(){
+    var d = cond.resolveCondition({ notes: 'factory sealed. Corner is crushed.' });
+    return d.id === 1000 && /Corner is crushed/.test(cond.sealedConditionText('factory sealed. Corner is crushed.', d.pack));
+  })());
+  test('plain new without packaging is New other', cond.resolveCondition({ notes: 'unused, no box' }).id === 1500 && cond.resolveCondition({ notes: 'brand new' }).id === 1500);
+  var crowded = cond.ensureSealedTitle('HP LaserJet Extra Words The Item With Photos And More Filler Text That Makes This Title Much Too Long For eBay', { nos: true, sealed: true });
+  test('a long sealed title drops other words before Sealed', crowded.length <= 80 && /\bSealed\b/.test(crowded) && crowded.indexOf('Sealed') > crowded.length - 12);
+
+  var missing = cond.publishConditionId(cond.resolveCondition({ notes: 'new old stock' }), [], 'B', false, function(){ return 3000; });
+  test('NOS is sent when the category valid-conditions list is missing', missing.id === 1000 && /no category valid-conditions list/.test(missing.note));
+  var rejected = cond.publishConditionId(cond.resolveCondition({ notes: 'sealed' }), ['3000', '7000'], 'B', false, function(){ return 3000; });
+  test('a keyword condition is still sent when the category list omits it', rejected.id === 1000 && /sending it anyway/.test(rejected.note));
+  test('a normal used grade still follows the category list', cond.publishConditionId(cond.resolveCondition({ notes: 'scratches', grade: 'B' }), ['3000', '7000'], 'B', false, function(){ return 3000; }).id === 3000);
+
+  var sampleXml = '<GetItemResponse><Ack>Success</Ack><Item><ItemID>123456789012</ItemID><SKU>3096-B1</SKU><Title>HP 55X Toner Sealed</Title>'
+    + '<ConditionID>3000</ConditionID><ConditionDisplayName>Used</ConditionDisplayName><ConditionDescription>Unused and untested.</ConditionDescription>'
+    + '<Description><![CDATA[<p>No testing was performed.</p>]]></Description><Seller><UserID>xtremeco-recytech</UserID></Seller></Item></GetItemResponse>';
+  var summary = cond.summarizeGetItem('3096-B1', sampleXml, null);
+  test('GetItem summary reports condition fields and untested wording', summary.conditionId === '3000' && summary.conditionDisplayName === 'Used' && summary.conditionDescription === 'Unused and untested.' && summary.title === 'HP 55X Toner Sealed' && summary.hasUntestedWording === true && summary.sku === '3096-B1' && !summary.description);
+  var other = cond.summarizeGetItem('9', sampleXml.replace('xtremeco-recytech', 'someone-else'), null);
+  test('a listing on another eBay account is not returned', other.error === 'Not on the XRT eBay account' && !other.conditionId);
+  var readXml = cond.getItemReadXml({ itemId: '123456789012' });
+  var skuXml = cond.getItemReadXml({ sku: '3096-B1' });
+  test('the lookup request is GetItem only', /<GetItemRequest\b/.test(readXml) && /<ItemID>123456789012<\/ItemID>/.test(readXml) && /<SKU>3096-B1<\/SKU>/.test(skuXml) && !/Revise|EndItem|AddItem|Relist/i.test(readXml + skuXml));
+  var calls = [];
+  cond.runReadOnlyLookup(['123456789012', '3096-B1'], {
+    gapMs: 250,
+    delay: function(ms, fn){ calls.push('wait:' + ms); fn(); },
+    getItem: function(xml, cb){ calls.push(xml); cb(null, sampleXml); }
+  }, function(err, result){
+    test('a mocked lookup reads two items and writes nothing', !err && result.readOnly === true && result.wrote === false && result.items.length === 2 && result.items[0].conditionId === '3000' && calls[0].indexOf('GetItemRequest') > 0 && calls[1] === 'wait:250');
+  });
+  var tooMany = [];
+  for(var n = 0; n < 41; n++) tooMany.push(String(100000000000 + n));
+  cond.runReadOnlyLookup(tooMany, { getItem: function(){ throw new Error('should not call eBay'); } }, function(err){
+    test('more than 40 ids is refused before any eBay call', err && /40/.test(err.message));
+  });
+  test('listing-condition is a backup-token ops route', access.isPublicPath('GET', '/api/ops/listing-condition') && access.isPublicPath('POST', '/api/ops/listing-condition') && has("'/api/ops/listing-condition'") && has('buddyAuth(req, res)'));
+  test('the batch path no longer injects sealed-untested wording', !has('Sealed in original packaging — untested') && !has('If nothing was tested, say so plainly'));
+  var reader = exFn('readListingConditions');
+  test('the ops lookup only calls GetItem', reader.indexOf("ebayTradingCall('GetItem'") > 0 && !/ReviseItem|EndItem|AddItem|RelistItem|ReviseFixedPriceItem/.test(reader));
 })();
 
 section('SYNTAX CHECK');

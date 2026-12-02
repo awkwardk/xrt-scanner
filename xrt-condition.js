@@ -1,0 +1,505 @@
+'use strict';
+// eBay condition rules for sealed, new-old-stock, and open-box items.
+// Pure functions: no network, no disk, no listing writes.
+// The XRT eBay account is the only seller these reads are for.
+
+var XRT_EBAY_ACCOUNT = 'xtremeco-recytech';
+var TITLE_MAX = 80;
+var LOOKUP_MAX = 40;
+
+var GRADE_CONDITION = { A: 1000, B: 3000, C: 5000, D: 7000 };
+var USED_IDS = { 3000: 1, 4000: 1, 5000: 1, 6000: 1 };
+var CONDITION_NAMES = {
+  1000: 'New',
+  1500: 'New other',
+  2500: 'Seller refurbished',
+  3000: 'Used',
+  5000: 'Used',
+  7000: 'For parts or not working'
+};
+var LOW_VALUE_WORDS = {
+  used: 1, good: 1, fair: 1, the: 1, a: 1, an: 1, and: 1, with: 1, for: 1,
+  item: 1, electronics: 1, unit: 1, see: 1, photos: 1, w: 1
+};
+
+var UNTESTED_RES = [
+  [/\bunused and untested\b/gi, 'unused'],
+  [/\buntested and unused\b/gi, 'unused'],
+  [/\bunused,\s*untested\b/gi, 'unused'],
+  [/\bno functionality testing(?:\s+was|\s+has been)?\s+performed\b/gi, ''],
+  [/\bno testing(?:\s+was|\s+has been)?\s+performed\b/gi, ''],
+  [/\bnothing was tested\b/gi, ''],
+  [/\b(?:has|have|had)(?:\s+not|\s*n['’]t)\s+been\s+tested\b/gi, ''],
+  [/\b(?:was|were|is|are)\s+not\s+tested\b/gi, ''],
+  [/\bnot tested\b/gi, ''],
+  [/\bwithout(?:\s+any)?\s+testing\b/gi, ''],
+  [/\btesting was not (?:performed|done|completed)\b/gi, ''],
+  [/\bno further testing(?:\s+(?:was\s+)?(?:done|performed))?\b/gi, ''],
+  [/\b(?:did not|didn['’]t)\s+test\b/gi, ''],
+  [/\bno tests? (?:was|were) performed\b/gi, ''],
+  [/\buntested\b/gi, '']
+];
+
+function gradeConditionId(grade, partsRepair){
+  if(partsRepair) return 7000;
+  var g = String(grade || '').toUpperCase();
+  return GRADE_CONDITION[g] || null;
+}
+
+function conditionName(id){
+  return CONDITION_NAMES[id] || ('Condition ' + id);
+}
+
+function classifyNotes(notes){
+  var s = String(notes || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  var pack = {
+    parts: /\b(for parts|parts only|not working|does not work|doesn'?t work)\b/.test(s),
+    opened: false,
+    sealed: false,
+    nos: false,
+    unused: /\bunused\b/.test(s),
+    bareNew: false,
+    likeNew: /\blike new\b/.test(s),
+    refurbished: /\b(seller refurbished|refurbished)\b/.test(s),
+    boxWear: /\b(shelf wear|box wear|worn box|storage wear|wear on the box|box has wear|has wear|shows wear|showing wear)\b/.test(s),
+    raw: String(notes || '')
+  };
+  // "unopened" does not count as opened. "unsealed" does.
+  var openedSrc = s.replace(/\bunopened\b/g, ' ');
+  pack.opened = /\b(open[\s-]?box|new open box|box opened|unsealed|opened)\b/.test(openedSrc);
+  pack.nos = /\bnew old stock\b/.test(s) || /\bnos\b/.test(s);
+  pack.sealed = pack.nos || /\b(factory sealed|new sealed|sealed|unopened|new in box|nib)\b/.test(s);
+  // A sealed box that was then opened is open box, not New.
+  if(pack.opened) pack.sealed = false;
+  var newSrc = s
+    .replace(/\bnew old stock\b/g, ' ')
+    .replace(/\bnew in box\b/g, ' ')
+    .replace(/\bnew open box\b/g, ' ')
+    .replace(/\blike new\b/g, ' ')
+    .replace(/\bbrand new\b/g, ' ');
+  pack.bareNew = /\bnew\b/.test(newSrc) || /\bbrand new\b/.test(s);
+  if(pack.sealed) pack.bareNew = false;
+  if(pack.opened) pack.bareNew = false;
+  if(pack.parts) pack.bareNew = false;
+  return pack;
+}
+
+function keywordFromPack(pack){
+  if(!pack) return null;
+  if(pack.parts) return { id: 7000, name: conditionName(7000), kind: 'parts' };
+  if(pack.opened) return { id: 1500, name: 'New other (open box)', kind: 'opened' };
+  if(pack.sealed) return { id: 1000, name: 'New', kind: 'sealed' };
+  if(pack.refurbished) return { id: 2500, name: conditionName(2500), kind: 'refurbished' };
+  if(pack.likeNew) return { id: 1500, name: 'New other', kind: 'like_new' };
+  if(pack.unused || pack.bareNew) return { id: 1500, name: 'New other', kind: 'unpackaged' };
+  return null;
+}
+
+function isExplicitGrade(grade){
+  return /^[ABCD]$/.test(String(grade || '').toUpperCase());
+}
+
+// opts: { notes, grade, explicitGrade, partsSpoken, partsRepair }
+// explicitGrade wins over keywords.
+// A sealed / NOS note never becomes Used unless that explicit grade is a used grade.
+// Keyword ids are returned even when the caller has no category valid-conditions list.
+function resolveCondition(opts){
+  opts = opts || {};
+  var pack = classifyNotes(opts.notes);
+  var explicit = isExplicitGrade(opts.explicitGrade) ? String(opts.explicitGrade).toUpperCase() : '';
+  var grade = explicit || (isExplicitGrade(opts.grade) ? String(opts.grade).toUpperCase() : '');
+  var keyword = keywordFromPack(pack);
+  var id, source;
+
+  // A spoken grade wins over packaging keywords. Spoken "for parts" / a failed
+  // power test still means for-parts. Sealed/NOS is pulled back off Used below
+  // when nobody actually chose a used grade.
+  if(explicit){
+    if(explicit === 'D' || opts.partsSpoken){
+      id = 7000;
+      source = 'parts';
+    } else {
+      id = gradeConditionId(explicit, false) || 3000;
+      source = 'explicit_grade';
+    }
+  } else if(opts.partsSpoken || (keyword && keyword.kind === 'parts')){
+    id = 7000;
+    source = 'parts';
+  } else if(keyword){
+    id = keyword.id;
+    source = 'notes';
+  } else if(opts.partsRepair || grade === 'D'){
+    id = 7000;
+    source = 'parts';
+  } else if(grade){
+    id = gradeConditionId(grade, false) || 3000;
+    source = opts.gradeDefaulted ? 'default' : 'grade';
+  } else {
+    id = 3000;
+    source = 'default';
+  }
+
+  if(pack.sealed && !pack.opened && USED_IDS[id] && !explicit && !opts.partsSpoken && !(keyword && keyword.kind === 'parts')){
+    id = 1000;
+    source = 'sealed_not_used';
+  }
+
+  var newFamily = id === 1000 || id === 1500 || pack.sealed || pack.unused || pack.bareNew;
+  if((opts.partsSpoken || (keyword && keyword.kind === 'parts') || id === 7000) && !pack.sealed && !pack.unused && !pack.bareNew && id !== 1000 && id !== 1500){
+    newFamily = false;
+  }
+  return {
+    id: id,
+    name: (keyword && keyword.id === id && keyword.name) ? keyword.name : conditionName(id),
+    source: source,
+    pack: pack,
+    explicit: !!explicit,
+    forbidUntested: !!newFamily
+  };
+}
+
+function hasUntestedWording(text){
+  var s = String(text == null ? '' : text).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').toLowerCase();
+  return /\buntested\b|\bnot tested\b|\bno testing (?:was |has been )?performed\b|\bnothing was tested\b|\bno functionality testing\b|\bwithout testing\b|\btesting was not\b|\bno further testing\b/.test(s);
+}
+
+function tidyLooseText(s){
+  return String(s == null ? '' : s)
+    .replace(/\(\s*\)/g, '')
+    .replace(/\[\s*\]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/([,;:])\s*([,.;:])/g, '$1')
+    .replace(/(^|[.!?]\s+)\s*(?:and|but|or)\s+(?=[.!?,<]|$)/gi, '$1')
+    .replace(/\s+(?:and|but|or)\s*(?=[.!?])/gi, '')
+    .replace(/[\s\-–—,;:]+(?=[.!?])/g, '')
+    .replace(/(^|>)\s*[,;:]+\s*/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function stripUntested(text){
+  var s = String(text == null ? '' : text);
+  if(!s || !hasUntestedWording(s)) return s;
+  UNTESTED_RES.forEach(function(pair){ s = s.replace(pair[0], pair[1]); });
+  return tidyLooseText(s);
+}
+
+function stripUntestedHtml(html){
+  var s = String(html == null ? '' : html);
+  if(!s) return s;
+  s = stripUntested(s);
+  s = s.replace(/<(p|li)\b[^>]*>\s*(?:&nbsp;|\s|[,.;:\-–—])*<\/\1>/gi, '');
+  s = s.replace(/<h3>\s*Testing Notes\s*<\/h3>\s*(?=<h3\b|$)/gi, '');
+  return s;
+}
+
+function boxDamageSentence(notes){
+  var parts = String(notes || '').split(/[.;\n]+/).map(function(p){ return p.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+  var hits = [];
+  parts.forEach(function(p){
+    var low = p.toLowerCase();
+    var wearOnly = /\b(shelf wear|box wear|box has wear|has wear|shows wear|showing wear|storage wear)\b/.test(low) && !/\bdamage/.test(low);
+    if(wearOnly) return;
+    if(/\b(crush\w*|dent\w*|torn|rips?|ripped|punctur\w*|stain\w*|creas\w*|split|hole|damaged|damage)\b/i.test(p)){
+      var bit = p.replace(/^(and|but)\s+/i, '');
+      bit = bit.charAt(0).toUpperCase() + bit.slice(1);
+      if(!/[.!?]$/.test(bit)) bit += '.';
+      hits.push(bit);
+    }
+  });
+  return hits.join(' ');
+}
+
+function sealedConditionText(notes, pack){
+  var bits = ['Factory sealed.'];
+  if(pack && pack.nos) bits.push('New old stock.');
+  if(pack && pack.boxWear) bits.push('Box has shelf wear.');
+  var damage = boxDamageSentence(notes);
+  if(damage) bits.push(damage);
+  return bits.join(' ');
+}
+
+function openBoxConditionText(notes, pack){
+  var bits = ['New, open box.'];
+  if(pack && pack.boxWear) bits.push('Box has shelf wear.');
+  var damage = boxDamageSentence(notes);
+  if(damage) bits.push(damage);
+  return bits.join(' ');
+}
+
+function plainTextHas(html, phrase){
+  var s = String(html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').toLowerCase();
+  return s.indexOf(String(phrase || '').toLowerCase()) >= 0;
+}
+
+function ensureConditionFacts(html, sentence){
+  var fact = String(sentence || '').trim();
+  if(!fact) return String(html || '');
+  if(plainTextHas(html, fact.replace(/\.$/, ''))) return String(html || '');
+  var block = '<p>' + fact.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>';
+  var src = String(html || '');
+  if(/<h3>\s*Condition\s*<\/h3>/i.test(src)){
+    return src.replace(/(<h3>\s*Condition\s*<\/h3>)/i, '$1' + block);
+  }
+  return block + src;
+}
+
+function wordKey(w){
+  return String(w || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function capTitle(title, mustKeep){
+  mustKeep = mustKeep || 'Sealed';
+  var words = String(title || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  function joined(){ return words.join(' '); }
+  function isKeep(w){ return wordKey(w) === mustKeep.toLowerCase(); }
+  while(joined().length > TITLE_MAX && words.length > 1){
+    var idx = -1;
+    var i;
+    for(i = words.length - 1; i >= 0; i--){
+      if(isKeep(words[i])) continue;
+      if(LOW_VALUE_WORDS[wordKey(words[i])]){ idx = i; break; }
+    }
+    if(idx < 0){
+      for(i = words.length - 1; i >= 0; i--){
+        if(!isKeep(words[i])){ idx = i; break; }
+      }
+    }
+    if(idx < 0) break;
+    words.splice(idx, 1);
+  }
+  var out = joined().trim();
+  if(out.length > TITLE_MAX){
+    var suffix = ' ' + mustKeep;
+    var head = out.replace(new RegExp('\\b' + mustKeep + '\\b', 'ig'), ' ').replace(/\s+/g, ' ').trim();
+    if(head.length + suffix.length > TITLE_MAX) head = head.slice(0, TITLE_MAX - suffix.length).trim();
+    out = (head + suffix).replace(/\s+/g, ' ').trim();
+  }
+  if(out.length > TITLE_MAX) out = out.slice(0, TITLE_MAX).trim();
+  return out;
+}
+
+function ensureSealedTitle(title, pack){
+  var t = String(title || '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/\b(for parts(?: or repair)?|open box|used fair|as-is|as is)\b/ig, ' ');
+  t = t.replace(/\bused\b/ig, ' ');
+  t = t.replace(/\s+/g, ' ').trim();
+  if(pack && pack.nos && !/\bnew old stock\b/i.test(t) && !/\bnos\b/i.test(t)){
+    t = (t + ' New Old Stock').trim();
+  }
+  if(!/\bsealed\b/i.test(t)) t = (t + ' Sealed').trim();
+  if(!t || t === 'Sealed') t = 'Factory Sealed';
+  return capTitle(t, 'Sealed');
+}
+
+function applyToListing(listing, decision, notes){
+  listing = listing || {};
+  decision = decision || resolveCondition({ notes: notes });
+  var pack = decision.pack || classifyNotes(notes);
+  if(pack.sealed && !pack.opened && decision.id !== 7000){
+    listing.title = ensureSealedTitle(listing.title, pack);
+    var sealedText = sealedConditionText(notes, pack);
+    listing.condition_box = sealedText;
+    listing.description_html = ensureConditionFacts(listing.description_html, sealedText);
+  } else if(pack.opened && decision.id === 1500){
+    listing.condition_box = openBoxConditionText(notes, pack);
+  } else if(decision.id === 1500 && (pack.unused || pack.bareNew)){
+    listing.condition_box = 'Unused. No original packaging noted.';
+  }
+  if(decision.forbidUntested){
+    if(listing.title) listing.title = stripUntested(listing.title);
+    if(listing.condition_box) listing.condition_box = stripUntested(listing.condition_box);
+    if(listing.description_html) listing.description_html = stripUntestedHtml(listing.description_html);
+    if(pack.sealed && !pack.opened && decision.id !== 7000 && listing.title && !/\bsealed\b/i.test(listing.title)){
+      listing.title = ensureSealedTitle(listing.title, pack);
+    }
+  }
+  if(listing.title && String(listing.title).length > TITLE_MAX){
+    listing.title = (pack.sealed && /\bsealed\b/i.test(listing.title)) ? capTitle(listing.title, 'Sealed') : String(listing.title).slice(0, TITLE_MAX).trim();
+  }
+  listing.condition_id = decision.id;
+  return listing;
+}
+
+function noteBlob(record, extraNotes){
+  var meta = (record && record.meta) || {};
+  var listing = (record && record.listing) || {};
+  return [extraNotes, meta.voice_transcript, meta.notes, meta.test_notes, listing.notes].filter(Boolean).join('\n');
+}
+
+function applyRecord(record, extraNotes){
+  record = record || {};
+  record.listing = record.listing || {};
+  record.meta = record.meta || {};
+  var meta = record.meta;
+  var notes = noteBlob(record, extraNotes);
+  var explicit = (meta.grade_explicit && isExplicitGrade(meta.grade)) ? String(meta.grade).toUpperCase() : '';
+  var decision = resolveCondition({
+    notes: notes,
+    grade: meta.grade,
+    explicitGrade: explicit,
+    partsSpoken: !!(meta.parts_spoken || meta.powerTest === 'Fail'),
+    partsRepair: !!(record.partsRepair || (record.listing && record.listing.parts_repair)),
+    gradeDefaulted: !explicit && !isExplicitGrade(meta.grade) ? true : (!explicit && meta.grade_explicit === false && String(meta.grade || '').toUpperCase() === 'B')
+  });
+  applyToListing(record.listing, decision, notes);
+  record.condition_id = decision.id;
+  record.listing.condition_id = decision.id;
+  meta.condition_source = decision.source;
+  meta.condition_id = decision.id;
+  return decision;
+}
+
+// Grade-derived conditions still go through the category's allowed list.
+// Keyword conditions are sent even when that list is missing or does not include them.
+function publishConditionId(decision, validIds, grade, partsRepair, pickValid){
+  decision = decision || { id: 3000, source: 'default' };
+  var list = (validIds || []).map(String);
+  var gradeSource = decision.source === 'explicit_grade' || decision.source === 'grade' || decision.source === 'default' || decision.source === 'parts';
+  if(gradeSource && list.length && typeof pickValid === 'function'){
+    return { id: pickValid(grade, partsRepair, list), via: 'category_grade', decision: decision };
+  }
+  var id = decision.id;
+  var note = '';
+  if(!gradeSource && !list.length){
+    note = 'keyword condition ' + id + ' applied with no category valid-conditions list';
+  } else if(!gradeSource && list.length && list.indexOf(String(id)) < 0){
+    note = 'keyword condition ' + id + ' is not in category valid conditions [' + list.join(',') + '] — sending it anyway';
+  }
+  return { id: id, via: gradeSource ? 'grade' : 'notes', note: note, decision: decision };
+}
+
+function xmlEscape(s){
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function xmlTag(xml, tag){
+  var m = String(xml || '').match(new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + tag + '>', 'i'));
+  if(!m) return '';
+  var v = m[1].replace(/^<!\[CDATA\[/i, '').replace(/\]\]>$/i, '');
+  return v.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").trim();
+}
+function cleanQuery(q){
+  var s = String(q || '').trim();
+  if(!/^[A-Za-z0-9-]{1,40}$/.test(s)) return '';
+  return s;
+}
+
+// Read-only GetItem request. ItemID or seller SKU. Never a revise, end, or add.
+function getItemReadXml(target){
+  target = target || {};
+  var itemId = String(target.itemId || '').replace(/\D/g, '');
+  var sku = cleanQuery(target.sku);
+  var body = itemId ? ('<ItemID>' + xmlEscape(itemId) + '</ItemID>') : ('<SKU>' + xmlEscape(sku) + '</SKU>');
+  return '<?xml version="1.0" encoding="utf-8"?>'
+    + '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
+    + body
+    + '<DetailLevel>ReturnAll</DetailLevel>'
+    + '<IncludeItemSpecifics>false</IncludeItemSpecifics>'
+    + '</GetItemRequest>';
+}
+
+function summarizeGetItem(query, body, err){
+  var row = { query: String(query || ''), readOnly: true };
+  if(err){ row.error = err.message || String(err); return row; }
+  var xml = String(body || '');
+  var ack = xmlTag(xml, 'Ack');
+  if(ack && ack !== 'Success' && ack !== 'Warning'){
+    row.error = xmlTag(xml, 'ShortMessage') || xmlTag(xml, 'LongMessage') || ('GetItem ' + ack);
+    return row;
+  }
+  if(!xml){ row.error = 'Empty eBay response'; return row; }
+  var seller = xmlTag(xmlTag(xml, 'Seller'), 'UserID');
+  if(seller && seller.toLowerCase() !== XRT_EBAY_ACCOUNT){
+    row.error = 'Not on the XRT eBay account';
+    row.seller = seller;
+    return row;
+  }
+  var description = xmlTag(xml, 'Description');
+  row.itemId = xmlTag(xml, 'ItemID');
+  row.sku = xmlTag(xml, 'SKU');
+  row.title = xmlTag(xml, 'Title');
+  row.conditionId = xmlTag(xml, 'ConditionID');
+  row.conditionDisplayName = xmlTag(xml, 'ConditionDisplayName');
+  row.conditionDescription = xmlTag(xml, 'ConditionDescription');
+  row.hasUntestedWording = hasUntestedWording(description + ' ' + row.conditionDescription + ' ' + row.title);
+  return row;
+}
+
+function parseLookupIds(input){
+  var raw = [];
+  if(Array.isArray(input)) raw = input;
+  else if(input && Array.isArray(input.ids)) raw = input.ids;
+  else raw = String(input || '').split(/[\s,]+/);
+  var ids = [];
+  raw.forEach(function(item){
+    var s = cleanQuery(item);
+    if(s && ids.indexOf(s) < 0) ids.push(s);
+  });
+  return ids;
+}
+
+function runReadOnlyLookup(queries, options, callback){
+  options = options || {};
+  var max = options.max || LOOKUP_MAX;
+  var gap = (options.gapMs == null) ? 250 : options.gapMs;
+  var ids;
+  try { ids = parseLookupIds(queries); }
+  catch(e){ callback(e); return; }
+  if(!ids.length){ callback(null, { readOnly: true, wrote: false, account: XRT_EBAY_ACCOUNT, items: [] }); return; }
+  if(ids.length > max){ callback(new Error('Send at most ' + max + ' item ids or SKUs at a time.')); return; }
+  if(typeof options.getItem !== 'function'){ callback(new Error('eBay is not connected')); return; }
+  var items = [];
+  var i = 0;
+  function finish(){
+    callback(null, { readOnly: true, wrote: false, account: XRT_EBAY_ACCOUNT, count: items.length, items: items });
+  }
+  function step(){
+    if(i >= ids.length){ finish(); return; }
+    var q = ids[i++];
+    var target = (typeof options.resolve === 'function') ? (options.resolve(q) || {}) : {};
+    if(!target.itemId && !target.sku){
+      if(/^\d{10,15}$/.test(q)) target = { itemId: q, sku: '' };
+      else target = { itemId: '', sku: q };
+    }
+    target.query = q;
+    var xml = getItemReadXml(target);
+    if(!/<GetItemRequest\b/.test(xml) || /<(?:Revise\w*|EndItem|AddItem|RelistItem)Request\b/i.test(xml)){
+      items.push({ query: q, readOnly: true, error: 'Blocked a non-read request' });
+      step();
+      return;
+    }
+    var started = i;
+    options.getItem(xml, function(err, body){
+      var row = summarizeGetItem(q, body, err);
+      if(!row.itemId && target.itemId) row.itemId = String(target.itemId);
+      if(!row.sku && target.sku) row.sku = String(target.sku);
+      items.push(row);
+      if(started >= ids.length){ finish(); return; }
+      if(gap > 0 && typeof options.delay === 'function') options.delay(gap, step);
+      else if(gap > 0) setTimeout(step, gap);
+      else step();
+    });
+  }
+  step();
+}
+
+module.exports = {
+  XRT_EBAY_ACCOUNT: XRT_EBAY_ACCOUNT,
+  LOOKUP_MAX: LOOKUP_MAX,
+  classifyNotes: classifyNotes,
+  resolveCondition: resolveCondition,
+  hasUntestedWording: hasUntestedWording,
+  stripUntested: stripUntested,
+  stripUntestedHtml: stripUntestedHtml,
+  sealedConditionText: sealedConditionText,
+  ensureSealedTitle: ensureSealedTitle,
+  capTitle: capTitle,
+  applyToListing: applyToListing,
+  applyRecord: applyRecord,
+  publishConditionId: publishConditionId,
+  getItemReadXml: getItemReadXml,
+  summarizeGetItem: summarizeGetItem,
+  parseLookupIds: parseLookupIds,
+  runReadOnlyLookup: runReadOnlyLookup
+};
