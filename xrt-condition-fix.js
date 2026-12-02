@@ -162,26 +162,54 @@ function parseLiveItem(body, err){
     quantitySold: parseInt(xmlTag(selling, 'QuantitySold') || '0', 10) || 0,
     quantity: parseInt(xmlTag(xml, 'Quantity') || '0', 10) || 0,
     categoryId: xmlTag(primary, 'CategoryID') || '',
+    categoryName: xmlTag(primary, 'CategoryName') || '',
     seller: seller
   };
 }
 
+// One list for the stripper and the ready-check. A match in the proposed text
+// means the listing is not ready, so the stripper has to remove the same words.
+var TESTING_PATTERNS = [
+  /\buntested\b/i,
+  /\bnot tested\b/i,
+  /\bpowered on\b/i,
+  /\bpower-on\b/i,
+  /\bpower or functional\b/i,
+  /\bfunctional tests?\b/i,
+  /\bfunctional testing\b/i,
+  /\bfunctionality testing\b/i,
+  /\bfor functionality\b/i,
+  /\bfor testing\b/i,
+  /\bfurther testing\b/i,
+  /\btesting\b/i,
+  /\btested\b/i,
+  /\btests\b/i,
+  /\btest\b/i
+];
 function hasTestingLanguage(text){
-  var s = plain(text).toLowerCase();
+  var s = plain(text);
   if(!s) return false;
-  return /\buntested\b/.test(s)
-    || /\bnot tested\b/.test(s)
-    || /\b(?:has|have|had) not been tested\b/.test(s)
-    || /\b(?:hasn|haven|hadn)'t been tested\b/.test(s)
-    || /\bfunctional testing\b/.test(s)
-    || /\bfunctionality testing\b/.test(s)
-    || /\bfor functionality\b/.test(s)
-    || /\bno (?:power-on|further )?(?:or )?functional testing\b/.test(s)
-    || /\bno testing (?:was|has been) performed\b/.test(s)
-    || /\bnothing was tested\b/.test(s)
-    || /\btesting was not performed\b/.test(s)
-    || /\bnot been tested\b/.test(s)
-    || /\bwithout (?:any )?testing\b/.test(s);
+  for(var i = 0; i < TESTING_PATTERNS.length; i++){
+    if(TESTING_PATTERNS[i].test(s)) return true;
+  }
+  return false;
+}
+function isPackagingForTesting(text){
+  return /\bpackaging\b/i.test(text) && /\bfor testing\b/i.test(text);
+}
+function positiveWear(text){
+  var clauses = String(text || '').split(/\s*;\s*|\s+and\s+|[.!?]+/i);
+  var found = false;
+  clauses.forEach(function(clause){
+    var c = clause.toLowerCase();
+    if(!/\b(wear|damage|creases?|tears?|dents?|creased|dented|torn)\b/.test(c)) return;
+    if(/\b(no|not|without|n't)\b/.test(c) || /\bno (?:significant |visible |obvious )?(?:wear|damage|creases|tears|dents)\b/.test(c)){
+      if(/\b(minor|some|slight|small|light)\s+(tears?|dents?|creases?|wear|damage)\b/.test(c)) found = true;
+      return;
+    }
+    found = true;
+  });
+  return found;
 }
 function splitSentences(text){
   var src = String(text || '').replace(/\s+/g, ' ').trim();
@@ -195,30 +223,45 @@ function splitSentences(text){
   }
   return out;
 }
-function keepClause(clause){
-  var c = String(clause || '').replace(/\s+/g, ' ').trim();
-  if(!c) return '';
-  if(hasTestingLanguage(c)) return '';
-  if(/^(?:therefore|as the item is(?: factory-sealed)?)\.?$/i.test(c)) return '';
-  return c;
+function splitMixedClauses(sentence){
+  var splitters = [/\s*;\s*/, /\s*,\s+/, /\s+\band\b\s+/i];
+  var chunks = [String(sentence || '').trim()];
+  splitters.forEach(function(splitter){
+    var next = [];
+    chunks.forEach(function(chunk){
+      var bits = chunk.split(splitter).map(function(b){ return b.trim(); }).filter(Boolean);
+      if(bits.length < 2 || !bits.some(hasTestingLanguage)){ next.push(chunk); return; }
+      bits.forEach(function(b){ next.push(b); });
+    });
+    chunks = next;
+  });
+  return chunks;
 }
 function cleanSentence(sentence){
-  var parts = String(sentence || '').split(';');
+  var s = String(sentence || '').replace(/\s+/g, ' ').trim();
+  if(!s) return '';
+  if(isPackagingForTesting(s) && !/\bpower cord\b/i.test(s)) return '';
+  if(!hasTestingLanguage(s)){
+    if(!/[.!?]$/.test(s)) s += '.';
+    return s.replace(/\.{2,}/g, '.');
+  }
   var kept = [];
-  parts.forEach(function(part){
-    var bit = keepClause(part);
-    if(bit) kept.push(bit.replace(/[.;]+$/g, '').trim());
+  splitMixedClauses(s).forEach(function(chunk){
+    var c = chunk.replace(/^(?:and|but|therefore)\s+/i, '').replace(/[.;,]+$/g, '').trim();
+    if(!c || hasTestingLanguage(c) || isPackagingForTesting(c)) return;
+    if(/^(?:therefore|as the item is(?: factory-sealed)?)$/i.test(c)) return;
+    kept.push(c);
   });
   if(!kept.length) return '';
-  var text = kept.join('; ').replace(/\s+/g, ' ').trim();
-  if(!text || hasTestingLanguage(text)) return '';
+  var text = kept.join(', ').replace(/\s+/g, ' ').trim();
+  if(hasTestingLanguage(text) || isPackagingForTesting(text)) return '';
   if(!/[.!?]$/.test(text)) text += '.';
-  return text;
+  return text.replace(/\.{2,}/g, '.');
 }
 function dropTestingSentences(text){
   var src = String(text || '');
   if(!src) return src;
-  if(!hasTestingLanguage(src) && !/\.{2,}/.test(src)) return src;
+  if(!hasTestingLanguage(src) && !isPackagingForTesting(src) && !/\.{2,}/.test(src)) return src;
   var kept = [];
   splitSentences(src).forEach(function(sentence){
     var next = cleanSentence(sentence);
@@ -238,6 +281,10 @@ function stripTestingHtml(html){
     return lead + (cleaned ? (text.match(/^\s*/)[0] + cleaned + text.match(/\s*$/)[0]) : '');
   });
   s = s.replace(/<(p|li|div|span)\b[^>]*>\s*<\/\1>/gi, '');
+  s = s.replace(/<h[23]\b[^>]*>\s*Testing Notes\s*<\/h[23]>([\s\S]*?)(?=<h[23]\b|$)/gi, function(m, body){
+    if(hasTestingLanguage(body)) return m;
+    return body;
+  });
   s = s.replace(/<h[23]\b[^>]*>\s*Testing Notes\s*<\/h[23]>\s*(?:<(?:p|div|ul|li)\b[^>]*>\s*<\/(?:p|div|ul|li)>\s*)*(?=<h[23]\b|$)/gi, '');
   s = s.replace(/\.{2,}/g, '.');
   s = s.replace(/\s{2,}/g, ' ');
@@ -293,7 +340,7 @@ function conditionNote(existing, plan){
   } else if((plan && plan.sealTitle) || /\bsealed\b|\bnew old stock\b|\bnos\b/i.test(original)){
     if(!/\bsealed\b/i.test(blob)) bits.unshift('Factory sealed.');
     if(/\bnew old stock\b|\bnos\b/i.test(original) && !/\bnew old stock\b|\bnos\b/i.test(blob)) bits.push('New old stock.');
-    if(/\bwear\b/i.test(original) && !/shelf wear/i.test(blob)) bits.push('Box has shelf wear.');
+    if(positiveWear(original) && !positiveWear(blob)) bits.push('Box has shelf wear.');
   } else if(target === '1000' && !bits.length){
     bits = ['New.'];
   }
@@ -319,30 +366,55 @@ function readinessProblems(proposed, plan){
   if(/<[^>]+>/.test(String(proposed.conditionDescription || ''))) problems.push('The condition note contains HTML.');
   return problems;
 }
-function conditionIdsFromFeaturesXml(xml, categoryId){
+function idsInSlice(slice){
+  var ids = [];
+  var re = /<Condition\b[^>]*>([\s\S]*?)<\/Condition>/gi;
+  var m;
+  while((m = re.exec(String(slice || ''))) !== null){
+    var id = ((/<ID>\s*(\d+)\s*<\/ID>/i.exec(m[1]) || /<ConditionID>\s*(\d+)\s*<\/ConditionID>/i.exec(m[1]) || [])[1] || '');
+    if(id && ids.indexOf(id) < 0) ids.push(id);
+  }
+  return ids;
+}
+function categorySpans(xml){
+  var body = String(xml || '');
+  var re = /<CategoryID>\s*([^<]+?)\s*<\/CategoryID>/gi;
+  var spans = [];
+  var m;
+  while((m = re.exec(body)) !== null) spans.push({ id: String(m[1]).trim(), index: m.index });
+  return spans;
+}
+function readConditionFeatures(xml, categoryId){
   var body = String(xml || '');
   var wanted = String(categoryId || '').trim();
-  var blocks = body.match(/<Category\b[^>]*>[\s\S]*?<\/Category>/gi) || [];
+  var spans = categorySpans(body);
+  var found = false;
   var i;
-  for(i = 0; i < blocks.length; i++){
-    var id = xmlTag(blocks[i], 'CategoryID');
-    if(wanted && id !== wanted) continue;
-    var own = [];
-    var cv = xmlTag(blocks[i], 'ConditionValues');
-    (cv ? cv.match(/<Condition\b[^>]*>[\s\S]*?<\/Condition>/gi) || [] : []).forEach(function(block){
-      var cid = xmlTag(block, 'ID');
-      if(cid) own.push(cid);
-    });
-    if(own.length) return own;
+  for(i = 0; i < spans.length; i++){
+    if(wanted && spans[i].id !== wanted) continue;
+    found = true;
+    var end = (i + 1 < spans.length) ? spans[i + 1].index : body.length;
+    var siteAt = body.toLowerCase().indexOf('<sitedefaults');
+    if(siteAt > spans[i].index && siteAt < end) end = siteAt;
+    var slice = body.slice(spans[i].index, end);
+    var own = idsInSlice(slice);
+    if(own.length) return { ids: own, disabled: false, found: true };
+    var enabled = (/<ConditionEnabled>\s*([^<]+)\s*<\/ConditionEnabled>/i.exec(slice) || [])[1] || '';
+    if(/disabled|notapplicable|not applicable/i.test(enabled)) return { ids: [], disabled: true, found: true };
+    for(var p = i - 1; p >= 0; p--){
+      var parentEnd = spans[p + 1].index;
+      var parentIds = idsInSlice(body.slice(spans[p].index, parentEnd));
+      if(parentIds.length) return { ids: parentIds, disabled: false, found: true };
+    }
   }
   var site = xmlTag(body, 'SiteDefaults');
-  var siteCv = xmlTag(site, 'ConditionValues');
-  var inherited = [];
-  (siteCv ? siteCv.match(/<Condition\b[^>]*>[\s\S]*?<\/Condition>/gi) || [] : []).forEach(function(block){
-    var cid = xmlTag(block, 'ID');
-    if(cid && inherited.indexOf(cid) < 0) inherited.push(cid);
-  });
-  return inherited;
+  var inherited = idsInSlice(site);
+  if(!found && inherited.length) return { ids: inherited, disabled: false, found: false };
+  if(found && inherited.length) return { ids: inherited, disabled: false, found: true };
+  return { ids: [], disabled: false, found: found };
+}
+function conditionIdsFromFeaturesXml(xml, categoryId){
+  return readConditionFeatures(xml, categoryId).ids;
 }
 function listingClosed(live){
   var status = String(live.listingStatus || '').toLowerCase();
@@ -433,16 +505,24 @@ function buildPreview(plan, live, options){
   }
   var proposed = buildProposal(plan, live);
   var valid = options.validConditions;
+  var categoryLabel = 'Category ' + (live.categoryId || 'unknown') + (live.categoryName ? ' (' + live.categoryName + ')' : '');
+  if(options.conditionsDisabled){
+    row.proposed = proposed;
+    row.descriptionChange = sentenceDelta(live.description, proposed.description);
+    row.status = 'blocked';
+    row.note = categoryLabel + ' does not use item conditions on eBay, so condition ' + proposed.conditionId + ' will not be sent.';
+    return row;
+  }
   if(Array.isArray(valid) && valid.length && valid.map(String).indexOf(String(proposed.conditionId)) < 0){
     row.proposed = proposed;
     row.descriptionChange = sentenceDelta(live.description, proposed.description);
     row.status = 'blocked';
-    row.note = 'Category ' + (live.categoryId || '') + ' does not allow condition ' + proposed.conditionId
+    row.note = categoryLabel + ' does not allow condition ' + proposed.conditionId
       + ' (' + proposed.conditionName + '). Allowed: ' + valid.join(', ') + '. Nothing will be sent.';
     return row;
   }
   if(valid == null && options.validConditionsChecked){
-    row.note = 'The category condition list could not be read. Approving still sends this only if you tap approve.';
+    row.note = categoryLabel + ': ' + (options.lookupNote || 'eBay returned no ConditionValues.') + ' The category condition list could not be read.';
   }
   var titleSame = sameText(live.title, proposed.title);
   var condSame = String(live.conditionId || '') === String(proposed.conditionId);
@@ -557,6 +637,7 @@ module.exports = {
   readinessProblems: readinessProblems,
   stripTestingHtml: stripTestingHtml,
   conditionIdsFromFeaturesXml: conditionIdsFromFeaturesXml,
+  readConditionFeatures: readConditionFeatures,
   summarize: summarize,
   reviseXml: reviseXml,
   pageHtml: pageHtml,

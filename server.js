@@ -322,7 +322,8 @@ const EBAY_SCOPES = access.ebayScopes(process.env, [
   'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
   'https://api.ebay.com/oauth/api_scope/sell.marketing',
   'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
-  'https://api.ebay.com/oauth/api_scope/sell.finances'
+  'https://api.ebay.com/oauth/api_scope/sell.finances',
+  'https://api.ebay.com/oauth/api_scope/sell.metadata.readonly'
 ]);
 // Public base URL eBay uses to fetch our hosted photos for UploadSiteHostedPictures
 const EBAY_PHOTO_BASE = process.env.PUBLIC_BASE_URL || 'https://xrt-scanner.onrender.com';
@@ -2023,8 +2024,7 @@ function logConditionFix(row){
 // Read-only. A missing scope or empty answer leaves the preview warning in place.
 function getItemConditionPolicies(categoryId, token, callback){
   if(!categoryId || !token){ callback(null, []); return; }
-  var path = '/sell/metadata/v1/marketplace/EBAY_US/get_item_condition_policies?filter='
-    + encodeURIComponent('categoryIds:{' + categoryId + '}');
+  var path = '/sell/metadata/v1/marketplace/EBAY_US/get_item_condition_policies?filter=categoryIds:%7B' + encodeURIComponent(categoryId) + '%7D';
   var options = {
     hostname: EBAY_BASE.replace('https://', ''),
     path: path,
@@ -2039,11 +2039,11 @@ function getItemConditionPolicies(categoryId, token, callback){
     var d = ''; resp.on('data', function(c){ d += c; });
     resp.on('end', function(){
       if(resp.statusCode < 200 || resp.statusCode >= 300){
-        console.log('[CATEGORY] getItemConditionPolicies ' + categoryId + ' HTTP ' + resp.statusCode);
-        callback(null, []);
+        console.log('[CATEGORY] getItemConditionPolicies ' + categoryId + ' HTTP ' + resp.statusCode + ' ' + String(d).slice(0, 300));
+        callback(null, { ids: [], httpStatus: resp.statusCode, disabled: false });
         return;
       }
-      var body; try { body = JSON.parse(d); } catch(e){ callback(null, []); return; }
+      var body; try { body = JSON.parse(d); } catch(e){ callback(null, { ids: [], httpStatus: resp.statusCode, disabled: false }); return; }
       var policies = Array.isArray(body.itemConditionPolicies) ? body.itemConditionPolicies : [];
       var ids = [];
       policies.forEach(function(policy){
@@ -2053,10 +2053,10 @@ function getItemConditionPolicies(categoryId, token, callback){
         });
       });
       console.log('[CATEGORY] ' + categoryId + ' metadata conditions [' + ids.join(',') + ']');
-      callback(null, ids);
+      callback(null, { ids: ids, httpStatus: resp.statusCode, disabled: policies.length > 0 && ids.length === 0 });
     });
   });
-  req.on('error', function(e){ console.log('[CATEGORY] getItemConditionPolicies ' + categoryId + ' ' + e.message); callback(null, []); });
+  req.on('error', function(e){ console.log('[CATEGORY] getItemConditionPolicies ' + categoryId + ' ' + e.message); callback(null, { ids: [], httpStatus: 0, disabled: false }); });
   req.end();
 }
 // Read-only. GetItem, GetCategoryFeatures, and getItemConditionPolicies only. Never revises.
@@ -2086,13 +2086,18 @@ function readConditionFixPreview(callback, opts){
       });
       var map = {};
       var checked = {};
+      var lookupNote = {};
       var j = 0;
       function finish(){
         var items = lives.map(function(row){
           var cat = row.live && row.live.categoryId;
+          var info = cat ? map[cat] : null;
+          var ids = info && Array.isArray(info.ids) ? info.ids : null;
           return conditionFix.buildPreview(row.plan, row.live, {
-            validConditions: cat ? map[cat] : null,
-            validConditionsChecked: !!(cat && checked[cat])
+            validConditions: ids && ids.length ? ids : null,
+            validConditionsChecked: !!(cat && checked[cat]),
+            conditionsDisabled: !!(info && info.disabled),
+            lookupNote: cat ? (lookupNote[cat] || '') : ''
           });
         });
         if(!opts.hold) conditionFixBusy = false;
@@ -2103,15 +2108,33 @@ function readConditionFixPreview(callback, opts){
         var id = ids[j++];
         getCategoryFeatures(id, token, function(cErr, feat){
           var idsFromTrading = (!cErr && feat && feat.conditions && feat.conditions.length) ? feat.conditions : [];
-          if(idsFromTrading.length){
+          if(feat && feat.conditionEnabled === false){
             checked[id] = true;
-            map[id] = idsFromTrading;
+            map[id] = { ids: [], disabled: true };
+            lookupNote[id] = 'eBay says this category does not use item conditions.';
             setTimeout(nextCat, 200);
             return;
           }
-          getItemConditionPolicies(id, token, function(_mErr, metaIds){
+          if(idsFromTrading.length){
             checked[id] = true;
-            map[id] = (metaIds && metaIds.length) ? metaIds : null;
+            map[id] = { ids: idsFromTrading, disabled: false };
+            setTimeout(nextCat, 200);
+            return;
+          }
+          getItemConditionPolicies(id, token, function(_mErr, meta){
+            checked[id] = true;
+            meta = meta || {};
+            if(meta.ids && meta.ids.length){
+              map[id] = { ids: meta.ids, disabled: false };
+            } else if(meta.disabled){
+              map[id] = { ids: [], disabled: true };
+              lookupNote[id] = 'The metadata API returned this category with no item conditions.';
+            } else {
+              map[id] = { ids: [], disabled: false };
+              lookupNote[id] = 'GetCategoryFeatures returned no ConditionValues'
+                + (meta.httpStatus ? (' and the metadata API returned HTTP ' + meta.httpStatus) : ' and the metadata API returned none')
+                + '.';
+            }
             setTimeout(nextCat, 200);
           });
         });
@@ -8973,6 +8996,7 @@ function getCategoryFeatures(categoryId, token, callback){
     + '<CategoryID>' + xmlEscape(categoryId) + '</CategoryID>'
     + '<DetailLevel>ReturnAll</DetailLevel>'
     + '<FeatureID>ConditionValues</FeatureID>'
+    + '<ViewAllNodes>true</ViewAllNodes>'
     + '</GetCategoryFeaturesRequest>';
   ebayTradingCall('GetCategoryFeatures', xml, token, function(err, sc, body){
     if(err){ callback(err); return; }
@@ -8987,9 +9011,13 @@ function getCategoryFeatures(categoryId, token, callback){
       if(scope) return;
       if(String(parseXmlTag(blk, 'CategoryID') || '').trim() === String(categoryId).trim()) scope = blk;
     });
+    var parsedFeatures = conditionFix.readConditionFeatures(body, categoryId);
     if(!scope){
       console.log('[CATEGORY] ' + categoryId + ' — no matching <Category> block in GetCategoryFeatures response; conditions unknown');
-      if(ack === 'Success' || ack === 'Warning'){ callback(null, {leaf: null, conditions: [], unknown: true}); return; }
+      if(ack === 'Success' || ack === 'Warning'){
+        callback(null, {leaf: null, conditions: parsedFeatures.ids, conditionEnabled: parsedFeatures.disabled ? false : null, unknown: !parsedFeatures.ids.length});
+        return;
+      }
       callback(new Error('GetCategoryFeatures Ack=' + (ack || '?')));
       return;
     }
@@ -8997,14 +9025,15 @@ function getCategoryFeatures(categoryId, token, callback){
     var cvBlock = parseXmlTag(scope, 'ConditionValues') || '';
     var ids = parseXmlAll(cvBlock, 'Condition').map(function(c){ return (parseXmlTag(c, 'ID') || '').trim(); }).filter(Boolean);
     if(!ids.length){
-      var inherited = conditionFix.conditionIdsFromFeaturesXml(body, categoryId);
+      var inherited = parsedFeatures.ids;
       if(inherited.length){
         ids = inherited;
         console.log('[CATEGORY] ' + categoryId + ' using inherited ConditionValues [' + ids.join(',') + ']');
       }
     }
-    console.log('[CATEGORY] ' + categoryId + ' leaf=' + leaf + ' validConditions=[' + ids.join(',') + ']');
-    if(ack === 'Success' || ack === 'Warning'){ callback(null, {leaf: leaf, conditions: ids}); return; }
+    var conditionEnabled = parsedFeatures.disabled ? false : (ids.length ? true : null);
+    console.log('[CATEGORY] ' + categoryId + ' leaf=' + leaf + ' validConditions=[' + ids.join(',') + '] enabled=' + conditionEnabled);
+    if(ack === 'Success' || ack === 'Warning'){ callback(null, {leaf: leaf, conditions: ids, conditionEnabled: conditionEnabled}); return; }
     callback(new Error('GetCategoryFeatures Ack=' + (ack || '?')));
   });
 }

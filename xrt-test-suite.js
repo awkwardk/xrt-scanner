@@ -287,7 +287,7 @@ test('0 suggestions treated as a failed attempt (not a crash)', has("if(!suggest
 test('logs the exact Taxonomy response for diagnosis', has("console.log('[CATEGORY] Taxonomy get_category_suggestions \"' + query + '\" -> HTTP ' + resp.statusCode + ': ' + (d ? d.slice(0, 500) : '(empty body)'));"));
 test('Suggested category stored',      has('ebay_category_id') && has('ebay_category_name'));
 test('183446 fallback path',           has('function fallbackCategory(') && has('falling back to 183446'));
-test('GetCategoryFeatures leaf parse', has("parseXmlTag(scope, 'LeafCategory')") && has("parseXmlTag(scope, 'ConditionValues')") && has('callback(null, {leaf: leaf, conditions: ids});'));
+test('GetCategoryFeatures leaf parse', has("parseXmlTag(scope, 'LeafCategory')") && has("parseXmlTag(scope, 'ConditionValues')") && has('callback(null, {leaf: leaf, conditions: ids, conditionEnabled: conditionEnabled});'));
 // Taxonomy suggestions are already leaf-guaranteed, so trySuggestedLeaf no longer iterates/rejects
 // candidates — it fetches conditions for the one suggestion and trusts it even if that lookup fails.
 test('trySuggestedLeaf trusts the Taxonomy suggestion unconditionally', has('if(fErr){ console.log(\'[CATEGORY] GetCategoryFeatures failed for Taxonomy-suggested category \' + cat.category_id + \' (\' + cat.category_name + \') — using it anyway: \' + fErr.message); }'));
@@ -2610,7 +2610,7 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
     conditionDescription: 'Untested. Box has wear.',
     description: '<p>New old stock. Box has wear. No functionality testing was performed.</p>'
   }), { validConditions: ['1000', '3000', '7000'] });
-  test('a sealed toner moves to New and the condition note mentions shelf wear', wear.sendable === true && wear.proposed.conditionId === '1000' && /Factory sealed/.test(wear.proposed.conditionDescription) && /Box has shelf wear/.test(wear.proposed.conditionDescription) && /\bSealed\b/.test(wear.proposed.title) && !policy.hasUntestedWording(wear.proposed.description));
+  test('a sealed toner moves to New and keeps the wear that was written', wear.sendable === true && wear.proposed.conditionId === '1000' && /Factory sealed/.test(wear.proposed.conditionDescription) && /Box has wear/.test(wear.proposed.conditionDescription) && /\bSealed\b/.test(wear.proposed.title) && !/Box has shelf wear/.test(wear.proposed.conditionDescription) && !policy.hasUntestedWording(wear.proposed.description));
 
   var openPlan = fix.planByItemId('800751911647');
   var open = fix.buildPreview(openPlan, live({
@@ -2618,7 +2618,7 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
     conditionDescription: 'New, unused and untested.',
     description: '<p>New open box. No testing was performed. Fan is included.</p>'
   }), { validConditions: ['1000', '1500', '3000'] });
-  test('open box becomes New other without Sealed or untested wording', open.sendable === true && open.proposed.conditionId === '1500' && !/\bsealed\b/i.test(open.proposed.title) && /open box/i.test(open.proposed.conditionDescription) && !policy.hasUntestedWording(open.proposed.description) && /Fan is included/.test(open.proposed.description));
+  test('open box becomes New other without Sealed or untested wording', open.sendable === true && open.proposed.conditionId === '1500' && !/\bsealed\b/i.test(open.proposed.title) && /open box/i.test(open.proposed.description) && !/untested/i.test(open.proposed.conditionDescription) && /Fan is included/.test(open.proposed.description));
 
   var done = fix.buildPreview(sealedPlan, live({ title: 'HP Toner Sealed', conditionDescription: 'Factory sealed.', description: '<p>Factory sealed.</p>' }), { validConditions: ['1000'] });
   test('a listing already fixed by hand is not sent again', done.sendable === false && done.status === 'already_ok');
@@ -2692,7 +2692,7 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   var d1832 = descOf('800741233179', '<h3>Testing Notes</h3><p>This item is new and unopened, therefore no testing was performed.</p><h3>Overview</h3><p>Paul Mitchell rod.</p>');
   var d2404 = descOf('800826184289', '<p>The cartridge is in its original packaging. No power-on or functional testing was performed as the item is factory-sealed.</p>');
   var d2969 = descOf('800906217322'.replace('800906217322', '800796761723'), '<p>Ships in original packaging; therefore no further functional testing has been conducted.</p><h3>Specifications</h3><p>Brand: Cable</p>');
-  test('1832 removes the testing sentence and the empty Testing Notes heading', /Paul Mitchell rod/.test(d1832) && !/therefore/.test(d1832) && !/Testing Notes/.test(d1832) && !/no testing/i.test(d1832));
+  test('1832 removes the testing clause and keeps the unopened fact', /Paul Mitchell rod/.test(d1832) && /new and unopened/.test(d1832) && !/therefore/.test(d1832) && !/testing/i.test(d1832));
   test('2404 keeps the packaging sentence and drops the testing sentence', /original packaging/.test(d2404) && !/functional testing/.test(d2404) && !/factory-sealed/.test(d2404) && !/as the item/.test(d2404));
   test('2969 keeps the specs block and does not mash sentences into it', /Ships in original packaging/.test(d2969) && /<h3>Specifications<\/h3>/.test(d2969) && /Brand: Cable/.test(d2969) && !/therefore/.test(d2969) && !/functional testing/.test(d2969));
 
@@ -2714,7 +2714,38 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   var specificXml = '<GetCategoryFeaturesResponse><Ack>Success</Ack><SiteDefaults><ConditionValues><Condition><ID>7000</ID></Condition></ConditionValues></SiteDefaults><Category><CategoryID>16204</CategoryID><ConditionValues><Condition><ID>1000</ID></Condition><Condition><ID>1500</ID></Condition></ConditionValues></Category></GetCategoryFeaturesResponse>';
   test('a category with no own condition list inherits the site values', fix.conditionIdsFromFeaturesXml(inheritedXml, '16204').join(',') === '1000,3000,7000');
   test('a category condition list beats the site defaults', fix.conditionIdsFromFeaturesXml(specificXml, '16204').join(',') === '1000,1500');
-  test('the preview asks the metadata API when Trading has no conditions', exFn('readConditionFixPreview').indexOf('getItemConditionPolicies') > 0 && exFn('getCategoryFeatures').indexOf('conditionIdsFromFeaturesXml') > 0);
+  test('the preview asks the metadata API when Trading has no conditions', exFn('readConditionFixPreview').indexOf('getItemConditionPolicies') > 0 && exFn('getCategoryFeatures').indexOf('readConditionFeatures') > 0);
+
+  function phraseRow(itemId, html, note){
+    var plan = fix.planByItemId(itemId);
+    return fix.buildPreview(plan, live({
+      itemId: itemId,
+      sku: plan.sku + '-A1',
+      title: plan.sealTitle ? 'Sample Product New Old Stock' : 'Sample Product',
+      conditionId: plan.seen === 'used' ? '3000' : (plan.seen === '7000' ? '7000' : (plan.seen === 'blank' ? '' : '1000')),
+      conditionDescription: note || 'In the box.',
+      description: html
+    }), { validConditions: ['1000', '1500', '3000', '7000'] });
+  }
+  var live1846 = phraseRow('800751911647', '<p>No further testing was performed.</p><p>Open box.</p>', 'Open box.');
+  var live1894 = phraseRow('800832111205', '<p>The unit has not been powered on or tested.</p><p>It is new.</p>');
+  var live2739 = phraseRow('800647126203', '<p>The item has not been removed from its packaging for testing. No power or functional tests were performed.</p><p>Sealed in the original packaging.</p>', 'Sealed. There is no visible wear or damage.');
+  var live2947 = phraseRow('800780702241', '<p>This has not been powered on or tested.</p>');
+  var live3061 = phraseRow('800878652411', '<p>These have not been powered on or tested.</p>');
+  var live2396 = phraseRow('800843157426', '<p>The packaging shows no significant wear.</p>', 'The packaging shows no significant wear.');
+  var live1942 = phraseRow('800883692117', '<p>No power cord is included and no power or functional tests were performed.</p>', 'New old stock, sealed. There are some scuffs.');
+  function clean(row){ return fix.stripTestingHtml(row.proposed.description); }
+  test('1846 drops No further testing was performed', live1846.sendable === true && !/further testing/i.test(clean(live1846)) && !fix.readinessProblems(live1846.proposed, fix.planByItemId('800751911647')).length && /Open box/.test(clean(live1846)));
+  test('1894 drops has not been powered on or tested', live1894.sendable === true && !/powered on|tested/i.test(clean(live1894)) && /It is new/.test(clean(live1894)));
+  test('2739 drops the packaging-for-testing sentence and the power-test sentence', live2739.sendable === true && !/for testing|functional tests|powered on/i.test(clean(live2739)) && /original packaging/.test(clean(live2739)) && !/Box has shelf wear/.test(live2739.proposed.conditionDescription) && /no visible wear or damage/.test(live2739.proposed.conditionDescription));
+  test('2947 and 3061 drop powered-on or tested', !/powered on|tested/i.test(clean(live2947) + clean(live3061)) && live2947.sendable === true && live3061.sendable === true);
+  test('2396 does not invent shelf wear when the note says no wear', !/Box has shelf wear/.test(live2396.proposed.conditionDescription) && /no significant wear/.test(live2396.proposed.conditionDescription));
+  test('1942 keeps No power cord is included', /No power cord is included/.test(clean(live1942)) && !/functional tests/i.test(clean(live1942)));
+  test('the gate flags the same phrases the stripper removes', fix.readinessProblems({ title: 'Fine Sealed', conditionDescription: 'Fine.', description: '<p>No further testing was performed.</p>' }, { sealTitle: true }).some(function(p){ return /testing language/.test(p); }) && fix.readinessProblems(live1846.proposed, fix.planByItemId('800751911647')).length === 0);
+  var nestedXml = '<GetCategoryFeaturesResponse><Category><CategoryID>99</CategoryID><Category><CategoryID>16204</CategoryID><ConditionValues><Condition><ID>1000</ID></Condition><Condition><ID>3000</ID></Condition></ConditionValues></Category></Category></GetCategoryFeaturesResponse>';
+  var disabledXml = '<GetCategoryFeaturesResponse><Category><CategoryID>555</CategoryID><ConditionEnabled>Disabled</ConditionEnabled></Category><SiteDefaults><ConditionValues><Condition><ID>1000</ID></Condition></ConditionValues></SiteDefaults></GetCategoryFeaturesResponse>';
+  test('nested category condition values are still found', fix.conditionIdsFromFeaturesXml(nestedXml, '16204').join(',') === '1000,3000');
+  test('a category with conditions disabled does not inherit site defaults', fix.readConditionFeatures(disabledXml, '555').disabled === true && fix.readConditionFeatures(disabledXml, '555').ids.length === 0);
   test('the phone page has per-item and approve-all buttons', /Approve this listing/.test(fix.pageHtml(fix.summarize([roomyRow]))) && /Approve all/.test(fix.pageHtml(fix.summarize([roomyRow]))) && /Back to listings/.test(fix.pageHtml(fix.summarize([roomyRow]))));
 
   test('plain SKU 1830 matches 1830-G5 and not 18301', (function(){
