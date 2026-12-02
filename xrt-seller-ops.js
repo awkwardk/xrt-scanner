@@ -1,6 +1,8 @@
 'use strict';
 // Seller tools: best-offer auto-accept, stale stock, orders, markdown drafts,
-// payouts, and promoted-listing suggestions. No network here.
+// payouts, promoted-listing suggestions, and a read-only multi-quantity
+// shipping check. No network here — callers pass in a client.
+// The shipping check only reads GetMyeBaySelling, GetItem, and GetItemShipping.
 // Snapshot restore is the disk exception: it reads one pre-clear tar and writes
 // only items/3096-3106. Nothing in this file turns a draft into a live sale.
 
@@ -890,6 +892,7 @@ function toolsNav(role){
   return '<div style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px;">'
     + link('/orders', 'Orders')
     + link('/stale-stock', 'Stale stock')
+    + link('/ship-check', 'Shipping check')
     + link('/markdown', 'Markdowns')
     + link('/payouts', 'Payouts')
     + link('/promoted', 'Promoted')
@@ -920,7 +923,7 @@ function settingsPageHtml(settings, role, run){
   }).join('');
   var overs = Object.keys(s.item_overrides).map(function(id){ return id + ' ' + s.item_overrides[id]; }).join('\n');
   var form = role !== 'admin'
-    ? '<p><strong>Only Kendall can change these numbers.</strong> You can still open Orders, Stale stock, Markdowns, Payouts, and Promoted.</p>'
+    ? '<p><strong>Only Kendall can change these numbers.</strong> You can still open Orders, Stale stock, Shipping check, Markdowns, Payouts, and Promoted.</p>'
     : '<form id="settingsForm">'
       + '<p><label>Auto-accept offers at or above this percent of the Buy It Now price<br><input name="best_offer_accept_pct" value="' + s.best_offer_accept_pct + '" style="padding:10px;width:120px;font-size:16px;"> %</label></p>'
       + '<p>Offers below that still come in, so you can counter. This app does not set an auto-decline price. If Best Offer is off on a Seller Hub listing, saving turns Best Offer on and sets the auto-accept price.</p>'
@@ -1112,6 +1115,13 @@ function rehearse(now){
   return out;
 }
 
+var DIM_DIVISOR = 139;
+var USPS_DIM_CU_IN = 1728;
+var SHIP_GAP_LB = 1;
+var SHIP_GAP_DOLLARS = 2;
+var DEFAULT_SHIP_ZIP = '10001';
+var SHIP_FIX_TEXT = 'Use a flat rate plus a charge for each extra item, or relist them as one lot in the real combined box, or limit each buyer to one. This check does not change the listing.';
+
 module.exports = {
   MARKDOWN_PERCENTS: MARKDOWN_PERCENTS,
   defaultSettings: defaultSettings,
@@ -1180,7 +1190,27 @@ module.exports = {
   directoryUsage: directoryUsage,
   cleanupLogLine: cleanupLogLine,
   cleanHostedPhotos: cleanHostedPhotos,
-  notePhotosCleaned: notePhotosCleaned
+  notePhotosCleaned: notePhotosCleaned,
+  DIM_DIVISOR: DIM_DIVISOR,
+  USPS_DIM_CU_IN: USPS_DIM_CU_IN,
+  SHIP_GAP_LB: SHIP_GAP_LB,
+  SHIP_GAP_DOLLARS: SHIP_GAP_DOLLARS,
+  DEFAULT_SHIP_ZIP: DEFAULT_SHIP_ZIP,
+  shipCostForPounds: shipCostForPounds,
+  shipCheckZip: shipCheckZip,
+  packBoxes: packBoxes,
+  billableFor: billableFor,
+  carrierFor: carrierFor,
+  domesticShipMode: domesticShipMode,
+  shipCheckQuantities: shipCheckQuantities,
+  packageFromRecord: packageFromRecord,
+  parseShipGetItem: parseShipGetItem,
+  parseItemShippingCost: parseItemShippingCost,
+  evaluateShipListing: evaluateShipListing,
+  shipGetItemXml: shipGetItemXml,
+  shipGetRateXml: shipGetRateXml,
+  pullShipCheck: pullShipCheck,
+  shipCheckPageHtml: shipCheckPageHtml
 };
 
 function photoRepairSkuList(records, now){
@@ -1463,4 +1493,606 @@ function notePhotosCleaned(record, count, bytes, when){
   copy.photos_cleaned_count = count;
   copy.photos_cleaned_bytes = bytes;
   return copy;
+}
+
+// Multi-quantity shipping check.
+// eBay calculated shipping multiplies the listing weight by the quantity and
+// keeps the one-item box (KB 1758 / 764). A real combined box is larger, so
+// dimensional weight can exceed what the buyer is charged.
+// FedEx and UPS apply divisor 139 on every box. USPS applies it only when the
+// volume is over 1,728 cubic inches. Billable weight is the greater of the
+// actual weight and that dimensional weight, rounded up to the next pound.
+function shipCostForPounds(lbs){
+  var cost = 8 + Math.max(0, Number(lbs) || 0) * 0.8;
+  return Math.round(cost * 100) / 100;
+}
+function shipCheckZip(value){
+  var z = String(value == null ? '' : value).replace(/\D/g, '');
+  if(z.length >= 9) return z.slice(0, 5);
+  if(z.length === 5) return z;
+  return DEFAULT_SHIP_ZIP;
+}
+function shipRound(n){
+  return Math.round(Number(n) * 100) / 100;
+}
+function ceilLb(n){
+  if(!(n > 0)) return 0;
+  return Math.ceil(Math.round(Number(n) * 1000) / 1000);
+}
+function lbText(n){
+  if(n == null || n === '' || isNaN(Number(n))) return '—';
+  var x = Number(n);
+  if(Math.abs(x - Math.round(x)) < 0.05) return String(Math.round(x));
+  return x.toFixed(1);
+}
+function xmlBlock(xml, name){
+  var m = String(xml || '').match(new RegExp('<' + name + '\\b[^>]*>([\\s\\S]*?)</' + name + '>'));
+  return m ? m[1] : '';
+}
+function xmlBlocks(xml, name){
+  var re = new RegExp('<' + name + '\\b[^>]*>[\\s\\S]*?</' + name + '>', 'g');
+  return String(xml || '').match(re) || [];
+}
+function policyNameForId(id){
+  id = String(id || '').replace(/\D/g, '');
+  if(id === '272434338015') return 'FedEx 6lbs or more';
+  if(id === '272360974015') return 'Heavy Calculated';
+  if(id === '272423749015') return 'GA 6lbs or less';
+  return '';
+}
+function packBoxes(length, width, height, count){
+  var n = parseInt(count, 10) || 1;
+  if(n < 1) n = 1;
+  var dims = [Number(length) || 0, Number(width) || 0, Number(height) || 0].sort(function(a, b){ return b - a; });
+  var best = null;
+  function consider(l, w, h, slots){
+    if(!(l > 0) || !(w > 0) || !(h > 0)) return;
+    var sides = [l, w, h].sort(function(a, b){ return b - a; });
+    var volume = sides[0] * sides[1] * sides[2];
+    var longest = sides[0];
+    var waste = slots - n;
+    var better = !best
+      || volume < best.volume - 1e-6
+      || (Math.abs(volume - best.volume) < 1e-6 && longest < best.longest - 1e-6)
+      || (Math.abs(volume - best.volume) < 1e-6 && Math.abs(longest - best.longest) < 1e-6 && waste < best.waste);
+    if(!better) return;
+    best = {
+      length: shipRound(sides[0]),
+      width: shipRound(sides[1]),
+      height: shipRound(sides[2]),
+      volume: shipRound(volume),
+      longest: longest,
+      waste: waste
+    };
+  }
+  if(n > 200){
+    consider(dims[0], dims[1], dims[2] * n, n);
+    return best;
+  }
+  var a, b;
+  for(a = 1; a <= n; a++){
+    for(b = 1; a * b <= n; b++){
+      var c = Math.ceil(n / (a * b));
+      if(a * b * c < n) continue;
+      var counts = [a, b, c];
+      [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]].forEach(function(p){
+        consider(dims[0] * counts[p[0]], dims[1] * counts[p[1]], dims[2] * counts[p[2]], a * b * c);
+      });
+    }
+  }
+  return best || { length: 0, width: 0, height: 0, volume: 0, longest: 0, waste: 0 };
+}
+function billableFor(actualLb, length, width, height, carrier){
+  var volume = (Number(length) || 0) * (Number(width) || 0) * (Number(height) || 0);
+  var dim = volume > 0 ? volume / DIM_DIVISOR : 0;
+  var applies = carrier === 'usps' ? volume > USPS_DIM_CU_IN : volume > 0;
+  var raw = Math.max(Number(actualLb) || 0, applies ? dim : 0);
+  return {
+    actual_lb: shipRound(actualLb),
+    dim_lb: shipRound(dim),
+    dim_applies: !!applies,
+    volume: shipRound(volume),
+    billable_lb: ceilLb(raw)
+  };
+}
+function carrierFor(item){
+  item = item || {};
+  var id = String(item.policyId || '').replace(/\D/g, '');
+  var blob = [item.policyName, item.service, item.shippingService, policyNameForId(id)].join(' ').toLowerCase();
+  if(id === '272434338015' || id === '272360974015' || /fedex|ups/.test(blob)) return 'parcel';
+  if(id === '272423749015' || /\bga\b|ground advantage|usps|postal|priority mail|first class|6lbs or less/.test(blob)) return 'usps';
+  return 'parcel';
+}
+function domesticShipMode(item){
+  item = item || {};
+  var t = String(item.shippingType || '');
+  if(/FlatDomesticCalculated/i.test(t)) return 'flat';
+  if(/Calculated/i.test(t)) return 'calculated';
+  if(/Flat/i.test(t)) return 'flat';
+  if(/Freight|Pickup|LocalPickup/i.test(t)) return 'freight';
+  if(/^Free$/i.test(t) || /FreeShipping/i.test(t)) return 'free';
+  var policy = String(item.policyName || policyNameForId(item.policyId) || '');
+  if(/fedex|calculated|ground advantage|\bga\b|6lbs or less/i.test(policy)) return 'calculated';
+  if(item.flatCost != null && item.additionalCost != null) return 'flat';
+  return 'calculated';
+}
+function shipCheckQuantities(quantity){
+  var qty = parseInt(quantity, 10) || 0;
+  var list = [];
+  [2, 3, qty].forEach(function(n){
+    if(n >= 2 && n <= qty && list.indexOf(n) < 0) list.push(n);
+  });
+  return list;
+}
+function packageFromRecord(rec){
+  rec = rec || {};
+  var listing = rec.listing || {};
+  var tier = rec.shipping_tier || {};
+  var mp = rec.manual_package || {};
+  var lbs = parseFloat(mp.lbs) || 0;
+  var oz = parseFloat(mp.oz) || 0;
+  var weightLb = 0;
+  var length = parseFloat(mp.length) || 0;
+  var width = parseFloat(mp.width) || 0;
+  var height = parseFloat(mp.height) || 0;
+  if(lbs > 0 || oz > 0) weightLb = lbs + oz / 16;
+  if(!(weightLb > 0) && ((parseFloat(tier.finalLbs) || 0) > 0 || (parseFloat(tier.finalOz) || 0) > 0)){
+    weightLb = (parseFloat(tier.finalLbs) || 0) + (parseFloat(tier.finalOz) || 0) / 16;
+  }
+  if(!(weightLb > 0)){
+    var w = parseFloat(listing.listed_weight) || 0;
+    var unit = String(listing.listed_weight_unit || 'oz').toLowerCase();
+    if(w > 0) weightLb = unit.indexOf('lb') >= 0 ? w : w / 16;
+  }
+  if(!(length > 0 && width > 0 && height > 0)){
+    var box = listing.box_dimensions || listing.selected_box || tier.boxSize || '';
+    var parts = String(box).split(/x/i).map(function(s){ return parseFloat(s); });
+    if(parts.length === 3 && parts[0] > 0 && parts[1] > 0 && parts[2] > 0){
+      length = parts[0]; width = parts[1]; height = parts[2];
+    }
+  }
+  return {
+    weightLb: weightLb > 0 ? weightLb : 0,
+    length: length > 0 ? length : 0,
+    width: width > 0 ? width : 0,
+    height: height > 0 ? height : 0,
+    policyName: listing.shipping_policy || '',
+    policyId: String(listing.shipping_profile_id || tier.shippingPolicyId || '')
+  };
+}
+function weightLbFromBlock(blockXml){
+  if(!blockXml) return 0;
+  var major = tag(blockXml, 'WeightMajor');
+  var minor = tag(blockXml, 'WeightMinor');
+  if(major === '' && minor === '') return 0;
+  return (parseFloat(major) || 0) + (parseFloat(minor) || 0) / 16;
+}
+function parseShipGetItem(xml){
+  var text = String(xml || '');
+  var ack = tag(text, 'Ack');
+  if(ack && ack !== 'Success' && ack !== 'Warning'){
+    return { error: tag(text, 'ShortMessage') || 'eBay did not return this listing' };
+  }
+  var pkg = xmlBlock(text, 'ShippingPackageDetails');
+  var rate = xmlBlock(text, 'CalculatedShippingRate');
+  var weightLb = weightLbFromBlock(pkg);
+  if(!(weightLb > 0)) weightLb = weightLbFromBlock(rate);
+  var details = xmlBlock(text, 'ShippingDetails');
+  var options = xmlBlocks(details || text, 'ShippingServiceOptions');
+  var chosen = null;
+  options.forEach(function(opt){
+    var pri = parseInt(tag(opt, 'ShippingServicePriority'), 10);
+    if(!pri) pri = 99;
+    if(!chosen || pri < chosen.pri) chosen = { pri: pri, xml: opt };
+  });
+  var optXml = chosen ? chosen.xml : '';
+  var flatRaw = tag(optXml, 'ShippingServiceCost');
+  var addRaw = tag(optXml, 'ShippingServiceAdditionalCost');
+  var profile = xmlBlock(text, 'SellerShippingProfile');
+  var policyId = tag(profile, 'ShippingProfileID');
+  var policyName = tag(profile, 'ShippingProfileName') || policyNameForId(policyId);
+  return {
+    itemId: tag(text, 'ItemID'),
+    title: tag(text, 'Title'),
+    sku: tag(text, 'SKU'),
+    weightLb: weightLb > 0 ? weightLb : 0,
+    length: parseFloat(tag(pkg, 'PackageLength')) || 0,
+    width: parseFloat(tag(pkg, 'PackageWidth')) || 0,
+    height: parseFloat(tag(pkg, 'PackageDepth')) || 0,
+    shippingType: tag(details, 'ShippingType') || tag(text, 'ShippingType'),
+    policyId: policyId,
+    policyName: policyName,
+    service: tag(optXml, 'ShippingService'),
+    flatCost: flatRaw === '' ? null : (parseFloat(flatRaw) || 0),
+    additionalCost: addRaw === '' ? null : (parseFloat(addRaw) || 0)
+  };
+}
+function parseItemShippingCost(xml){
+  var text = String(xml || '');
+  var ack = tag(text, 'Ack');
+  if(ack && ack !== 'Success' && ack !== 'Warning') return null;
+  var options = xmlBlocks(text, 'ShippingServiceOptions');
+  var best = null;
+  options.forEach(function(opt){
+    var raw = tag(opt, 'ShippingServiceCost');
+    if(raw === '') return;
+    var cost = parseFloat(raw);
+    if(!(cost >= 0) || isNaN(cost)) return;
+    var pri = parseInt(tag(opt, 'ShippingServicePriority'), 10) || 99;
+    if(!best || pri < best.pri) best = { cost: Math.round(cost * 100) / 100, pri: pri };
+  });
+  return best ? best.cost : null;
+}
+function shipFixText(rows){
+  var flagged = (rows || []).filter(function(r){ return r.flag; });
+  if(!flagged.length) return '';
+  var smallest = flagged[0].qty;
+  flagged.forEach(function(r){ if(r.qty < smallest) smallest = r.qty; });
+  var lead = smallest <= 2
+    ? 'Even two of these cost more to ship than the buyer is charged. '
+    : ('A buyer who takes ' + smallest + ' or more costs more to ship than they are charged. ');
+  return lead + SHIP_FIX_TEXT;
+}
+function evaluateShipQuantity(item, qty, mode, carrier, chargedDollars){
+  var actual = item.weightLb * qty;
+  var charged = billableFor(actual, item.length, item.width, item.height, carrier);
+  var packed = packBoxes(item.length, item.width, item.height, qty);
+  var real = billableFor(actual, packed.length, packed.width, packed.height, carrier);
+  var gapLb = real.billable_lb - charged.billable_lb;
+  var row = {
+    qty: qty,
+    box: { length: packed.length, width: packed.width, height: packed.height, volume: packed.volume },
+    charged_lb: charged.billable_lb,
+    real_lb: real.billable_lb,
+    gap_lb: gapLb,
+    dim_applies: real.dim_applies,
+    charged_dim_lb: charged.dim_lb,
+    real_dim_lb: real.dim_lb,
+    compare: 'lb',
+    charged_dollars: null,
+    real_dollars: null,
+    gap_dollars: null,
+    rough: false,
+    flag: false
+  };
+  if(mode === 'flat'){
+    var chargedMoney = chargedDollars != null ? chargedDollars : null;
+    if(chargedMoney == null && item.flatCost != null && item.additionalCost != null){
+      chargedMoney = Math.round((Number(item.flatCost) + Number(item.additionalCost) * (qty - 1)) * 100) / 100;
+    }
+    if(chargedMoney == null){
+      row.missing_rate = true;
+      row.flag = false;
+      return row;
+    }
+    var realMoney = shipCostForPounds(real.billable_lb);
+    row.compare = 'dollars';
+    row.rough = true;
+    row.charged_dollars = Math.round(chargedMoney * 100) / 100;
+    row.real_dollars = realMoney;
+    row.gap_dollars = Math.round((realMoney - row.charged_dollars) * 100) / 100;
+    row.flag = row.gap_dollars > SHIP_GAP_DOLLARS;
+    return row;
+  }
+  if(chargedDollars != null && chargedDollars >= 0){
+    var extra = Math.round((shipCostForPounds(real.billable_lb) - shipCostForPounds(charged.billable_lb)) * 100) / 100;
+    row.compare = 'dollars';
+    row.rough = true;
+    row.charged_dollars = Math.round(chargedDollars * 100) / 100;
+    row.real_dollars = Math.round((row.charged_dollars + extra) * 100) / 100;
+    row.gap_dollars = extra;
+  }
+  row.flag = gapLb > SHIP_GAP_LB;
+  return row;
+}
+function evaluateShipListing(item, opts){
+  item = item || {};
+  opts = opts || {};
+  var quotes = opts.quotes || {};
+  var qty = parseInt(item.quantity, 10) || 0;
+  var base = {
+    itemId: String(item.itemId || ''),
+    sku: String(item.sku || ''),
+    title: String(item.title || ''),
+    quantity: qty,
+    status: 'ok',
+    flagged: false,
+    carrier: '',
+    shipping_type: String(item.shippingType || ''),
+    policy_name: String(item.policyName || policyNameForId(item.policyId) || ''),
+    service: String(item.service || ''),
+    unit: {
+      lb: item.weightLb > 0 ? Math.round(item.weightLb * 1000) / 1000 : null,
+      length: item.length > 0 ? item.length : null,
+      width: item.width > 0 ? item.width : null,
+      height: item.height > 0 ? item.height : null
+    },
+    rows: [],
+    suggestion: '',
+    note: ''
+  };
+  if(!(qty > 1)){
+    base.note = 'Quantity is 1, so one box is the whole order.';
+    return base;
+  }
+  var missing = [];
+  if(!(item.weightLb > 0)) missing.push('weight');
+  if(!(item.length > 0 && item.width > 0 && item.height > 0)) missing.push('dimensions');
+  if(missing.length){
+    base.status = 'cant_check';
+    base.missing = missing;
+    base.note = "Can't check: no " + missing.join(' or ') + ' on this listing.';
+    if(item.storedNote) base.note = item.storedNote + ' ' + base.note;
+    base.suggestion = 'Add the weight and the box size, then run this check again. This check does not change the listing.';
+    return base;
+  }
+  var mode = domesticShipMode(item);
+  var carrier = carrierFor(item);
+  base.carrier = carrier;
+  base.mode = mode;
+  var notes = [];
+  if(item.storedNote) notes.push(item.storedNote);
+  if(!item.shippingType && !item.policyName && !item.policyId && item.flatCost == null){
+    notes.push('Shipping type was not on the listing, so this uses the calculated-shipping comparison.');
+  }
+  if(mode === 'freight'){
+    base.status = 'cant_check';
+    base.note = "Can't check: freight or local pickup is not a parcel box.";
+    return base;
+  }
+  if(mode === 'free'){
+    base.note = 'The buyer is not charged shipping, so this is not an under-charged rate.';
+    if(notes.length) base.note = notes.join(' ') + ' ' + base.note;
+    return base;
+  }
+  var rows = shipCheckQuantities(qty).map(function(q){
+    return evaluateShipQuantity(item, q, mode, carrier, quotes[q] != null ? quotes[q] : null);
+  });
+  base.rows = rows;
+  var full = null;
+  rows.forEach(function(r){ if(r.qty === qty) full = r; });
+  if(mode === 'flat' && (!full || full.missing_rate)){
+    base.status = 'cant_check';
+    base.note = "Can't check: no flat rate or per-extra-item amount, and eBay did not return a shipping price.";
+    base.suggestion = 'Add the shipping amounts, then run this check again. This check does not change the listing.';
+    return base;
+  }
+  var flagged = rows.some(function(r){ return r.flag; });
+  base.flagged = flagged;
+  base.status = flagged ? 'flag' : 'ok';
+  base.suggestion = shipFixText(rows);
+  if(mode === 'flat') notes.push('The real-package dollar amount is a rough estimate ($8 plus $0.80 a pound), not a carrier quote.');
+  else if(rows.some(function(r){ return r.charged_dollars != null; })) notes.push('The eBay price is what a buyer in ZIP ' + shipCheckZip(opts.zip) + ' would be charged. Each extra billable pound is priced at $0.80 on top of that. That $0.80 is the in-app estimate, not a carrier quote.');
+  else notes.push('eBay did not return a shipping price, so this row compares pounds. Calculated shipping bills weight times quantity in the one-item box.');
+  base.note = notes.join(' ');
+  return base;
+}
+function shipGetItemXml(itemId){
+  var id = String(itemId || '').replace(/\D/g, '');
+  return '<?xml version="1.0" encoding="utf-8"?><GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ItemID>'
+    + id + '</ItemID><DetailLevel>ReturnAll</DetailLevel><IncludeItemSpecifics>false</IncludeItemSpecifics></GetItemRequest>';
+}
+function shipGetRateXml(itemId, qty, zip){
+  var id = String(itemId || '').replace(/\D/g, '');
+  var q = parseInt(qty, 10) || 1;
+  if(q < 1) q = 1;
+  return '<?xml version="1.0" encoding="utf-8"?><GetItemShippingRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ItemID>'
+    + id + '</ItemID><QuantitySold>' + q + '</QuantitySold><DestinationPostalCode>'
+    + shipCheckZip(zip) + '</DestinationPostalCode><DestinationCountryCode>US</DestinationCountryCode></GetItemShippingRequest>';
+}
+function recordForShipItem(records, item){
+  if(!records) return null;
+  if(item.itemId && records[String(item.itemId)]) return records[String(item.itemId)];
+  var sku = String(item.sku || '').split('-')[0];
+  if(item.sku && records['sku:' + item.sku]) return records['sku:' + item.sku];
+  if(sku && records['sku:' + sku]) return records['sku:' + sku];
+  return null;
+}
+function fillShipItem(parsed, record, listItem){
+  listItem = listItem || {};
+  var local = packageFromRecord(record);
+  var item = parsed && !parsed.error ? parsed : {
+    itemId: '', title: '', sku: '', weightLb: 0, length: 0, width: 0, height: 0,
+    shippingType: '', policyId: '', policyName: '', service: '', flatCost: null, additionalCost: null
+  };
+  item.itemId = item.itemId || listItem.itemId || '';
+  item.title = item.title || listItem.title || '';
+  item.sku = item.sku || listItem.sku || '';
+  item.quantity = parseInt(listItem.quantity, 10) || parseInt(item.quantity, 10) || 0;
+  var filled = false;
+  if(!(item.weightLb > 0) && local.weightLb > 0){ item.weightLb = local.weightLb; filled = true; }
+  if(!(item.length > 0 && item.width > 0 && item.height > 0) && local.length > 0 && local.width > 0 && local.height > 0){
+    item.length = local.length; item.width = local.width; item.height = local.height; filled = true;
+  }
+  if(!item.policyName && local.policyName) item.policyName = local.policyName;
+  if(!item.policyId && local.policyId) item.policyId = local.policyId;
+  if(!parsed || parsed.error){
+    item.storedNote = 'eBay did not return this listing. Weight and box size are from the copy stored in this app.';
+  } else if(filled){
+    item.storedNote = 'Part of the weight or box size is from the copy stored in this app, because eBay left it blank.';
+  }
+  return item;
+}
+function shipTrading(client, name, xml, cb){
+  if(name !== 'GetMyeBaySelling' && name !== 'GetItem' && name !== 'GetItemShipping'){
+    cb(new Error('This check only reads'));
+    return;
+  }
+  if(/<(?:Revise\w*|EndItem|AddItem|RelistItem)Request\b/i.test(String(xml || ''))){
+    cb(new Error('This check only reads'));
+    return;
+  }
+  client.trading(name, xml, cb);
+}
+function shipLater(fn, ms){
+  if(ms > 0) setTimeout(fn, ms);
+  else fn();
+}
+function shipGapOf(row){
+  if(!row) return 0;
+  if(row.compare === 'dollars' && row.gap_dollars != null) return row.gap_dollars;
+  return row.gap_lb || 0;
+}
+function shipCheckReport(items, meta){
+  meta = meta || {};
+  var flagged = 0, cant = 0, ok = 0;
+  (items || []).forEach(function(it){
+    if(it.status === 'cant_check') cant++;
+    else if(it.flagged) flagged++;
+    else ok++;
+  });
+  items.sort(function(a, b){
+    function rank(it){ return it.flagged ? 0 : (it.status === 'cant_check' ? 1 : 2); }
+    var d = rank(a) - rank(b);
+    if(d) return d;
+    return shipGapOf((b.rows || [])[b.rows.length - 1]) - shipGapOf((a.rows || [])[a.rows.length - 1]);
+  });
+  return {
+    readOnly: true,
+    wrote: false,
+    zip: meta.zip || DEFAULT_SHIP_ZIP,
+    checked_at: new Date().toISOString(),
+    threshold_lb: SHIP_GAP_LB,
+    threshold_dollars: SHIP_GAP_DOLLARS,
+    divisor: DIM_DIVISOR,
+    usps_cubic_inches: USPS_DIM_CU_IN,
+    skipped_single: meta.skippedSingle || 0,
+    counts: { flagged: flagged, ok: ok, cant_check: cant },
+    items: items,
+    note: 'Read only. No listing or shipping policy was changed.',
+    limits: [
+      'Quantity 1 is counted and not flagged. One box is the whole order.',
+      'A listing with no weight or no box size is marked can\'t check.',
+      'Dimensional weight uses divisor 139. FedEx and UPS always apply it. USPS applies it only over 1,728 cubic inches.',
+      'Calculated shipping compares billable pounds, because eBay multiplies weight by quantity and keeps the one-item box. A ZIP price from GetItemShipping is shown when eBay returns one.',
+      'Flat shipping compares the buyer total with the in-app estimate ($8 plus $0.80 a pound). That estimate is rough.',
+      'Free shipping and freight are not flagged as a dimensional-weight loss.',
+      'Suggestions are text only. Nothing here changes a listing or a shipping policy.'
+    ]
+  };
+}
+function pullShipCheck(client, opts, cb){
+  opts = opts || {};
+  var zip = shipCheckZip(opts.zip);
+  var pause = opts.pauseMs != null ? Number(opts.pauseMs) : 150;
+  var records = opts.records || {};
+  var safe = { trading: function(name, xml, done){ shipTrading(client, name, xml, done); } };
+  pullActiveListings(safe, function(err, items){
+    if(err){ cb(err); return; }
+    items = items || [];
+    var multi = items.filter(function(it){ return (parseInt(it.quantity, 10) || 0) > 1; });
+    var skipped = items.length - multi.length;
+    var out = [];
+    var i = 0;
+    function next(){
+      if(i >= multi.length){
+        cb(null, shipCheckReport(out, { zip: zip, skippedSingle: skipped }));
+        return;
+      }
+      var listItem = multi[i++];
+      shipTrading(client, 'GetItem', shipGetItemXml(listItem.itemId), function(e2, status, xml){
+        var parsed = (!e2 && xml) ? parseShipGetItem(xml) : null;
+        if(parsed && parsed.error) parsed = null;
+        var item = fillShipItem(parsed, recordForShipItem(records, listItem), listItem);
+        var mode = domesticShipMode(item);
+        var missing = !(item.weightLb > 0) || !(item.length > 0 && item.width > 0 && item.height > 0);
+        if(missing || mode === 'freight' || mode === 'free'){
+          out.push(evaluateShipListing(item, { quotes: {}, zip: zip }));
+          shipLater(next, pause);
+          return;
+        }
+        var qtys = shipCheckQuantities(item.quantity);
+        var quotes = {};
+        var q = 0;
+        function nextQuote(){
+          if(q >= qtys.length){
+            out.push(evaluateShipListing(item, { quotes: quotes, zip: zip }));
+            shipLater(next, pause);
+            return;
+          }
+          var qty = qtys[q++];
+          var haveFlat = item.flatCost != null && item.additionalCost != null;
+          if(mode === 'flat' && haveFlat){ nextQuote(); return; }
+          shipTrading(client, 'GetItemShipping', shipGetRateXml(listItem.itemId, qty, zip), function(e3, st, body){
+            var dollars = (!e3 && body) ? parseItemShippingCost(body) : null;
+            if(dollars != null) quotes[qty] = dollars;
+            shipLater(nextQuote, pause);
+          });
+        }
+        nextQuote();
+      });
+    }
+    next();
+  });
+}
+function shipAmountHtml(row, which){
+  if(!row) return '—';
+  var lb = row[which + '_lb'];
+  var money = row[which + '_dollars'];
+  if(row.compare === 'dollars' && money != null){
+    return '$' + moneyText(money) + ' <span style="color:#555;">(' + lbText(lb) + ' lb)</span>';
+  }
+  if(lb == null) return '—';
+  return lbText(lb) + ' lb';
+}
+function shipGapHtml(row){
+  if(!row) return '—';
+  if(row.compare === 'dollars' && row.gap_dollars != null){
+    return '$' + moneyText(row.gap_dollars) + ' <span style="color:#555;">(' + lbText(row.gap_lb) + ' lb)</span>';
+  }
+  return lbText(row.gap_lb) + ' lb';
+}
+function shipFullRow(item){
+  var rows = item.rows || [];
+  var found = null;
+  rows.forEach(function(r){ if(r.qty === item.quantity) found = r; });
+  return found || rows[rows.length - 1] || null;
+}
+function shipCheckPageHtml(result, role){
+  result = result || {};
+  var items = result.items || [];
+  var flaggedN = items.filter(function(it){ return it.flagged; }).length;
+  var blindN = items.filter(function(it){ return it.status === 'cant_check'; }).length;
+  var zip = result.zip || DEFAULT_SHIP_ZIP;
+  var intro = '<h1>Shipping check</h1>'
+    + '<p>Read only. This does not change a listing or a shipping policy. For a multi-quantity purchase, eBay calculated shipping multiplies the weight by the quantity and keeps the one-item box. This check stacks those boxes into the smallest combined box and compares the billable weight with what the buyer is charged.</p>'
+    + '<p>FedEx and UPS always use dimensional weight (length × width × height ÷ 139). USPS uses it only when the box is over 1,728 cubic inches. Billable weight is the higher of the scale weight and the dimensional weight, rounded up to the next pound. A listing is flagged when that is more than 1 pound above what eBay charges, or more than $2 on a flat rate.</p>'
+    + '<p>For example, five 2 lb items in 12×8×6 boxes are charged as 10 lb in one 12×8×6 box. Stacked, they are 30×12×8 inches. That is 2,880 cubic inches, about the same as a 12×16×15 box, and it bills at 21 lb.</p>'
+    + '<p>Checked at ZIP ' + htmlEscape(zip) + ', a far zone from Clovis. <a href="/ship-check?refresh=1&amp;zip=' + htmlEscape(zip) + '">Check eBay now</a>. To try another ZIP, open <span style="font-family:monospace;">/ship-check?refresh=1&amp;zip=02101</span>.'
+    + (result.checked_at ? ' Updated ' + htmlEscape(String(result.checked_at).replace('T', ' ').slice(0, 16)) + ' UTC.' : ' No check has been saved yet.')
+    + '</p>';
+  if(result.error) intro += noteBox(result.error);
+  var summary = '<p>' + (flaggedN ? (flaggedN + ' listing' + (flaggedN === 1 ? '' : 's') + ' would lose money on a multi-quantity order.') : 'No multi-quantity listing is over the gap.')
+    + ' ' + items.length + ' multi-quantity listing' + (items.length === 1 ? '' : 's') + ' reviewed'
+    + (result.skipped_single != null ? ', and ' + result.skipped_single + ' single-quantity listings left out' : '')
+    + (blindN ? '. ' + blindN + ' could not be checked.' : '.')
+    + '</p>';
+  var body = items.map(function(item){
+    var row = shipFullRow(item);
+    var bg = item.flagged ? '#ffebee' : (item.status === 'cant_check' ? '#fff8e1' : '#fff');
+    var status = item.flagged ? 'Loses money' : (item.status === 'cant_check' ? "Can't check" : 'OK');
+    var mids = (item.rows || []).filter(function(r){ return r.qty !== item.quantity; }).map(function(r){
+      var charged = r.compare === 'dollars' && r.charged_dollars != null ? ('$' + moneyText(r.charged_dollars)) : (lbText(r.charged_lb) + ' lb');
+      var real = r.compare === 'dollars' && r.real_dollars != null ? ('$' + moneyText(r.real_dollars)) : (lbText(r.real_lb) + ' lb');
+      return 'Qty ' + r.qty + ': charged ' + charged + ', real ' + real + (r.flag ? ' (over)' : '');
+    }).join('<br>');
+    var box = row && row.box ? (row.box.length + '×' + row.box.width + '×' + row.box.height + ' in') : '';
+    var chargedCell = item.status === 'cant_check' ? '—' : shipAmountHtml(row, 'charged');
+    var realCell = item.status === 'cant_check' ? '—' : (shipAmountHtml(row, 'real') + (box ? '<br><span style="color:#555;">Box ' + htmlEscape(box) + '</span>' : ''));
+    var gapCell = item.status === 'cant_check' ? "Can't check" : shipGapHtml(row);
+    var fix = item.suggestion || (item.flagged ? '' : (item.status === 'ok' ? 'Within the threshold.' : ''));
+    return '<tr style="background:' + bg + ';vertical-align:top;">'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + htmlEscape(item.title || 'Item ' + item.itemId) + '<br><span style="color:#555;">' + htmlEscape(item.itemId) + (item.sku ? ' · SKU ' + htmlEscape(item.sku) : '') + '</span></td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + (item.quantity || '—') + (mids ? '<br><span style="color:#555;font-size:12px;">' + mids + '</span>' : '') + '</td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + chargedCell + '</td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + realCell + '</td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + gapCell + '<br><span style="color:#555;font-size:12px;">' + htmlEscape(status) + '</span></td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + htmlEscape(fix) + (item.note ? '<br><span style="color:#555;font-size:12px;">' + htmlEscape(item.note) + '</span>' : '') + '</td>'
+      + '</tr>';
+  }).join('');
+  var table = '<div style="overflow-x:auto;background:#fff;border-radius:8px;"><table style="border-collapse:collapse;width:100%;font-size:14px;">'
+    + '<tr><th style="text-align:left;padding:8px;">Item</th><th style="text-align:left;padding:8px;">Qty</th><th style="text-align:left;padding:8px;">Charged</th><th style="text-align:left;padding:8px;">Real billable</th><th style="text-align:left;padding:8px;">Gap</th><th style="text-align:left;padding:8px;">What to do</th></tr>'
+    + (body || '<tr><td colspan="6" style="padding:8px;">No multi-quantity listings in the last check.</td></tr>')
+    + '</table></div>';
+  return pageShell('Shipping check', role, intro + summary + table);
 }
