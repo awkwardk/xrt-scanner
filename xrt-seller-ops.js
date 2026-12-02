@@ -893,6 +893,7 @@ function toolsNav(role){
     + link('/markdown', 'Markdowns')
     + link('/payouts', 'Payouts')
     + link('/promoted', 'Promoted')
+    + (role === 'admin' ? link('/condition-fix', 'Fix sealed listings') : '')
     + (role === 'admin' ? link('/settings', 'Settings') : '')
     + '</div>';
 }

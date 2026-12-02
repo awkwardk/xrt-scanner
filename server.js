@@ -7,6 +7,7 @@ const child_process = require('child_process');
 const access = require('./xrt-access');
 const ops = require('./xrt-seller-ops');
 const conditionPolicy = require('./xrt-condition');
+const conditionFix = require('./xrt-condition-fix');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || '/data/xrt-data'; // Render persistent disk mounts at /data
@@ -1906,7 +1907,37 @@ function runPhotoRepair(apply, callback){
   });
 }
 var conditionLookupState = { busy: false, stamps: [] };
-function resolveConditionTarget(query){
+function loadConditionSkuIndex(){
+  var list = [];
+  function add(sku, itemId){
+    sku = String(sku || '').trim();
+    itemId = String(itemId || '').replace(/\D/g, '');
+    if(!sku && !itemId) return;
+    list.push({ sku: sku, itemId: itemId });
+  }
+  try {
+    var active = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] });
+    (active.items || []).forEach(function(item){ add(item.sku, item.itemId); });
+  } catch(e){}
+  function scan(root){
+    var names;
+    try { names = fs.readdirSync(root); } catch(e){ return; }
+    names.forEach(function(name){
+      if(!name || name.indexOf('..') >= 0 || name.indexOf('/') >= 0) return;
+      var lp = path.join(root, name, 'listing.json');
+      try {
+        if(!fs.existsSync(lp)) return;
+        var rec = JSON.parse(fs.readFileSync(lp, 'utf8'));
+        var custom = rec.listing && rec.listing.custom_sku;
+        add(custom || rec.sku || name, rec.ebay_item_id);
+        if(custom) add(String(rec.sku || name), rec.ebay_item_id);
+      } catch(e){}
+    });
+  }
+  scan(path.join(DATA_DIR, 'items'));
+  return list;
+}
+function resolveConditionTarget(query, candidates){
   var q = (conditionPolicy.parseLookupIds([query]) || [])[0] || '';
   if(!q) return { itemId: '', sku: '' };
   if(/^\d{10,15}$/.test(q)) return { itemId: q, sku: '' };
@@ -1919,10 +1950,18 @@ function resolveConditionTarget(query){
         var itemId = String(rec.ebay_item_id || '').replace(/\D/g, '');
         var custom = (rec.listing && rec.listing.custom_sku) ? String(rec.listing.custom_sku) : q;
         if(itemId) return { itemId: itemId, sku: custom };
-        if(custom) return { itemId: '', sku: custom };
+        if(custom && custom.toLowerCase() !== q.toLowerCase()) return { itemId: '', sku: custom };
       }
     } catch(e){}
   }
+  var pool = candidates || loadConditionSkuIndex();
+  var hit = conditionPolicy.matchSkuPrefix(q, pool);
+  if(hit && hit.ambiguous){
+    return { itemId: '', sku: '', error: 'SKU ' + q + ' matches more than one listing: ' + hit.ambiguous.map(function(r){ return r.sku; }).join(', ') };
+  }
+  if(hit && hit.itemId) return { itemId: hit.itemId, sku: hit.sku || q };
+  if(hit && hit.sku) return { itemId: '', sku: hit.sku };
+  if(/^\d{1,6}$/.test(q)) return { itemId: '', sku: '', error: 'No stored listing matches SKU ' + q + '. eBay SKUs look like ' + q + '-G5, so the bare number is not sent.' };
   return { itemId: '', sku: q };
 }
 // Read ConditionID / title / untested-wording for the XRT eBay account only.
@@ -1950,9 +1989,10 @@ function readListingConditions(queries, callback){
       callback(new Error('eBay is not connected'));
       return;
     }
+    var skuIndex = loadConditionSkuIndex();
     conditionPolicy.runReadOnlyLookup(ids, {
       gapMs: 250,
-      resolve: resolveConditionTarget,
+      resolve: function(q){ return resolveConditionTarget(q, skuIndex); },
       getItem: function(xml, cb){
         conditionLookupState.stamps.push(Date.now());
         ebayTradingCall('GetItem', xml, token, function(callErr, status, body){ cb(callErr, body); });
@@ -1963,6 +2003,140 @@ function readListingConditions(queries, callback){
       callback(lookupErr, result);
     });
   });
+}
+var conditionFixBusy = false;
+var CONDITION_FIX_LOG = path.join(DATA_DIR, 'condition-fix-log.json');
+function conditionFixApplyAllowed(req){
+  return !!(req && req.xrtRole === 'admin');
+}
+function logConditionFix(row){
+  var line = '[CONDITION-FIX] SKU ' + (row.sku || '') + ' Item ' + (row.itemId || '') + (row.ok ? ' revised (' + (row.call || 'ReviseItem') + ')' : ' failed: ' + (row.error || 'eBay did not accept it'));
+  console.log(line);
+  var log = [];
+  try { log = JSON.parse(fs.readFileSync(CONDITION_FIX_LOG, 'utf8')); } catch(e){ log = []; }
+  if(!Array.isArray(log)) log = [];
+  log.push({ at: new Date().toISOString(), sku: row.sku || '', itemId: row.itemId || '', ok: !!row.ok, call: row.call || '', error: row.error || '' });
+  if(log.length > 200) log = log.slice(log.length - 200);
+  try { fs.writeFileSync(CONDITION_FIX_LOG, JSON.stringify(log, null, 2)); } catch(e){}
+}
+// Read-only. GetItem and GetCategoryFeatures only. Never revises.
+function readConditionFixPreview(callback, opts){
+  opts = opts || {};
+  if(!opts.hold && conditionFixBusy){ callback(new Error('A condition fix is already running. Try again in a moment.')); return; }
+  if(!opts.hold) conditionFixBusy = true;
+  var catalog = conditionFix.plans();
+  getEbayToken(function(err, token){
+    if(err || !token){ if(!opts.hold) conditionFixBusy = false; callback(new Error('eBay is not connected')); return; }
+    var i = 0;
+    var lives = [];
+    function nextItem(){
+      if(i >= catalog.length){ loadCategories(); return; }
+      var plan = catalog[i++];
+      var xml = conditionPolicy.getItemReadXml({ itemId: plan.itemId });
+      ebayTradingCall('GetItem', xml, token, function(callErr, status, body){
+        lives.push({ plan: plan, live: conditionFix.parseLiveItem(body, callErr) });
+        setTimeout(nextItem, 250);
+      });
+    }
+    function loadCategories(){
+      var ids = [];
+      lives.forEach(function(row){
+        var id = row.live && row.live.categoryId;
+        if(id && ids.indexOf(id) < 0) ids.push(id);
+      });
+      var map = {};
+      var checked = {};
+      var j = 0;
+      function finish(){
+        var items = lives.map(function(row){
+          var cat = row.live && row.live.categoryId;
+          return conditionFix.buildPreview(row.plan, row.live, {
+            validConditions: cat ? map[cat] : null,
+            validConditionsChecked: !!(cat && checked[cat])
+          });
+        });
+        if(!opts.hold) conditionFixBusy = false;
+        callback(null, conditionFix.summarize(items));
+      }
+      function nextCat(){
+        if(j >= ids.length){ finish(); return; }
+        var id = ids[j++];
+        getCategoryFeatures(id, token, function(cErr, feat){
+          checked[id] = true;
+          map[id] = (!cErr && feat && feat.conditions && feat.conditions.length) ? feat.conditions : null;
+          setTimeout(nextCat, 200);
+        });
+      }
+      nextCat();
+    }
+    nextItem();
+  });
+}
+function applyApprovedConditionFixes(body, callback){
+  if(conditionFixBusy){ callback(new Error('A condition fix is already running. Try again in a moment.')); return; }
+  conditionFixBusy = true;
+  body = body || {};
+  var wantAll = body.all === true;
+  var wantIds = {};
+  if(!wantAll){
+    var raw = body.itemIds || body.itemId || [];
+    if(!Array.isArray(raw)) raw = [raw];
+    raw.forEach(function(id){ var n = String(id || '').replace(/\D/g, ''); if(n) wantIds[n] = 1; });
+    if(!Object.keys(wantIds).length){ conditionFixBusy = false; callback(new Error('Choose a listing to approve.')); return; }
+  }
+  readConditionFixPreview(function(err, preview){
+    if(err){ conditionFixBusy = false; callback(err); return; }
+    var chosen = (preview.items || []).filter(function(row){
+      if(!row.sendable) return false;
+      if(conditionFix.isProtectedSku(row.sku)) return false;
+      return wantAll || !!wantIds[String(row.itemId)];
+    });
+    if(!chosen.length){
+      conditionFixBusy = false;
+      callback(null, { revised: 0, failed: 0, results: [], note: 'Nothing ready to send.' });
+      return;
+    }
+    getEbayToken(function(tErr, token){
+      if(tErr || !token){ conditionFixBusy = false; callback(new Error('eBay is not connected')); return; }
+      var results = [];
+      var n = 0;
+      function finish(){
+        conditionFixBusy = false;
+        var revised = results.filter(function(r){ return r.ok; }).length;
+        callback(null, { revised: revised, failed: results.length - revised, results: results });
+      }
+      function step(){
+        if(n >= chosen.length){ finish(); return; }
+        var row = chosen[n++];
+        sendRevise(token, row, false, function(result){
+          results.push(result);
+          logConditionFix(result);
+          setTimeout(step, 300);
+        });
+      }
+      step();
+    });
+  }, { hold: true });
+  function sendRevise(token, row, triedFixed, done){
+    var call = triedFixed ? 'ReviseFixedPriceItem' : 'ReviseItem';
+    var xml = conditionFix.reviseXml(call, row.itemId, row.proposed);
+    ebayTradingCall(call, xml, token, function(callErr, status, resp){
+      var ack = (String(resp || '').match(/<Ack>([^<]*)<\/Ack>/) || [])[1] || '';
+      var ok = !callErr && (ack === 'Success' || ack === 'Warning');
+      if(!ok && !triedFixed && /fixed price|ReviseFixedPriceItem|21919067/i.test(String(resp || '') + (callErr ? callErr.message : ''))){
+        sendRevise(token, row, true, done);
+        return;
+      }
+      var message = '';
+      if(!ok){
+        message = (String(resp || '').match(/<LongMessage>([^<]*)<\/LongMessage>/) || [])[1]
+          || (String(resp || '').match(/<ShortMessage>([^<]*)<\/ShortMessage>/) || [])[1]
+          || (callErr && callErr.message)
+          || ('HTTP ' + status);
+      }
+      done({ sku: row.sku, itemId: row.itemId, ok: ok, call: call, error: message });
+    });
+  }
 }
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
@@ -2040,6 +2214,56 @@ function handleSellerOps(req, res){
     if(!buddyAuth(req, res)) return true;
     var feed = readJsonFile(ORDERS_FILE, { orders: [] });
     sendJSON(res, 200, { orders: ops.ordersSince(feed.orders, query.since || ''), updated: feed.at || null });
+    return true;
+  }
+  if(pathOnly === '/api/ops/condition-fix'){
+    if(!buddyAuth(req, res)) return true;
+    if(req.method !== 'GET'){
+      sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This check only reads.' });
+      return true;
+    }
+    readConditionFixPreview(function(err, preview){
+      if(err){
+        var limited = /already running/.test(err.message);
+        sendJSON(res, limited ? 429 : 200, { readOnly: true, wrote: false, error: err.message });
+        return;
+      }
+      sendJSON(res, 200, preview);
+    });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/condition-fix'){
+    if(!conditionFixApplyAllowed(req)){
+      sendJSON(res, 403, { error: 'Kendall (admin) has to approve listing fixes.' });
+      return true;
+    }
+    readConditionFixPreview(function(err, preview){
+      if(err){
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(conditionFix.pageHtml({ ready: 0, skipped: 0, items: [{ sku: '', itemId: '', status: 'unread', sendable: false, note: err.message, verdict: '' }] }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(conditionFix.pageHtml(preview));
+    });
+    return true;
+  }
+  if(req.method === 'POST' && pathOnly === '/api/condition-fix/apply'){
+    if(!conditionFixApplyAllowed(req)){
+      sendJSON(res, 403, { error: 'Kendall (admin) has to approve listing fixes.' });
+      return true;
+    }
+    parseBody(req, function(err, body){
+      if(err || !body){ sendJSON(res, 400, { error: 'Bad request' }); return; }
+      applyApprovedConditionFixes(body, function(aErr, result){
+        if(aErr){
+          var limited = /already running/.test(aErr.message);
+          sendJSON(res, limited ? 429 : 200, { error: aErr.message, revised: 0, failed: 0, results: [] });
+          return;
+        }
+        sendJSON(res, 200, result);
+      });
+    });
     return true;
   }
   if((req.method === 'GET' || req.method === 'POST') && pathOnly === '/api/ops/listing-condition'){
@@ -10057,6 +10281,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'</p></div>'
     +'<div class="actions">'
     +'<a href="/pricing-rules" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Pricing rules</a>'
+    +(role === 'admin' ? '<a href="/condition-fix" style="padding:8px 16px;background:#1565c0;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Fix sealed listings</a>' : '')
     +(role === 'admin' ? '<a href="/answer-key" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Answer key</a>' : '')
     +'<a href="/api/listings" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Refresh</a>'
     +(role === 'admin' && !pageOpts.showingHidden ? '<button onclick="clearAll()" style="padding:8px 16px;background:#ff1744;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;">Clear page</button>' : '')
