@@ -2019,7 +2019,47 @@ function logConditionFix(row){
   if(log.length > 200) log = log.slice(log.length - 200);
   try { fs.writeFileSync(CONDITION_FIX_LOG, JSON.stringify(log, null, 2)); } catch(e){}
 }
-// Read-only. GetItem and GetCategoryFeatures only. Never revises.
+// Sell Metadata fallback when Trading omits ConditionValues for the category.
+// Read-only. A missing scope or empty answer leaves the preview warning in place.
+function getItemConditionPolicies(categoryId, token, callback){
+  if(!categoryId || !token){ callback(null, []); return; }
+  var path = '/sell/metadata/v1/marketplace/EBAY_US/get_item_condition_policies?filter='
+    + encodeURIComponent('categoryIds:{' + categoryId + '}');
+  var options = {
+    hostname: EBAY_BASE.replace('https://', ''),
+    path: path,
+    method: 'GET',
+    headers: {
+      'Authorization': 'Bearer ' + token,
+      'Content-Type': 'application/json',
+      'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+    }
+  };
+  var req = https.request(options, function(resp){
+    var d = ''; resp.on('data', function(c){ d += c; });
+    resp.on('end', function(){
+      if(resp.statusCode < 200 || resp.statusCode >= 300){
+        console.log('[CATEGORY] getItemConditionPolicies ' + categoryId + ' HTTP ' + resp.statusCode);
+        callback(null, []);
+        return;
+      }
+      var body; try { body = JSON.parse(d); } catch(e){ callback(null, []); return; }
+      var policies = Array.isArray(body.itemConditionPolicies) ? body.itemConditionPolicies : [];
+      var ids = [];
+      policies.forEach(function(policy){
+        (policy.itemConditions || []).forEach(function(cond){
+          var id = String(cond.conditionId || cond.conditionID || '').trim();
+          if(id && ids.indexOf(id) < 0) ids.push(id);
+        });
+      });
+      console.log('[CATEGORY] ' + categoryId + ' metadata conditions [' + ids.join(',') + ']');
+      callback(null, ids);
+    });
+  });
+  req.on('error', function(e){ console.log('[CATEGORY] getItemConditionPolicies ' + categoryId + ' ' + e.message); callback(null, []); });
+  req.end();
+}
+// Read-only. GetItem, GetCategoryFeatures, and getItemConditionPolicies only. Never revises.
 function readConditionFixPreview(callback, opts){
   opts = opts || {};
   if(!opts.hold && conditionFixBusy){ callback(new Error('A condition fix is already running. Try again in a moment.')); return; }
@@ -2062,9 +2102,18 @@ function readConditionFixPreview(callback, opts){
         if(j >= ids.length){ finish(); return; }
         var id = ids[j++];
         getCategoryFeatures(id, token, function(cErr, feat){
-          checked[id] = true;
-          map[id] = (!cErr && feat && feat.conditions && feat.conditions.length) ? feat.conditions : null;
-          setTimeout(nextCat, 200);
+          var idsFromTrading = (!cErr && feat && feat.conditions && feat.conditions.length) ? feat.conditions : [];
+          if(idsFromTrading.length){
+            checked[id] = true;
+            map[id] = idsFromTrading;
+            setTimeout(nextCat, 200);
+            return;
+          }
+          getItemConditionPolicies(id, token, function(_mErr, metaIds){
+            checked[id] = true;
+            map[id] = (metaIds && metaIds.length) ? metaIds : null;
+            setTimeout(nextCat, 200);
+          });
         });
       }
       nextCat();
@@ -8947,6 +8996,13 @@ function getCategoryFeatures(categoryId, token, callback){
     var leaf = String(parseXmlTag(scope, 'LeafCategory') || '').toLowerCase() === 'true';
     var cvBlock = parseXmlTag(scope, 'ConditionValues') || '';
     var ids = parseXmlAll(cvBlock, 'Condition').map(function(c){ return (parseXmlTag(c, 'ID') || '').trim(); }).filter(Boolean);
+    if(!ids.length){
+      var inherited = conditionFix.conditionIdsFromFeaturesXml(body, categoryId);
+      if(inherited.length){
+        ids = inherited;
+        console.log('[CATEGORY] ' + categoryId + ' using inherited ConditionValues [' + ids.join(',') + ']');
+      }
+    }
     console.log('[CATEGORY] ' + categoryId + ' leaf=' + leaf + ' validConditions=[' + ids.join(',') + ']');
     if(ack === 'Success' || ack === 'Warning'){ callback(null, {leaf: leaf, conditions: ids}); return; }
     callback(new Error('GetCategoryFeatures Ack=' + (ack || '?')));
