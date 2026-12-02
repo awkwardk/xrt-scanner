@@ -166,6 +166,184 @@ function parseLiveItem(body, err){
   };
 }
 
+function hasTestingLanguage(text){
+  var s = plain(text).toLowerCase();
+  if(!s) return false;
+  return /\buntested\b/.test(s)
+    || /\bnot tested\b/.test(s)
+    || /\b(?:has|have|had) not been tested\b/.test(s)
+    || /\b(?:hasn|haven|hadn)'t been tested\b/.test(s)
+    || /\bfunctional testing\b/.test(s)
+    || /\bfunctionality testing\b/.test(s)
+    || /\bfor functionality\b/.test(s)
+    || /\bno (?:power-on|further )?(?:or )?functional testing\b/.test(s)
+    || /\bno testing (?:was|has been) performed\b/.test(s)
+    || /\bnothing was tested\b/.test(s)
+    || /\btesting was not performed\b/.test(s)
+    || /\bnot been tested\b/.test(s)
+    || /\bwithout (?:any )?testing\b/.test(s);
+}
+function splitSentences(text){
+  var src = String(text || '').replace(/\s+/g, ' ').trim();
+  if(!src) return [];
+  var out = [];
+  var re = /[^.!?]+[.!?]+|[^.!?]+$/g;
+  var m;
+  while((m = re.exec(src)) !== null){
+    var bit = m[0].replace(/\s+/g, ' ').trim();
+    if(bit) out.push(bit);
+  }
+  return out;
+}
+function keepClause(clause){
+  var c = String(clause || '').replace(/\s+/g, ' ').trim();
+  if(!c) return '';
+  if(hasTestingLanguage(c)) return '';
+  if(/^(?:therefore|as the item is(?: factory-sealed)?)\.?$/i.test(c)) return '';
+  return c;
+}
+function cleanSentence(sentence){
+  var parts = String(sentence || '').split(';');
+  var kept = [];
+  parts.forEach(function(part){
+    var bit = keepClause(part);
+    if(bit) kept.push(bit.replace(/[.;]+$/g, '').trim());
+  });
+  if(!kept.length) return '';
+  var text = kept.join('; ').replace(/\s+/g, ' ').trim();
+  if(!text || hasTestingLanguage(text)) return '';
+  if(!/[.!?]$/.test(text)) text += '.';
+  return text;
+}
+function dropTestingSentences(text){
+  var src = String(text || '');
+  if(!src) return src;
+  if(!hasTestingLanguage(src) && !/\.{2,}/.test(src)) return src;
+  var kept = [];
+  splitSentences(src).forEach(function(sentence){
+    var next = cleanSentence(sentence);
+    if(next) kept.push(next);
+  });
+  var lead = (src.match(/^\s*/) || [''])[0];
+  var tail = (src.match(/\s*$/) || [''])[0];
+  var body = kept.join(' ').replace(/\.{2,}/g, '.').replace(/[ \t]{2,}/g, ' ').trim();
+  return body ? (lead + body + tail) : '';
+}
+function stripTestingHtml(html){
+  var s = String(html || '');
+  if(!s) return s;
+  if(s.indexOf('<') < 0) return dropTestingSentences(s);
+  s = s.replace(/(^|>)([^<]+)/g, function(m, lead, text){
+    var cleaned = dropTestingSentences(text);
+    return lead + (cleaned ? (text.match(/^\s*/)[0] + cleaned + text.match(/\s*$/)[0]) : '');
+  });
+  s = s.replace(/<(p|li|div|span)\b[^>]*>\s*<\/\1>/gi, '');
+  s = s.replace(/<h[23]\b[^>]*>\s*Testing Notes\s*<\/h[23]>\s*(?:<(?:p|div|ul|li)\b[^>]*>\s*<\/(?:p|div|ul|li)>\s*)*(?=<h[23]\b|$)/gi, '');
+  s = s.replace(/\.{2,}/g, '.');
+  s = s.replace(/\s{2,}/g, ' ');
+  return s;
+}
+function isPartToken(word){
+  return /\d/.test(String(word || ''));
+}
+function addSealedIfFits(title){
+  var words = String(title || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  var low = { the:1, a:1, an:1, and:1, with:1, for:1, of:1, w:1 };
+  function joined(list){ return list.join(' '); }
+  var guard = 0;
+  while((joined(words) + ' Sealed').length > 80 && guard < 30){
+    guard++;
+    var idx = -1;
+    var i;
+    for(i = words.length - 1; i >= 0; i--){
+      var raw = words[i];
+      var key = raw.toLowerCase().replace(/[^a-z]/g, '');
+      if(!low[key]) continue;
+      if(isPartToken(raw)) continue;
+      if(key === 'stock') continue;
+      idx = i;
+      break;
+    }
+    if(idx < 0) return String(title || '').replace(/\s+/g, ' ').trim();
+    words.splice(idx, 1);
+  }
+  var next = (joined(words) + ' Sealed').replace(/\s+/g, ' ').trim();
+  if(next.length <= 80) return next;
+  return String(title || '').replace(/\s+/g, ' ').trim();
+}
+function proposedTitle(title, plan){
+  var t = String(title || '').replace(/\s+/g, ' ').trim();
+  if(/\bsealed\b/i.test(t)) return t;
+  if(/\bnew old stock\b/i.test(t)) return t.replace(/\bnew old stock\b/ig, 'NOS Sealed').replace(/\s+/g, ' ').trim();
+  if(plan && plan.sealTitle) return addSealedIfFits(t);
+  return t;
+}
+function conditionNote(existing, plan){
+  var original = String(existing || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/\s+/g, ' ').trim();
+  var keptText = dropTestingSentences(original);
+  var bits = keptText ? splitSentences(keptText) : [];
+  var blob = bits.join(' ');
+  var target = String(plan && plan.target || '');
+  if(target === '1500'){
+    if(!bits.length) bits = ['New, open box.'];
+  } else if((plan && plan.sealTitle) || /\bsealed\b|\bnew old stock\b|\bnos\b/i.test(original)){
+    if(!/\bsealed\b/i.test(blob)) bits.unshift('Factory sealed.');
+    if(/\bnew old stock\b|\bnos\b/i.test(original) && !/\bnew old stock\b|\bnos\b/i.test(blob)) bits.push('New old stock.');
+    if(/\bwear\b/i.test(original) && !/shelf wear/i.test(blob)) bits.push('Box has shelf wear.');
+  } else if(target === '1000' && !bits.length){
+    bits = ['New.'];
+  }
+  return bits.join(' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').replace(/\.{2,}/g, '.').trim();
+}
+function titleProblems(title, plan){
+  var t = String(title || '');
+  var problems = [];
+  if(t.length > 80) problems.push('The title is over 80 characters.');
+  if(/\bnew old\b(?!\s+stock\b)/i.test(t)) problems.push('The title has a cut-off New Old phrase.');
+  if((t.match(/\bsealed\b/gi) || []).length > 1) problems.push('The title repeats Sealed.');
+  if(/\b(?:new old|therefore|and for functionality)\s*$/i.test(t)) problems.push('The title ends in a fragment.');
+  if(plan && plan.sealTitle && !/\bsealed\b/i.test(t) && !/\bnos sealed\b/i.test(t)){
+    problems.push('Sealed does not fit in the title without dropping a model or part number.');
+  }
+  return problems;
+}
+function readinessProblems(proposed, plan){
+  proposed = proposed || {};
+  var problems = titleProblems(proposed.title, plan);
+  var copy = [proposed.title, proposed.conditionDescription, proposed.description].join('\n');
+  if(hasTestingLanguage(copy)) problems.push('The proposed text still has testing language.');
+  if(/<[^>]+>/.test(String(proposed.conditionDescription || ''))) problems.push('The condition note contains HTML.');
+  return problems;
+}
+function conditionIdsFromFeaturesXml(xml, categoryId){
+  var body = String(xml || '');
+  var wanted = String(categoryId || '').trim();
+  var blocks = body.match(/<Category\b[^>]*>[\s\S]*?<\/Category>/gi) || [];
+  var i;
+  for(i = 0; i < blocks.length; i++){
+    var id = xmlTag(blocks[i], 'CategoryID');
+    if(wanted && id !== wanted) continue;
+    var own = [];
+    var cv = xmlTag(blocks[i], 'ConditionValues');
+    (cv ? cv.match(/<Condition\b[^>]*>[\s\S]*?<\/Condition>/gi) || [] : []).forEach(function(block){
+      var cid = xmlTag(block, 'ID');
+      if(cid) own.push(cid);
+    });
+    if(own.length) return own;
+  }
+  var site = xmlTag(body, 'SiteDefaults');
+  var siteCv = xmlTag(site, 'ConditionValues');
+  var inherited = [];
+  (siteCv ? siteCv.match(/<Condition\b[^>]*>[\s\S]*?<\/Condition>/gi) || [] : []).forEach(function(block){
+    var cid = xmlTag(block, 'ID');
+    if(cid && inherited.indexOf(cid) < 0) inherited.push(cid);
+  });
+  return inherited;
+}
 function listingClosed(live){
   var status = String(live.listingStatus || '').toLowerCase();
   if(status && status !== 'active') return status === 'completed' ? 'This listing has sold.' : 'This listing has ended.';
@@ -175,34 +353,14 @@ function listingClosed(live){
 }
 
 function buildProposal(plan, live){
-  var notes = [live.title, live.conditionDescription, live.description].join('\n');
-  var pack = condition.classifyNotes(notes);
-  var title = String(live.title || '');
-  var condDesc = String(live.conditionDescription || '');
-  var html = String(live.description || '');
-  var target = String(plan.target);
-  var seal = !!plan.sealTitle || (target === '1000' && pack.sealed && !pack.opened);
-  if(target === '1500'){
-    title = title.replace(/\bfactory\s+sealed\b/ig, ' ').replace(/\bsealed\b/ig, ' ').replace(/\s+/g, ' ').trim();
-    condDesc = condition.openBoxConditionText(notes, pack);
-  } else if(seal){
-    title = condition.ensureSealedTitle(title, pack);
-    condDesc = condition.sealedConditionText(notes, pack);
-  }
-  if(target === '1000' || target === '1500' || plan.stripUntested){
-    title = condition.stripUntested(title);
-    condDesc = condition.stripUntested(condDesc);
-    html = condition.stripUntestedHtml(html);
-    if(seal && !/\bsealed\b/i.test(title)) title = condition.ensureSealedTitle(title, pack);
-  }
-  if(title.length > 80){
-    title = (seal && /\bsealed\b/i.test(title)) ? condition.capTitle(title, 'Sealed') : title.slice(0, 80).trim();
-  }
+  var title = proposedTitle(live.title, plan);
+  var condDesc = conditionNote(live.conditionDescription, plan);
+  var html = stripTestingHtml(live.description || '');
   if(!plain(html)) html = '<p>' + htmlEscape(condDesc || title || 'See photos.') + '</p>';
   if(condDesc.length > 1000) condDesc = condDesc.slice(0, 1000).trim();
   return {
-    conditionId: target,
-    conditionName: conditionName(target),
+    conditionId: String(plan.target),
+    conditionName: conditionName(plan.target),
     title: title,
     conditionDescription: condDesc,
     description: html
@@ -297,6 +455,13 @@ function buildPreview(plan, live, options){
     row.note = 'This listing already matches the fix. Nothing will be sent.';
     return row;
   }
+  var problems = readinessProblems(proposed, plan);
+  if(problems.length){
+    row.status = 'blocked';
+    row.sendable = false;
+    row.note = problems.join(' ') + ' Nothing will be sent.';
+    return row;
+  }
   row.status = 'ready';
   row.sendable = true;
   if(!row.note) row.note = 'Ready for Kendall to approve.';
@@ -389,6 +554,9 @@ module.exports = {
   isProtectedSku: isProtectedSku,
   parseLiveItem: parseLiveItem,
   buildPreview: buildPreview,
+  readinessProblems: readinessProblems,
+  stripTestingHtml: stripTestingHtml,
+  conditionIdsFromFeaturesXml: conditionIdsFromFeaturesXml,
   summarize: summarize,
   reviseXml: reviseXml,
   pageHtml: pageHtml,

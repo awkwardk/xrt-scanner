@@ -2588,8 +2588,11 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   near = near.slice(0, 76);
   var sealedPlan = fix.planByItemId('800741233759');
   var nearRow = fix.buildPreview(sealedPlan, live({ title: near, itemId: sealedPlan.itemId }), { validConditions: ['1000', '1500', '3000'] });
-  test('a title already near 80 characters keeps the word Sealed', nearRow.sendable === true && nearRow.proposed.title.length <= 80 && /\bSealed\b/.test(nearRow.proposed.title) && nearRow.proposed.title.indexOf('Sealed') === nearRow.proposed.title.length - 6);
-  test('the preview shows the title before and after', nearRow.current.title === near && nearRow.proposed.title !== near);
+  test('a full title is not chopped to make room for Sealed', nearRow.sendable === false && nearRow.proposed.title === near && /80|part number/.test(nearRow.note));
+  var roomy = 'HP Toner and Cartridge';
+  while(roomy.length < 74) roomy += ' x';
+  var roomyRow = fix.buildPreview(sealedPlan, live({ title: roomy, itemId: sealedPlan.itemId }), { validConditions: ['1000', '1500', '3000'] });
+  test('Sealed is added when a filler word can make it fit', roomyRow.sendable === true && roomyRow.proposed.title.length <= 80 && /\bSealed\b/.test(roomyRow.proposed.title) && !/\bNew Old\b/.test(roomyRow.proposed.title));
 
   var untestedPlan = fix.planByItemId('800826184289');
   var untested = fix.buildPreview(untestedPlan, live({
@@ -2636,7 +2639,83 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   var xml = fix.reviseXml('ReviseItem', sealedPlan.itemId, nearRow.proposed);
   var fixedXml = fix.reviseXml('ReviseFixedPriceItem', sealedPlan.itemId, nearRow.proposed);
   test('the revise changes condition, title, and description only', /<ReviseItemRequest\b/.test(xml) && /<ItemID>800741233759<\/ItemID>/.test(xml) && /<ConditionID>1000<\/ConditionID>/.test(xml) && /<Title>/.test(xml) && /<ConditionDescription>/.test(xml) && /<Description>/.test(xml) && xml.indexOf('<StartPrice') < 0 && xml.indexOf('<Quantity') < 0 && xml.indexOf('Picture') < 0 && xml.indexOf('BestOffer') < 0 && xml.indexOf('ItemSpecifics') < 0 && xml.indexOf('Shipping') < 0 && /<ReviseFixedPriceItemRequest\b/.test(fixedXml) && fixedXml.indexOf('<StartPrice') < 0);
-  test('the phone page has per-item and approve-all buttons', /Approve this listing/.test(fix.pageHtml(fix.summarize([nearRow]))) && /Approve all/.test(fix.pageHtml(fix.summarize([nearRow]))) && /Back to listings/.test(fix.pageHtml(fix.summarize([nearRow]))));
+
+  var titles = {
+    '1832': 'Paul Mitchell Express Ion Unclipped 1" Bubble Rod Attachment New Old Stock',
+    '1942': 'Allied Telesis AT-FS716L 16-Port 10/100 Fast Ethernet Switch New Old Stock',
+    '1943': 'Aruba HPE J9782A 2530-24 24-Port Fast Ethernet Managed Switch New Sealed',
+    '1977': 'HP 410A Black Toner Cartridge New Sealed Box 2024 Exp',
+    '2934': 'Brother TN660 Toner New Sealed Box #1',
+    '2969': 'Cat6 Ethernet Cable 2-Pack New Sealed',
+    '3046': 'Monoprice 14ft Cat6 Ethernet Cable New Sealed'
+  };
+  function titleAfter(sku, title){
+    var plan = fix.plans().filter(function(p){ return p.sku === sku; })[0];
+    var row = fix.buildPreview(plan, live({ itemId: plan.itemId, sku: sku + '-A1', title: title, conditionId: plan.seen === 'used' ? '3000' : (plan.seen === '7000' ? '7000' : (plan.seen === 'blank' ? '' : '1000')), conditionDisplayName: '', description: '<p>In the box.</p>', conditionDescription: 'In the box.' }), { validConditions: ['1000', '1500', '3000', '7000'] });
+    return row.proposed.title;
+  }
+  test('1832 and 1942 replace New Old Stock with NOS Sealed', titleAfter('1832', titles['1832']) === 'Paul Mitchell Express Ion Unclipped 1" Bubble Rod Attachment NOS Sealed' && titleAfter('1942', titles['1942']) === 'Allied Telesis AT-FS716L 16-Port 10/100 Fast Ethernet Switch NOS Sealed');
+  test('titles that already say Sealed are unchanged', ['1943', '1977', '2934', '2969', '3046'].every(function(sku){ return titleAfter(sku, titles[sku]) === titles[sku]; }));
+  test('proposed titles do not grow a cut-off New Old phrase', ['1832', '1942', '1943', '1977', '2934', '2969', '3046'].every(function(sku){
+    var after = titleAfter(sku, titles[sku]);
+    return after.length <= 80 && !/\bNew Old\b/.test(after) && !/\bNew Sealed New\b/.test(after);
+  }));
+
+  var note1943 = 'New old stock, sealed in its original plastic wrap. There are some minor tears in the plastic. No original box or power cord is included.';
+  var row1943 = fix.buildPreview(fix.planByItemId('800883691805'), live({
+    itemId: '800883691805', sku: '1943-A1', conditionId: '7000', conditionDisplayName: 'For parts or not working',
+    title: titles['1943'], conditionDescription: note1943,
+    description: '<p>There are some minor tears in the plastic. Has not been tested for functionality.</p><h3>Specifications</h3><ul><li>Blade: 1005 3-hole blade</li></ul>'
+  }), { validConditions: ['1000', '3000', '7000'] });
+  test('1943 keeps the tears and the missing box and cord', /minor tears in the plastic/.test(row1943.proposed.conditionDescription) && /No original box or power cord is included/.test(row1943.proposed.conditionDescription) && !/<[^>]+>/.test(row1943.proposed.conditionDescription) && !/3-hole/.test(row1943.proposed.conditionDescription));
+
+  var row1902 = fix.buildPreview(fix.planByItemId('800832099776'), live({
+    itemId: '800832099776', sku: '1902-A1', title: 'Widget', conditionDescription: 'Inner parts are still in their sealed bags.',
+    description: '<p>Inner parts are still in their sealed bags.</p>'
+  }), { validConditions: ['1000', '1500', '3000'] });
+  test('1902 keeps the sealed-bags note', row1902.proposed.conditionId === '1500' && /sealed bags/.test(row1902.proposed.conditionDescription));
+
+  var row1846 = fix.buildPreview(fix.planByItemId('800751911647'), live({
+    itemId: '800751911647', sku: '1846-A1', title: 'Blade New', conditionDescription: 'Open box.',
+    description: '<p>Open box.. No power-on or functional testing was performed.</p><h3>Specifications</h3><ul><li>Blade: 1005 3-hole blade</li></ul>'
+  }), { validConditions: ['1000', '1500', '3000'] });
+  test('1846 drops the testing sentence and does not copy spec HTML into the note', row1846.proposed.conditionDescription === 'Open box.' && !/<li/.test(row1846.proposed.conditionDescription) && !/functional testing/.test(row1846.proposed.description) && !/\.\./.test(fix.stripTestingHtml(row1846.proposed.description)) && /3-hole blade/.test(row1846.proposed.description));
+
+  function descOf(itemId, html, extra){
+    var plan = fix.planByItemId(itemId);
+    var row = fix.buildPreview(plan, live(Object.assign({
+      itemId: itemId, sku: plan.sku + '-A1', title: 'Item Sealed', conditionId: plan.seen === 'used' ? '3000' : '1000',
+      conditionDescription: 'In the box.', description: html
+    }, extra || {})), { validConditions: ['1000', '1500', '3000', '7000'] });
+    return row.proposed.description;
+  }
+  var d1832 = descOf('800741233179', '<h3>Testing Notes</h3><p>This item is new and unopened, therefore no testing was performed.</p><h3>Overview</h3><p>Paul Mitchell rod.</p>');
+  var d2404 = descOf('800826184289', '<p>The cartridge is in its original packaging. No power-on or functional testing was performed as the item is factory-sealed.</p>');
+  var d2969 = descOf('800906217322'.replace('800906217322', '800796761723'), '<p>Ships in original packaging; therefore no further functional testing has been conducted.</p><h3>Specifications</h3><p>Brand: Cable</p>');
+  test('1832 removes the testing sentence and the empty Testing Notes heading', /Paul Mitchell rod/.test(d1832) && !/therefore/.test(d1832) && !/Testing Notes/.test(d1832) && !/no testing/i.test(d1832));
+  test('2404 keeps the packaging sentence and drops the testing sentence', /original packaging/.test(d2404) && !/functional testing/.test(d2404) && !/factory-sealed/.test(d2404) && !/as the item/.test(d2404));
+  test('2969 keeps the specs block and does not mash sentences into it', /Ships in original packaging/.test(d2969) && /<h3>Specifications<\/h3>/.test(d2969) && /Brand: Cable/.test(d2969) && !/therefore/.test(d2969) && !/functional testing/.test(d2969));
+
+  ['800741233759', '800807593201', '800815976399', '800832111205', '800847206200', '800883692117', '800883691805', '800906214225', '800883693465', '800843157426', '800567979792', '800567979274', '800754214291', '800780702241', '800878644710', '800878652411', '800963043668'].forEach(function(id){
+    var plan = fix.planByItemId(id);
+    var row = fix.buildPreview(plan, live({
+      itemId: id, sku: plan.sku + '-A1',
+      conditionId: plan.seen === 'used' ? '3000' : (plan.seen === '7000' ? '7000' : (plan.seen === 'blank' ? '' : '1000')),
+      title: plan.sealTitle ? 'Sample Product New Old Stock' : 'Sample Product Sealed',
+      conditionDescription: 'In the box.',
+      description: '<p>Overview of the item.</p><p>No power-on or functional testing was performed.</p><p>No further functional testing has been conducted.</p><p>It has not been tested for functionality.</p>'
+    }), { validConditions: ['1000', '1500', '3000', '7000'] });
+    test('SKU ' + plan.sku + ' description has no testing language', row.proposed && !fix.readinessProblems(row.proposed, plan).length && !/functional testing|has not been tested|for functionality/i.test(row.proposed.description));
+  });
+
+  test('a cut-off title or HTML note is not ready to send', fix.readinessProblems({ title: 'Switch New Old', conditionDescription: 'Factory sealed.', description: '<p>Fine.</p>' }, { sealTitle: true }).length > 0 && fix.readinessProblems({ title: 'X'.repeat(81), conditionDescription: 'Fine.', description: '<p>Fine.</p>' }, {}).some(function(p){ return /80/.test(p); }) && fix.readinessProblems({ title: 'Fine Sealed', conditionDescription: '<li>Blade</li>', description: '<p>Fine.</p>' }, { sealTitle: true }).some(function(p){ return /HTML/.test(p); }));
+
+  var inheritedXml = '<GetCategoryFeaturesResponse><Ack>Success</Ack><SiteDefaults><ConditionValues><Condition><ID>1000</ID></Condition><Condition><ID>3000</ID></Condition><Condition><ID>7000</ID></Condition></ConditionValues></SiteDefaults><Category><CategoryID>16204</CategoryID><ConditionEnabled>Enabled</ConditionEnabled></Category></GetCategoryFeaturesResponse>';
+  var specificXml = '<GetCategoryFeaturesResponse><Ack>Success</Ack><SiteDefaults><ConditionValues><Condition><ID>7000</ID></Condition></ConditionValues></SiteDefaults><Category><CategoryID>16204</CategoryID><ConditionValues><Condition><ID>1000</ID></Condition><Condition><ID>1500</ID></Condition></ConditionValues></Category></GetCategoryFeaturesResponse>';
+  test('a category with no own condition list inherits the site values', fix.conditionIdsFromFeaturesXml(inheritedXml, '16204').join(',') === '1000,3000,7000');
+  test('a category condition list beats the site defaults', fix.conditionIdsFromFeaturesXml(specificXml, '16204').join(',') === '1000,1500');
+  test('the preview asks the metadata API when Trading has no conditions', exFn('readConditionFixPreview').indexOf('getItemConditionPolicies') > 0 && exFn('getCategoryFeatures').indexOf('conditionIdsFromFeaturesXml') > 0);
+  test('the phone page has per-item and approve-all buttons', /Approve this listing/.test(fix.pageHtml(fix.summarize([roomyRow]))) && /Approve all/.test(fix.pageHtml(fix.summarize([roomyRow]))) && /Back to listings/.test(fix.pageHtml(fix.summarize([roomyRow]))));
 
   test('plain SKU 1830 matches 1830-G5 and not 18301', (function(){
     var hit = policy.matchSkuPrefix('1830', [{ sku: '1830-G5', itemId: '800741233759' }, { sku: '18301-A1', itemId: '999' }]);
