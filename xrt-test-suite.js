@@ -1340,7 +1340,7 @@ test('padded dims sorted so L >= W',    has('if(padded.w > padded.l){ var t = pa
 test('fit check tests both orientations', has('return (box.l >= padded.l && box.w >= padded.w) || (box.w >= padded.l && box.l >= padded.w);'));
 test('smallest fitting box chosen by volume', has('fitting.sort(function(a, b){ return (a.l * a.w * a.h) - (b.l * b.w * b.h); });'));
 test('height cut down to Math.ceil(padded.h)', has('var cutH = Math.ceil(padded.h);') && has('var wasCut = chosen.h > cutH;'));
-test('tare weight tiers +8/+16/+32oz',  has('var addedOz = rawWeightOz <= 96 ? 8 : (rawWeightOz <= 240 ? 16 : 32);'));
+test('tare weight tiers +8/+32/+48oz',  has('var addedOz = rawWeightOz <= 96 ? 8 : (rawWeightOz <= 240 ? 32 : 48);'));
 
 section('VOICE DIMENSIONS — Step 1 prompt parses spoken dimensions');
 test('Step 1 prompt asks for spoken dims', has('DIMENSIONS: If the seller spoke the item') && has('function voiceIdentifyFromPhotos'));
@@ -1388,20 +1388,20 @@ test('Box: badge prefers selected_box (/api/listings page)', has('var autoBox = 
     test('(box) small-box tare is +8oz',                            exact && exact.added_weight_oz === 8);
 
     // Cut-down worked example, recomputed for 6-sided padding. Weight 150oz (96<150<=240 -> tare
-    // +16, buffer +4 total per dimension). item 18 x 9 x 8 -> padded 22 x 13 x 12 -> smallest
+    // +32 oz / 2 lb, buffer +4 total per dimension). item 18 x 9 x 8 -> padded 22 x 13 x 12 -> smallest
     // fitting stock box is 22x13x15 -> cut to 22x13x12 (same label as before — different input dims
     // needed to land on it once padding doubled from single-face to 6-sided).
     var cut = B(150, { item_length: 18, item_width: 9, item_height: 8 });
     test('(box) height cut-down matches the spec worked example', cut && cut.box_name === '22x13x12 (from 22x13x15)' && cut.length === 22 && cut.width === 13 && cut.height === 12);
-    test('(box) medium-box tare is +16oz',                        cut && cut.added_weight_oz === 16);
+    test('(box) medium-box tare is +32oz',                        cut && cut.added_weight_oz === 32);
 
-    // Heavy item (> 240oz -> 3in PER FACE, +6in total per dimension, +32oz tare). item 18x14x8 ->
+    // Heavy item (> 240oz -> 3in PER FACE, +6in total per dimension, +48oz / 3 lb tare). item 18x14x8 ->
     // padded 24x20x14 -> only 24x20x20 fits (26x16x15 and 24x18x18 both fail the W requirement) ->
     // cut to 24x20x14.
     var heavy = B(300, { item_length: 18, item_width: 14, item_height: 8 });
     test('(box) >15lb uses 3in-per-face (6in total) buffer', heavy && heavy.length === 24 && heavy.width === 20 && heavy.height === 14);
     test('(box) heavy cut-down box name',  heavy && heavy.box_name === '24x20x14 (from 24x20x20)');
-    test('(box) heavy tare is +32oz',      heavy && heavy.added_weight_oz === 32);
+    test('(box) heavy tare is +48oz',      heavy && heavy.added_weight_oz === 48);
 
     // Seller spoke length as the SHORTER side (item_length 9 < item_width 13) — selectBestBox must
     // still sort padded L>=W before matching, not just take the spoken order at face value.
@@ -1413,6 +1413,111 @@ test('Box: badge prefers selected_box (/api/listings page)', has('var autoBox = 
     test('(box) nothing fits -> null, never throws', B(500, { item_length: 40, item_width: 30, item_height: 30 }) === null);
   } catch(e){
     test('selectBestBox functional eval', false);
+    console.log('    ERROR:', e.message);
+  }
+})();
+
+// FedEx estimate allowances are 1 lb higher than they were. Ground Advantage (item weight
+// 6 lb or less) and a weight typed in as the finished box are not.
+section('FEDEX ESTIMATE PADDING — over 6 lb is 1 lb higher; 6 lb and under, and typed weights, are not');
+(function(){
+  function ex(n){
+    var s2 = content.indexOf('function ' + n + '(');
+    if (s2 < 0) return '';
+    var d = 0, seen = false, e = -1;
+    for (var i = s2; i < content.length; i++) { var c = content[i]; if (c === '{') { d++; seen = true; } else if (c === '}') { d--; if (seen && d === 0) { e = i + 1; break; } } }
+    return content.slice(s2, e);
+  }
+  try {
+    var box = {};
+    var code = 'var MIN_THRESHOLD = 30;\n'
+      + (content.match(/const STANDARD_GA_BOXES\s*=[\s\S]*?;/) || [''])[0] + '\n'
+      + (content.match(/const STANDARD_FEDEX_BOXES\s*=[\s\S]*?;/) || [''])[0] + '\n'
+      + (content.match(/var POLY_MAILER_SPEC = \{[\s\S]*?\};/) || [''])[0] + '\n'
+      + (content.match(/var STOCK_BOXES = \[[\s\S]*?\];/) || [''])[0] + '\n'
+      + ex('_sorted3') + '\n' + ex('_fitsBox') + '\n' + ex('_pickBox') + '\n' + ex('_boxStr') + '\n'
+      + ex('calcShipping') + '\n'
+      + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n'
+      + ex('selectBestBox') + '\n' + ex('normalizeManualPackage') + '\n' + ex('effectiveShipping') + '\n'
+      + ex('splitToLimit') + '\n' + ex('trimAspects') + '\n'
+      + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('sanitizeListingData') + '\n'
+      + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
+      + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
+      + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
+      + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
+      + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('buildAddItemXml') + '\n'
+      + 'box.tier = calculateShippingTier; box.ship = calcShipping; box.pick = selectBestBox; box.name = shippingPolicyName;'
+      + 'box.norm = normalizeManualPackage; box.eff = effectiveShipping; box.assemble = assembleVoiceRecordFromAI; box.xml = buildAddItemXml;';
+    var _log = console.log; console.log = function(){};
+    eval(code);
+    console.log = _log;
+
+    function quiet(fn){ var prev = console.log; console.log = function(){}; try { return fn(); } finally { console.log = prev; } }
+    var tier = function(lbs, oz){ return quiet(function(){ return box.tier(lbs, oz, 1); }); };
+    var gaName = 'GA 6lbs or less';
+    var fedexName = 'FedEx 6lbs or more';
+
+    // Scale / photo path. 6 lb 12 oz used to pack to 8 lb (add 1 lb 4 oz, round up). It now packs to 9 lb.
+    var fedex8 = tier(6, 12);
+    test('(scale) an estimate that was 8 lb FedEx is now 9 lb', fedex8.finalLbs === 9 && fedex8.finalOz === 0 && box.name(fedex8.shippingPolicyId) === fedexName);
+    // 4 lb 8 oz packs to exactly 5 lb on the unchanged Ground Advantage allowance.
+    var ga5 = tier(4, 8);
+    test('(scale) a 5 lb Ground Advantage estimate stays 5 lb', ga5.finalLbs === 5 && ga5.finalOz === 0 && box.name(ga5.shippingPolicyId) === gaName);
+    // 5 lb 8 oz packs to exactly 6 lb. Still Ground Advantage, still 6 lb.
+    var ga6 = tier(5, 8);
+    test('(scale) an estimate of exactly 6 lb stays 6 lb', ga6.finalLbs === 6 && ga6.finalOz === 0 && box.name(ga6.shippingPolicyId) === gaName);
+    // The 6 lb line is the item weight, decided before the allowance. Exactly 6 lb 0 oz stays
+    // Ground Advantage and keeps today's +8 oz round-up (7 lb). It does not take the FedEx allowance.
+    var line = tier(6, 0);
+    test('(scale) an item of exactly 6 lb stays Ground Advantage at 7 lb', line.finalLbs === 7 && line.finalOz === 0 && box.name(line.shippingPolicyId) === gaName);
+    // One ounce over that line is already FedEx, so it gets the higher allowance (9 lb, was 8 lb).
+    var justOver = tier(6, 1);
+    test('(scale) 6 lb 1 oz is FedEx and estimates 9 lb', justOver.finalLbs === 9 && justOver.finalOz === 0 && box.name(justOver.shippingPolicyId) === fedexName);
+    // Heavy allowance is +3 lb (was +2). Leftover ounces still round up one more pound.
+    var heavyExact = tier(16, 0);
+    var heavyOz = tier(16, 1);
+    test('(scale) heavy estimate is 1 lb higher and still rounds leftover ounces up', heavyExact.finalLbs === 19 && heavyExact.finalOz === 0 && heavyOz.finalLbs === 20 && heavyOz.finalOz === 0 && box.name(heavyExact.shippingPolicyId) === 'Heavy Calculated');
+
+    // Spoken dimensions. The allowance is added to the item weight and leftover ounces are kept.
+    // 7 lb + the old 1 lb was 8 lb; 7 lb + 2 lb is 9 lb.
+    function spoken(lbs, oz, dims){
+      return quiet(function(){
+        var t = box.tier(lbs, oz, 2);
+        var ai = { title: 'Acme Widget Used', grade: 'B', parts_repair: false, condition_box: 'Used.', description_html: '<p>Used.</p>', avg_sold_price: 40, suggested_price: 40, item_specifics: { Brand: 'Acme', Type: 'Widget' }, is_lot: false, lot_quantity: 1 };
+        var hints = { grade: 'B', brand: 'Acme', product_type: 'Widget', includes: [], features: [], quantity: 1 };
+        return box.assemble('2', 'A1', 1, 'acme widget grade B', hints, { lbs: lbs, oz: oz }, null, false, t, dims, ai);
+      });
+    }
+    var dims = { item_length: 8, item_width: 6, item_height: 4 };
+    var dimFedex = spoken(7, 0, dims);
+    test('(dims) a 7 lb item estimates 9 lb FedEx (was 8 lb)', dimFedex.listing.listed_weight === 9 && dimFedex.shipping_tier.finalLbs === 9 && dimFedex.shipping_tier.finalOz === 0 && dimFedex.listing.shipping_policy === fedexName);
+    var dim5 = spoken(4, 8, dims);
+    test('(dims) a 5 lb Ground Advantage estimate stays 5 lb', dim5.listing.listed_weight === 5 && dim5.shipping_tier.finalOz === 0 && dim5.listing.shipping_policy === gaName);
+    var dim6 = spoken(5, 8, dims);
+    test('(dims) an estimate of exactly 6 lb stays 6 lb', dim6.listing.listed_weight === 6 && dim6.shipping_tier.finalOz === 0 && dim6.listing.shipping_policy === gaName);
+    var dimLine = spoken(6, 0, dims);
+    test('(dims) an item of exactly 6 lb stays Ground Advantage at 6 lb 8 oz', dimLine.shipping_tier.finalLbs === 6 && dimLine.shipping_tier.finalOz === 8 && dimLine.listing.shipping_policy === gaName);
+
+    // Older fallback estimator, same bands.
+    var oldFedex = box.ship(108, null, {});
+    var oldGa = box.ship(72, null, {});
+    var oldLine = box.ship(96, null, {});
+    test('(fallback) FedEx allowance is 2 lb 4 oz and Ground Advantage is still +8 oz', oldFedex.listed_weight === 144 && oldFedex.shipping_policy === fedexName && oldGa.listed_weight === 80 && oldGa.shipping_policy === gaName && oldLine.listed_weight === 104 && oldLine.shipping_policy === gaName);
+
+    // Typed finished-box weight. No allowance and no round-up, including when an estimate exists beside it.
+    function enteredXml(lbs, length, width, height){
+      var norm = box.norm({ lbs: lbs, oz: 0, length: length, width: width, height: height });
+      var rec = { sku: 9, manual_package: norm.value, shipping_tier: tier(8, 0), listing: { title: 'Packed box', suggested_price: 25, custom_sku: '9-A1', item_specifics: {} }, meta: { grade: 'B' } };
+      var xml = quiet(function(){ return box.xml(rec, { categoryId: 293, pictureUrls: [], conditionId: 3000, policies: null }); });
+      var shown = box.eff(rec);
+      return { norm: norm, xml: xml, shown: shown };
+    }
+    var pack10 = enteredXml(10, 18, 14, 10);
+    var pack4 = enteredXml(4, 12, 9, 6);
+    test('(entered) a typed 10 lb packed box stays 10 lb', pack10.norm.ok && pack10.norm.value.lbs === 10 && pack10.norm.value.oz === 0 && pack10.shown.lbs === 10 && pack10.shown.oz === 0 && pack10.shown.manual === true && pack10.xml.indexOf('<WeightMajor unit="lbs">10</WeightMajor>') >= 0 && pack10.xml.indexOf('<WeightMinor unit="oz">0</WeightMinor>') >= 0 && pack10.xml.indexOf('<PackageLength unit="inches">18</PackageLength>') >= 0 && pack10.xml.indexOf('<PackageWidth unit="inches">14</PackageWidth>') >= 0 && pack10.xml.indexOf('<PackageDepth unit="inches">10</PackageDepth>') >= 0);
+    test('(entered) a typed 4 lb packed box stays 4 lb', pack4.norm.ok && pack4.norm.value.lbs === 4 && pack4.norm.value.oz === 0 && pack4.shown.lbs === 4 && pack4.shown.oz === 0 && pack4.xml.indexOf('<WeightMajor unit="lbs">4</WeightMajor>') >= 0 && pack4.xml.indexOf('<WeightMinor unit="oz">0</WeightMinor>') >= 0 && pack4.xml.indexOf('<PackageLength unit="inches">12</PackageLength>') >= 0 && pack4.xml.indexOf('<PackageDepth unit="inches">6</PackageDepth>') >= 0);
+  } catch(e){
+    test('FedEx estimate padding functional eval', false);
     console.log('    ERROR:', e.message);
   }
 })();
