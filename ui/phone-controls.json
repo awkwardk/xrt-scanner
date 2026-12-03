@@ -1,0 +1,293 @@
+{
+  "_comment": "One object in controls per button or link a phone user must be able to tap. Copy an existing object and set id, page, selector, name, and result. result.kind is text (a selector's text changes), visible (a selector appears), navigation (the tap opens url and the page shows text), dialog (a prompt or alert contains text), download, or count (the selector's count changes by delta). Optional request waits for that fetch. Use ${XRT_ADMIN_PIN} for the test admin PIN, never a real PIN. Set knownFailure to a short comment only when that control is already broken on main and a named fix is in progress; the runner marks that test test.fail. The Missing listing photos buttons below are the photo-buttons fix (Check listing photos, Open the photo page, Put photos back on eBay) and are expected to pass.",
+  "viewport": { "width": 390, "height": 844 },
+  "pages": [
+    { "path": "/settings", "name": "Settings", "text": ["Settings", "Missing listing photos", "Check listing photos", "Open the photo page", "Save settings"] },
+    { "path": "/photo-check", "name": "Photo check", "text": ["Missing photos", "Check listing photos"] },
+    { "path": "/promoted", "name": "Promoted", "text": ["Promoted listings", "Refresh the report"] },
+    { "path": "/api/listings", "name": "Listings", "text": ["Test Widget", "Copy Title", "Clear page"] },
+    { "path": "/orders", "name": "Orders", "text": ["Orders to pack", "Check eBay now"] },
+    { "path": "/profit-checks", "name": "Profit checks", "text": ["Profit checks", "Save hours", "Last 30 days", "Last calendar month"] },
+    { "path": "/payouts", "name": "Payouts", "text": ["Payouts", "Show"] },
+    { "path": "/ship-check", "name": "Shipping check", "text": ["Shipping check", "Check eBay now"] },
+    { "path": "/stale-stock", "name": "Stale stock", "text": ["Stale stock", "Refresh from eBay", "Download CSV"] }
+  ],
+  "controls": [
+    {
+      "id": "settings-save",
+      "page": "/settings",
+      "selector": "#settingsForm button[type='submit']",
+      "name": "Save settings",
+      "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } }
+    },
+    {
+      "id": "settings-add-tier",
+      "page": "/settings",
+      "selector": "#addTier",
+      "name": "Add a tier",
+      "result": { "kind": "count", "selector": "#tiers > div", "delta": 1 }
+    },
+    {
+      "id": "settings-remove-tier",
+      "page": "/settings",
+      "selector": "#tiers button[data-remove]",
+      "name": "Remove",
+      "knownFailure": "On main, each markdown tier has a Remove button with no click handler, so tapping it does not remove the row. Left as test.fail until that button is wired. Not the photo-buttons fix.",
+      "result": { "kind": "count", "selector": "#tiers > div", "delta": -1 }
+    },
+    {
+      "id": "settings-check-listing-photos",
+      "page": "/settings",
+      "selector": "#photoRepair #photoCheckBtn",
+      "name": "Check listing photos",
+      "section": "Missing listing photos",
+      "shot": "settings-check-listing-photos",
+      "result": { "kind": "text", "selector": "#photoCheckMsg", "contains": "eBay is not connected", "request": { "url": "/api/photo-check", "method": "GET" } }
+    },
+    {
+      "id": "settings-open-photo-page",
+      "page": "/settings",
+      "selector": "a[href='/photo-check']",
+      "name": "Open the photo page",
+      "section": "Missing listing photos",
+      "result": { "kind": "navigation", "url": "/photo-check", "text": "Check listing photos" }
+    },
+    {
+      "id": "settings-put-photos-back",
+      "page": "/settings",
+      "name": "Put photos back on eBay",
+      "section": "Missing listing photos",
+      "shot": "settings-put-photos-back",
+      "prepare": {
+        "route": {
+          "url": "**/api/photo-check",
+          "method": "GET",
+          "json": {
+            "readOnly": true,
+            "wrote": false,
+            "checked": 1,
+            "flagged": [{
+              "sku": "4242",
+              "title": "Test Widget",
+              "reason": "no eBay-hosted pictures",
+              "photosOnDisk": 2,
+              "wouldRevisePictures": true,
+              "changes": "pictures only"
+            }]
+          }
+        }
+      },
+      "steps": [
+        { "selector": "#photoCheckBtn", "result": { "kind": "visible", "selector": "#photoRepairBtn", "request": { "url": "/api/photo-check", "method": "GET" } } },
+        { "selector": "#photoRepairBtn", "result": { "kind": "text", "selector": "#photoCheckMsg", "contains": "Enter Kendall's PIN" } },
+        {
+          "fill": [{ "selector": "#photoPin", "value": "${XRT_ADMIN_PIN}" }],
+          "selector": "#photoRepairBtn",
+          "result": { "kind": "text", "selector": "#photoCheckMsg", "contains": "eBay is not connected", "request": { "url": "/api/photo-repair", "method": "POST" } }
+        }
+      ]
+    },
+    {
+      "id": "settings-back-to-listings",
+      "page": "/settings",
+      "selector": "a[href='/api/listings']",
+      "name": "Back to listings",
+      "result": { "kind": "navigation", "url": "/api/listings", "text": "Test Widget" }
+    },
+    {
+      "id": "photo-check-run",
+      "page": "/photo-check",
+      "selector": "#photoCheckBtn",
+      "name": "Check listing photos",
+      "shot": "photo-check-result",
+      "result": { "kind": "text", "selector": "#photoCheckMsg", "contains": "eBay is not connected", "request": { "url": "/api/photo-check", "method": "GET" } }
+    },
+    {
+      "id": "photo-check-put-photos-back",
+      "page": "/photo-check",
+      "name": "Put photos back on eBay",
+      "prepare": {
+        "route": {
+          "url": "**/api/photo-check",
+          "method": "GET",
+          "json": {
+            "readOnly": true,
+            "wrote": false,
+            "checked": 1,
+            "flagged": [{
+              "sku": "4242",
+              "title": "Test Widget",
+              "reason": "no eBay-hosted pictures",
+              "photosOnDisk": 2,
+              "wouldRevisePictures": true,
+              "changes": "pictures only"
+            }]
+          }
+        }
+      },
+      "steps": [
+        { "selector": "#photoCheckBtn", "result": { "kind": "visible", "selector": "#photoRepairBtn" } },
+        {
+          "fill": [{ "selector": "#photoPin", "value": "${XRT_ADMIN_PIN}" }],
+          "selector": "#photoRepairBtn",
+          "result": { "kind": "text", "selector": "#photoCheckMsg", "contains": "eBay is not connected", "request": { "url": "/api/photo-repair", "method": "POST" } }
+        }
+      ]
+    },
+    {
+      "id": "promoted-refresh",
+      "page": "/promoted",
+      "selector": "#promoBtn",
+      "name": "Refresh the report",
+      "shot": "promoted-refresh",
+      "result": { "kind": "text", "selector": "#promoMsg", "contains": "No eBay token", "request": { "url": "/api/promoted/refresh", "method": "POST" } }
+    },
+    {
+      "id": "listings-copy-title",
+      "page": "/api/listings",
+      "selector": "#btn_t_4242",
+      "name": "Copy Title",
+      "result": { "kind": "text", "selector": "#btn_t_4242", "contains": "Copied" }
+    },
+    {
+      "id": "listings-save-qty",
+      "page": "/api/listings",
+      "selector": "button[onclick=\"saveQty('4242')\"]",
+      "name": "Save Qty",
+      "fill": [{ "selector": "#qty_4242", "value": "2" }],
+      "result": { "kind": "text", "selector": "#qtymsg_4242", "contains": "Saved", "request": { "url": "/api/listings/4242", "method": "PATCH" }, "json": { "success": true } }
+    },
+    {
+      "id": "listings-regenerate",
+      "page": "/api/listings",
+      "selector": "#regbtn_4242",
+      "name": "Regenerate",
+      "result": { "kind": "visible", "selector": "#regpanel_4242" }
+    },
+    {
+      "id": "listings-schedule",
+      "page": "/api/listings",
+      "selector": "button[onclick=\"scheduleEbay('4242')\"]",
+      "name": "Schedule",
+      "result": { "kind": "dialog", "contains": "Pick a date" }
+    },
+    {
+      "id": "listings-clear-page",
+      "page": "/api/listings",
+      "selector": "button:has-text('Clear page')",
+      "name": "Clear page",
+      "result": { "kind": "dialog", "contains": "Type CLEAR" }
+    },
+    {
+      "id": "listings-fix-missing-photos",
+      "page": "/api/listings",
+      "selector": "button:has-text('Fix missing photos')",
+      "name": "Fix missing photos",
+      "result": { "kind": "dialog", "contains": "Kendall PIN" }
+    },
+    {
+      "id": "listings-refresh",
+      "page": "/api/listings",
+      "selector": "a:has-text('Refresh')",
+      "name": "Refresh",
+      "result": { "kind": "navigation", "url": "/api/listings", "text": "Test Widget" }
+    },
+    {
+      "id": "listings-pricing-rules",
+      "page": "/api/listings",
+      "selector": "a[href='/pricing-rules']",
+      "name": "Pricing rules",
+      "result": { "kind": "navigation", "url": "/pricing-rules", "text": "Pricing rules" }
+    },
+    {
+      "id": "orders-check-ebay",
+      "page": "/orders",
+      "selector": "a[href='/orders?refresh=1']",
+      "name": "Check eBay now",
+      "result": { "kind": "navigation", "url": "/orders?refresh=1", "text": "Orders to pack" }
+    },
+    {
+      "id": "profit-last-30-days",
+      "page": "/profit-checks",
+      "selector": "a[href='/profit-checks?days=30']",
+      "name": "Last 30 days",
+      "result": { "kind": "navigation", "url": "/profit-checks?days=30", "text": "Profit checks" }
+    },
+    {
+      "id": "profit-last-calendar-month",
+      "page": "/profit-checks",
+      "selector": "a[href='/profit-checks?month=prev']",
+      "name": "Last calendar month",
+      "result": { "kind": "navigation", "url": "month=prev", "text": "Profit checks" }
+    },
+    {
+      "id": "profit-last-7-days",
+      "page": "/profit-checks",
+      "selector": ".pc-links a[href='/profit-checks']",
+      "name": "Last 7 days",
+      "result": { "kind": "navigation", "url": "/profit-checks", "text": "Profit checks" }
+    },
+    {
+      "id": "profit-save-hours",
+      "page": "/profit-checks",
+      "selector": "#hoursForm button[type='submit']",
+      "name": "Save hours",
+      "fill": [
+        { "selector": "#hoursForm input[name='date']", "value": "2026-12-01" },
+        { "selector": "#hoursForm input[name='hours']", "value": "4" },
+        { "selector": "#hoursForm input[name='pin']", "value": "${XRT_ADMIN_PIN}" }
+      ],
+      "result": { "kind": "text", "selector": "#hoursMsg", "contains": "Saved", "request": { "url": "/api/reese-hours", "method": "POST" }, "json": { "success": true } }
+    },
+    {
+      "id": "profit-open-promoted",
+      "page": "/profit-checks",
+      "selector": "a:has-text('Open Promoted')",
+      "name": "Open Promoted",
+      "result": { "kind": "navigation", "url": "/promoted", "text": "Refresh the report" }
+    },
+    {
+      "id": "profit-shipping-check",
+      "page": "/profit-checks",
+      "selector": "p a[href='/ship-check']",
+      "name": "Shipping check",
+      "result": { "kind": "navigation", "url": "/ship-check", "text": "Shipping check" }
+    },
+    {
+      "id": "profit-stale-stock",
+      "page": "/profit-checks",
+      "selector": "p a[href='/stale-stock']",
+      "name": "Stale stock",
+      "result": { "kind": "navigation", "url": "/stale-stock", "text": "Stale stock" }
+    },
+    {
+      "id": "payouts-show",
+      "page": "/payouts",
+      "selector": "form[action='/payouts'] button",
+      "name": "Show",
+      "fill": [{ "selector": "input[name='week']", "value": "2026-11-18" }],
+      "result": { "kind": "navigation", "url": "week=2026-11-18", "text": "Payouts" }
+    },
+    {
+      "id": "ship-check-now",
+      "page": "/ship-check",
+      "selector": "a[href*='/ship-check?refresh=1']",
+      "name": "Check eBay now",
+      "result": { "kind": "navigation", "url": "/ship-check?refresh=1", "text": "Shipping check" }
+    },
+    {
+      "id": "stale-refresh",
+      "page": "/stale-stock",
+      "selector": "a[href='/stale-stock?refresh=1']",
+      "name": "Refresh from eBay",
+      "result": { "kind": "navigation", "url": "/stale-stock?refresh=1", "text": "Stale stock" }
+    },
+    {
+      "id": "stale-download-csv",
+      "page": "/stale-stock",
+      "selector": "a[href='/stale-stock.csv']",
+      "name": "Download CSV",
+      "result": { "kind": "download", "filename": "stale-stock.csv" }
+    }
+  ]
+}

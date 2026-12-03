@@ -4,12 +4,17 @@
   "description": "XRT Floor Scanner — eBay resale triage tool",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node xrt-test-suite.js server.js",
+    "test:ui": "playwright test --config=playwright.config.js"
   },
   "engines": {
     "node": ">=18.0.0"
   },
   "optionalDependencies": {
     "sharp": "^0.33.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
   }
 }
