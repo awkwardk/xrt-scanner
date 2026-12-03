@@ -3116,6 +3116,8 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   var settingsHtml = ops.settingsPageHtml(ops.defaultSettings({}), 'admin', null);
   var photoHtml = ops.photoCheckPageHtml({}, 'admin');
   test('settings and the photo page both render the check and repair buttons', settingsHtml.indexOf('id="photoCheckBtn"') > 0 && settingsHtml.indexOf('>Check listing photos<') > 0 && settingsHtml.indexOf('id="photoRepairBtn"') > 0 && settingsHtml.indexOf('Put photos back on eBay (') > 0 && settingsHtml.indexOf('fetch("/api/photo-check")') > 0 && settingsHtml.indexOf('apply:true') > 0 && settingsHtml.indexOf('href="/photo-check"') > 0 && photoHtml.indexOf('id="photoCheckBtn"') > 0 && photoHtml.indexOf('>Check listing photos<') > 0 && photoHtml.indexOf('id="photoRepairBtn"') > 0 && photoHtml.indexOf('"/api/photo-repair"') > 0 && photoHtml.indexOf('apply:true') > 0);
+  test('Remove drops that markdown tier row', settingsHtml.indexOf('data-remove') > 0 && settingsHtml.indexOf('getAttribute("data-remove")') > 0 && settingsHtml.indexOf('removeChild(row)') > 0);
+  test('the listings header wraps on a phone and the wide layout stays', has('@media (max-width:640px)') && has('.actions{flex-wrap:wrap;width:100%;}') && has('.actions{display:flex;gap:10px;}'));
   var described = ops.describePhotoFlags([
     { sku: '3092', itemId: '11', title: 'A', reason: 'picture URL is not hosted on eBay', count: 1 },
     { sku: '3095', itemId: '12', title: 'B', reason: 'picture URL is not hosted on eBay', count: 1 },

@@ -30,10 +30,14 @@
     {
       "id": "settings-remove-tier",
       "page": "/settings",
-      "selector": "#tiers button[data-remove]",
       "name": "Remove",
-      "knownFailure": "On main, each markdown tier has a Remove button with no click handler, so tapping it does not remove the row. Left as test.fail until that button is wired. Not the photo-buttons fix.",
-      "result": { "kind": "count", "selector": "#tiers > div", "delta": -1 }
+      "shot": "settings-remove-after",
+      "shotScroll": "Markdown tiers",
+      "steps": [
+        { "selector": "#tiers button[data-remove]", "result": { "kind": "count", "selector": "#tiers > div", "delta": -1 } },
+        { "selector": "#settingsForm button[type='submit']", "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } } },
+        { "reload": true, "result": { "kind": "reloaded", "selector": "#tiers > div", "equals": 3, "absent": "7-13 days", "contains": "14-20 days" } }
+      ]
     },
     {
       "id": "settings-check-listing-photos",
