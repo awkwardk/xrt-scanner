@@ -2313,12 +2313,20 @@ function savePromotedReport(prev, result){
   prev = prev || {};
   result = result || {};
   var sameTask = result.pending && prev.pending && prev.taskId && prev.taskId === result.taskId && prev.at;
+  var freshRows = !!(result.suggestions && result.suggestions.length) && !result.pending;
+  var keptPrevious = !freshRows && !!(prev.suggestions && prev.suggestions.length);
+  var window = ops.reportTaskBody(Date.now());
   var saved = {
     at: sameTask ? prev.at : new Date().toISOString(),
+    reportAt: freshRows ? new Date().toISOString() : (prev.reportAt || (keptPrevious ? (prev.at || '') : '')),
+    dateFrom: result.dateFrom || prev.dateFrom || window.dateFrom,
+    dateTo: result.dateTo || prev.dateTo || window.dateTo,
     pending: !!result.pending,
+    previous: !!result.pending && keptPrevious,
     failed: !!result.failed,
+    numbersMissing: result.numbersMissing != null ? !!result.numbersMissing : !!prev.numbersMissing,
     taskId: result.taskId || (result.pending ? (prev.taskId || '') : ''),
-    suggestions: (result.suggestions && result.suggestions.length) ? result.suggestions : (prev.suggestions || []),
+    suggestions: freshRows ? result.suggestions : ((result.suggestions && result.suggestions.length) ? result.suggestions : (prev.suggestions || [])),
     note: result.note || ''
   };
   try { fs.writeFileSync(PROMOTED_FILE, JSON.stringify(saved, null, 2)); } catch(w){}

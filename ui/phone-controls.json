@@ -4,7 +4,7 @@
   "pages": [
     { "path": "/settings", "name": "Settings", "text": ["Settings", "Missing listing photos", "Check listing photos", "Open the photo page", "Save settings"] },
     { "path": "/photo-check", "name": "Photo check", "text": ["Missing photos", "Check listing photos"] },
-    { "path": "/promoted", "name": "Promoted", "text": ["Promoted listings", "Refresh the report"] },
+    { "path": "/promoted", "name": "Promoted", "text": ["Promoted listings", "Refresh the report", "Report from", "PT"] },
     { "path": "/api/listings", "name": "Listings", "text": ["Test Widget", "Copy Title", "Clear page"] },
     { "path": "/orders", "name": "Orders", "text": ["Orders to pack", "Check eBay now"] },
     { "path": "/profit-checks", "name": "Profit checks", "text": ["Profit checks", "Save hours", "Last 30 days", "Last calendar month"] },
