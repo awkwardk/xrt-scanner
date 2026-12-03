@@ -151,7 +151,7 @@ test('manifest lists every phone control', async function () {
     const steps = control.steps || [{ selector: control.selector, result: control.result, fill: control.fill }];
     expect(steps.length).toBeGreaterThan(0);
     steps.forEach(function (step) {
-      expect(step.selector, control.id).toBeTruthy();
+      if (!step.reload) expect(step.selector, control.id).toBeTruthy();
       expect(step.result && step.result.kind, control.id).toBeTruthy();
     });
   });
@@ -165,6 +165,16 @@ for (let i = 0; i < manifest.pages.length; i++) {
     for (let t = 0; t < entry.text.length; t++) {
       await expect(page.locator('body')).toContainText(entry.text[t]);
     }
+    await page.evaluate(function () { window.scrollTo(0, 0); });
+    const wide = await page.evaluate(function () {
+      var doc = document.documentElement;
+      var body = document.body;
+      return {
+        scrollWidth: Math.max(doc.scrollWidth, body ? body.scrollWidth : 0),
+        clientWidth: doc.clientWidth
+      };
+    });
+    expect(wide.scrollWidth, entry.name + ' scrolls sideways (' + wide.scrollWidth + 'px > ' + wide.clientWidth + 'px)').toBeLessThanOrEqual(wide.clientWidth);
     const slug = entry.path.replace(/^\//, '').replace(/[^\w]+/g, '-') || 'home';
     await shot(page, 'page-' + slug);
     if (entry.path === '/settings') {
@@ -219,11 +229,39 @@ for (let c = 0; c < manifest.controls.length; c++) {
       await expect(page.locator('body')).toContainText(control.section);
     }
     const steps = control.steps || [{ selector: control.selector, result: control.result, fill: control.fill }];
-    for (let s = 0; s < steps.length; s++) await tap(page, control, steps[s]);
+    for (let s = 0; s < steps.length; s++) {
+      const step = steps[s];
+      if (step.reload) {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        if (step.result.equals != null) await expect(page.locator(step.result.selector)).toHaveCount(step.result.equals);
+        if (step.result.absent) await expect(page.locator('body')).not.toContainText(step.result.absent);
+        if (step.result.contains) await expect(page.locator('body')).toContainText(step.result.contains);
+        continue;
+      }
+      await tap(page, control, step);
+    }
+    if (control.shotScroll) await page.locator('h2', { hasText: control.shotScroll }).scrollIntoViewIfNeeded();
     if (control.shot) await shot(page, control.shot);
     expect(errors(), 'console errors after ' + control.name).toEqual([]);
   });
 }
+
+test('listings header buttons sit inside the phone width', async function ({ page }) {
+  await page.goto('/api/listings', { waitUntil: 'domcontentloaded' });
+  const width = page.viewportSize().width;
+  const labels = ['Pricing rules', 'Fix sealed listings', 'Answer key', 'Refresh', 'Clear page'];
+  for (let i = 0; i < labels.length; i++) {
+    const el = page.locator('.actions').getByText(labels[i], { exact: true });
+    await expect(el, labels[i]).toBeVisible();
+    await el.evaluate(function (node) { node.scrollIntoView({ block: 'center', inline: 'nearest' }); });
+    const box = await el.boundingBox();
+    expect(box, labels[i]).toBeTruthy();
+    expect(box.x, labels[i] + ' starts off the left edge').toBeGreaterThanOrEqual(-1);
+    expect(box.x + box.width, labels[i] + ' runs past ' + width + 'px').toBeLessThanOrEqual(width + 1);
+    const scrollX = await page.evaluate(function () { return window.scrollX || document.documentElement.scrollLeft || 0; });
+    expect(scrollX, labels[i] + ' needs a sideways scroll').toBe(0);
+  }
+});
 
 test('the test server made no outbound HTTPS calls', async function () {
   const file = process.env.XRT_UI_BLOCK_LOG || path.join('/tmp', 'xrt-phone-ui', 'outbound-blocked.log');
