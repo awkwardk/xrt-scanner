@@ -323,8 +323,7 @@ const EBAY_SCOPES = access.ebayScopes(process.env, [
   'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
   'https://api.ebay.com/oauth/api_scope/sell.marketing',
   'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
-  'https://api.ebay.com/oauth/api_scope/sell.finances',
-  'https://api.ebay.com/oauth/api_scope/sell.metadata.readonly'
+  'https://api.ebay.com/oauth/api_scope/sell.finances'
 ]);
 // Public base URL eBay uses to fetch our hosted photos for UploadSiteHostedPictures
 const EBAY_PHOTO_BASE = process.env.PUBLIC_BASE_URL || 'https://xrt-scanner.onrender.com';
@@ -2028,46 +2027,9 @@ function logConditionFix(row){
   if(log.length > 200) log = log.slice(log.length - 200);
   try { fs.writeFileSync(CONDITION_FIX_LOG, JSON.stringify(log, null, 2)); } catch(e){}
 }
-// Sell Metadata fallback when Trading omits ConditionValues for the category.
-// Read-only. A missing scope or empty answer leaves the preview warning in place.
-function getItemConditionPolicies(categoryId, token, callback){
-  if(!categoryId || !token){ callback(null, []); return; }
-  var path = '/sell/metadata/v1/marketplace/EBAY_US/get_item_condition_policies?filter=categoryIds:%7B' + encodeURIComponent(categoryId) + '%7D';
-  var options = {
-    hostname: EBAY_BASE.replace('https://', ''),
-    path: path,
-    method: 'GET',
-    headers: {
-      'Authorization': 'Bearer ' + token,
-      'Content-Type': 'application/json',
-      'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
-    }
-  };
-  var req = https.request(options, function(resp){
-    var d = ''; resp.on('data', function(c){ d += c; });
-    resp.on('end', function(){
-      if(resp.statusCode < 200 || resp.statusCode >= 300){
-        console.log('[CATEGORY] getItemConditionPolicies ' + categoryId + ' HTTP ' + resp.statusCode + ' ' + String(d).slice(0, 300));
-        callback(null, { ids: [], httpStatus: resp.statusCode, disabled: false });
-        return;
-      }
-      var body; try { body = JSON.parse(d); } catch(e){ callback(null, { ids: [], httpStatus: resp.statusCode, disabled: false }); return; }
-      var policies = Array.isArray(body.itemConditionPolicies) ? body.itemConditionPolicies : [];
-      var ids = [];
-      policies.forEach(function(policy){
-        (policy.itemConditions || []).forEach(function(cond){
-          var id = String(cond.conditionId || cond.conditionID || '').trim();
-          if(id && ids.indexOf(id) < 0) ids.push(id);
-        });
-      });
-      console.log('[CATEGORY] ' + categoryId + ' metadata conditions [' + ids.join(',') + ']');
-      callback(null, { ids: ids, httpStatus: resp.statusCode, disabled: policies.length > 0 && ids.length === 0 });
-    });
-  });
-  req.on('error', function(e){ console.log('[CATEGORY] getItemConditionPolicies ' + categoryId + ' ' + e.message); callback(null, { ids: [], httpStatus: 0, disabled: false }); });
-  req.end();
-}
-// Read-only. GetItem, GetCategoryFeatures, and getItemConditionPolicies only. Never revises.
+// Read-only. GetItem and GetCategoryFeatures only. Never revises.
+// The Metadata API is not on this eBay key, so a category with no Trading
+// ConditionValues is reported as unread instead of calling that API.
 function readConditionFixPreview(callback, opts){
   opts = opts || {};
   if(!opts.hold && conditionFixBusy){ callback(new Error('A condition fix is already running. Try again in a moment.')); return; }
@@ -2127,28 +2089,14 @@ function readConditionFixPreview(callback, opts){
             setTimeout(nextCat, 200);
             return;
           }
+          checked[id] = true;
           if(idsFromTrading.length){
-            checked[id] = true;
             map[id] = { ids: idsFromTrading, disabled: false };
-            setTimeout(nextCat, 200);
-            return;
+          } else {
+            map[id] = { ids: [], disabled: false };
+            lookupNote[id] = 'GetCategoryFeatures returned no ConditionValues for this category.';
           }
-          getItemConditionPolicies(id, token, function(_mErr, meta){
-            checked[id] = true;
-            meta = meta || {};
-            if(meta.ids && meta.ids.length){
-              map[id] = { ids: meta.ids, disabled: false };
-            } else if(meta.disabled){
-              map[id] = { ids: [], disabled: true };
-              lookupNote[id] = 'The metadata API returned this category with no item conditions.';
-            } else {
-              map[id] = { ids: [], disabled: false };
-              lookupNote[id] = 'GetCategoryFeatures returned no ConditionValues'
-                + (meta.httpStatus ? (' and the metadata API returned HTTP ' + meta.httpStatus) : ' and the metadata API returned none')
-                + '.';
-            }
-            setTimeout(nextCat, 200);
-          });
+          setTimeout(nextCat, 200);
         });
       }
       nextCat();

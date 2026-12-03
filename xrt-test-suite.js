@@ -2248,6 +2248,7 @@ section('SELLER OPS — settings, offers, markdowns, payouts');
   var gapBar = ops.listingsReconnectBar({ connected: true, scope: 'https://api.ebay.com/oauth/api_scope/sell.inventory' }, asked);
   test('the listings bar names a missing permission and links to reconnect', gapBar.indexOf('sell.marketing') > 0 && gapBar.indexOf('sell.finances') > 0 && gapBar.indexOf('>Reconnect eBay</a>') > 0 && gapBar.indexOf('/ebay-auth?return=' + encodeURIComponent('/api/listings')) > 0 && ops.listingsReconnectBar({ connected: true, scope: asked.join(' ') }, asked) === '' && ops.listingsReconnectBar({ connected: true, scope: '' }, asked) === '' && ops.listingsReconnectBar({ connected: false, expired: true, scope: '' }, asked) === '');
   test('the listings page shows that bar from the stored scope', has('listingsReconnectBar(ebayStat, EBAY_SCOPES)') && has('scope: t.scope'));
+  test('eBay sign-in does not ask for the metadata scope', !has('sell.metadata.readonly') && has('scopes: EBAY_SCOPES'));
   test('staff can read settings but not the editor', ops.settingsPageHtml(settings, 'staff').indexOf('Only Kendall can change') > 0 && ops.settingsPageHtml(settings, 'admin').indexOf('Save settings') > 0);
   var rehearsal = ops.rehearse(now);
   test('mock eBay run updates offers, drafts a sale, and does not touch ads', rehearsal.done && rehearsal.problems.length === 0 && rehearsal.offer.updated === 2 && rehearsal.approved.live === true && rehearsal.promoted.suggestions[0].apply === false);
@@ -2722,7 +2723,7 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   var specificXml = '<GetCategoryFeaturesResponse><Ack>Success</Ack><SiteDefaults><ConditionValues><Condition><ID>7000</ID></Condition></ConditionValues></SiteDefaults><Category><CategoryID>16204</CategoryID><ConditionValues><Condition><ID>1000</ID></Condition><Condition><ID>1500</ID></Condition></ConditionValues></Category></GetCategoryFeaturesResponse>';
   test('a category with no own condition list inherits the site values', fix.conditionIdsFromFeaturesXml(inheritedXml, '16204').join(',') === '1000,3000,7000');
   test('a category condition list beats the site defaults', fix.conditionIdsFromFeaturesXml(specificXml, '16204').join(',') === '1000,1500');
-  test('the preview asks the metadata API when Trading has no conditions', exFn('readConditionFixPreview').indexOf('getItemConditionPolicies') > 0 && exFn('getCategoryFeatures').indexOf('readConditionFeatures') > 0);
+  test('a category with no Trading conditions is left unread', exFn('readConditionFixPreview').indexOf('getCategoryFeatures') > 0 && exFn('readConditionFixPreview').indexOf('getItemConditionPolicies') < 0 && exFn('readConditionFixPreview').indexOf('GetCategoryFeatures returned no ConditionValues') > 0 && !has('getItemConditionPolicies') && !has('sell/metadata') && !has('sell.metadata.readonly'));
 
   function phraseRow(itemId, html, note){
     var plan = fix.planByItemId(itemId);
@@ -3006,6 +3007,31 @@ section('PROFIT CHECKS');
   test('days to sell prefers the eBay start and drops a 0-day processing date', tonerDays && tonerDays.averageDays === 31 && tonerDays.orders === 1 && tonerDays.units === 2 && covered.timeToSell.withDate.orders === 1 && covered.timeToSell.missingDate.orders === 1 && covered.timeToSell.withDate.orders + covered.timeToSell.missingDate.orders + covered.timeToSell.partial.orders === covered.timeToSell.totalOrders && covered.timeToSell.withDate.units + covered.timeToSell.missingDate.units === covered.timeToSell.totalUnits);
   test('orders and units are counted separately and the missing counts add up', covered.net.coverage.orders === 2 && covered.net.coverage.categorizedOrders === 1 && covered.net.coverage.uncategorizedOrders === 1 && covered.net.coverage.categorizedUnits === 2 && covered.net.coverage.uncategorizedUnits === 1 && covered.net.coverage.categorizedOrders + covered.net.coverage.uncategorizedOrders + covered.net.coverage.mixedOrders === covered.net.coverage.orders);
   test('labels for other periods are hidden and a label with no order is one line', covered.shipping.unmatchedCount === 0 && covered.shipping.noOrderId.count === 1 && covered.shipping.noOrderId.amount === 31.29 && covered.shipping.orders.filter(function(row){ return row.orderId === 'T'; })[0].buyerPaid === 5);
+  var realisticItem = '<GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Timestamp>2026-12-03T16:00:00.000Z</Timestamp><Ack>Success</Ack><Version>1199</Version><Item><ItemID>123456789012</ItemID><StartTime>1999-01-01T00:00:00.000Z</StartTime><ListingDetails><StartTime>2026-09-15T18:22:11.000Z</StartTime><EndTime>2026-12-15T18:22:11.000Z</EndTime><ViewItemURL>https://www.ebay.com/itm/123456789012</ViewItemURL></ListingDetails><PrimaryCategory><CategoryID>175673</CategoryID><CategoryName>Monitors, Projectors &amp; Accs</CategoryName></PrimaryCategory><Title>Dell monitor</Title></Item></GetItemResponse>';
+  var realistic = profit.parseItemFacts(realisticItem);
+  var factReq = profit.itemFactRequest('123456789012');
+  test('GetItem uses ListingDetails.StartTime and decodes the category once', realistic.ok === true && realistic.startTime === '2026-09-15T18:22:11.000Z' && realistic.category === 'Monitors, Projectors & Accs' && realistic.categoryId === '175673' && factReq.indexOf('Item.ListingDetails.StartTime') > 0 && factReq.indexOf('<OutputSelector>Item.StartTime</OutputSelector>') < 0 && factReq.indexOf('IncludeItemSpecifics') > 0);
+  var ampReport = profit.buildProfitReport({
+    now: Date.parse('2026-12-03T20:00:00.000Z'),
+    query: { days: 90 },
+    itemFacts: [{ itemId: '123456789012', category: realistic.category, startTime: realistic.startTime }],
+    orders: [{
+      orderId: 'AMP',
+      creationDate: '2026-12-02T18:00:00.000Z',
+      pricingSummary: { priceSubtotal: { value: '40.00' }, deliveryCost: { value: '0.00' }, total: { value: '40.00' } },
+      lineItems: [{ lineItemId: 'LA', legacyItemId: '123456789012', title: 'Dell monitor', quantity: 1, lineItemCost: { value: '40.00' } }]
+    }, {
+      orderId: 'LINE',
+      creationDate: '2026-12-01T18:00:00.000Z',
+      lineItems: [{ lineItemId: 'LB', legacyItemId: '777', title: 'Switch', quantity: 1, lineItemCost: { value: '15.00' }, listingStartTime: '2026-10-01T00:00:00.000Z' }]
+    }],
+    transactions: [
+      { transactionType: 'SALE', orderId: 'AMP', transactionDate: '2026-12-02T18:00:00.000Z', orderLineItems: [{ lineItemId: 'LA', marketplaceFees: [{ feeType: 'FINAL_VALUE_FEE', amount: { value: '4.00' } }] }] },
+      { transactionType: 'SALE', orderId: 'LINE', transactionDate: '2026-12-01T18:00:00.000Z', orderLineItems: [{ lineItemId: 'LB', marketplaceFees: [{ feeType: 'FINAL_VALUE_FEE', amount: { value: '2.00' } }] }] }
+    ]
+  });
+  var ampPage = profit.pageHtml(ampReport, 'staff');
+  test('days to sell uses the listing start and the page shows an ampersand once', ampReport.timeToSell.withDate.orders === 2 && ampReport.timeToSell.missingDate.orders === 0 && ampReport.timeToSell.byCategory.some(function(row){ return row.category === 'Monitors, Projectors & Accs' && row.averageDays > 0; }) && ampPage.indexOf('Monitors, Projectors &amp; Accs') > 0 && ampPage.indexOf('&amp;amp;') < 0);
   var parsedFact = profit.parseItemFacts('<GetItemResponse><Ack>Success</Ack><Item><ItemID>55</ItemID><StartTime>2026-10-01T00:00:00.000Z</StartTime><PrimaryCategory><CategoryID>177</CategoryID><CategoryName>Laptops</CategoryName></PrimaryCategory></Item></GetItemResponse>');
   test('GetItem category and start time are read', parsedFact.ok === true && parsedFact.category === 'Laptops' && parsedFact.categoryId === '177' && parsedFact.startTime === '2026-10-01T00:00:00.000Z' && profit.itemFactRequest('55').indexOf('<GetItemRequest') > 0 && profit.itemFactRequest('55').indexOf('Revise') < 0 && profit.parseItemFacts('<GetItemResponse><Ack>Failure</Ack><Errors><ShortMessage>Missing</ShortMessage></Errors></GetItemResponse>').ok === false);
   var factCalls = [];

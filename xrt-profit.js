@@ -50,6 +50,22 @@ function moneyText(n){
 function htmlEscape(s){
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+function decodeXmlEntities(s){
+  return String(s == null ? '' : s)
+    .replace(/&#x([0-9a-fA-F]+);/g, function(_, hex){
+      var code = parseInt(hex, 16);
+      return (code > 0 && code < 0x110000) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&#(\d+);/g, function(_, num){
+      var code = parseInt(num, 10);
+      return (code > 0 && code < 0x110000) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
 function hasMoney(node){
   if(node == null || node === '') return false;
   if(typeof node === 'number') return isFinite(node);
@@ -362,6 +378,23 @@ function buyerShippingOf(order, saleTx){
     rule: ''
   };
 }
+function listingStartFromLine(li){
+  if(!li) return '';
+  var details = li.listingDetails || li.ListingDetails || {};
+  var props = li.properties || {};
+  var item = li.item || {};
+  var candidates = [
+    li.listingStartTime, li.listingStartDate, li.startTime,
+    details.startTime, details.StartTime,
+    props.listingStartDate, props.startTime,
+    item.startTime, item.listingStartTime
+  ];
+  var i;
+  for(i = 0; i < candidates.length; i++){
+    if(candidates[i] && !isNaN(Date.parse(candidates[i]))) return String(candidates[i]);
+  }
+  return '';
+}
 function normalizeOrder(order, saleTx){
   var lines = ((order && order.lineItems) || []).map(function(li){
     var saleKnown = hasMoney(li.lineItemCost);
@@ -371,6 +404,7 @@ function normalizeOrder(order, saleTx){
       itemId: String(li.legacyItemId || '').replace(/\D/g, ''),
       sku: String(li.sku || '').split('-')[0],
       title: li.title || '',
+      orderStart: listingStartFromLine(li),
       qty: qtyKnown ? (parseInt(li.quantity, 10) || 0) : null,
       qtyKnown: qtyKnown,
       sale: saleKnown ? moneyRound(moneyValue(li.lineItemCost)) : null,
@@ -519,7 +553,7 @@ function attachListings(orders, listings){
   orders.forEach(function(order){
     order.lines.forEach(function(line){
       var rec = (line.itemId && byItem[line.itemId]) || (line.sku && bySku[line.sku]) || null;
-      line.category = rec && rec.category ? rec.category : '';
+      line.category = rec && rec.category ? decodeXmlEntities(rec.category) : '';
       line.categorySource = rec && rec.category ? (rec.categorySource || 'scanner') : '';
       line.categoryNote = line.category ? '' : ((rec && rec.categoryNote) || 'eBay did not return a category for this item');
       line.listedAt = rec && rec.listedAt ? rec.listedAt : '';
@@ -1020,6 +1054,7 @@ function sameDay(a, b){
 }
 function startForLine(line){
   if(line && line.ebayStart) return { at: line.ebayStart, source: 'ebay', note: '' };
+  if(line && line.orderStart) return { at: line.orderStart, source: 'order', note: '' };
   var processed = (line && line.processedAt) || (line && line.listing && line.listing.processedAt) || '';
   if(line && line.listedAt && processed && sameDay(line.listedAt, processed)){
     return { at: line.listedAt, source: 'processing', note: 'the scanner date is when the item was processed, not when the eBay listing started' };
@@ -1229,10 +1264,10 @@ function mergeItemFacts(listings, facts){
       out.push(row);
     }
     if(!row.category && fact.category){
-      row.category = fact.category;
+      row.category = decodeXmlEntities(fact.category);
       row.categorySource = 'ebay';
     }
-    if(fact.startTime) row.ebayStart = fact.startTime;
+    if(fact.startTime && !row.ebayStart) row.ebayStart = fact.startTime;
     if(fact.categoryId && !row.categoryId) row.categoryId = String(fact.categoryId);
     if(!row.category && fact.error) row.categoryNote = fact.error;
   });
@@ -1245,18 +1280,23 @@ function xmlTag(xml, name){
 function itemFactRequest(itemId){
   var id = String(itemId || '').replace(/\D/g, '');
   return '<?xml version="1.0" encoding="utf-8"?><GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ItemID>'
-    + id + '</ItemID><OutputSelector>Item.ItemID</OutputSelector><OutputSelector>Item.StartTime</OutputSelector><OutputSelector>Item.PrimaryCategory.CategoryID</OutputSelector><OutputSelector>Item.PrimaryCategory.CategoryName</OutputSelector></GetItemRequest>';
+    + id + '</ItemID><IncludeItemSpecifics>false</IncludeItemSpecifics>'
+    + '<OutputSelector>Item.ItemID</OutputSelector>'
+    + '<OutputSelector>Item.ListingDetails.StartTime</OutputSelector>'
+    + '<OutputSelector>Item.PrimaryCategory.CategoryID</OutputSelector>'
+    + '<OutputSelector>Item.PrimaryCategory.CategoryName</OutputSelector></GetItemRequest>';
 }
 function parseItemFacts(xml){
   var text = String(xml || '');
   var ack = xmlTag(text, 'Ack');
   if(ack && ack !== 'Success' && ack !== 'Warning'){
-    return { ok: false, error: xmlTag(text, 'ShortMessage') || xmlTag(text, 'LongMessage') || 'eBay did not return this item' };
+    return { ok: false, error: decodeXmlEntities(xmlTag(text, 'ShortMessage') || xmlTag(text, 'LongMessage') || 'eBay did not return this item') };
   }
   var primary = xmlTag(text, 'PrimaryCategory');
-  var category = xmlTag(primary, 'CategoryName');
+  var category = decodeXmlEntities(xmlTag(primary, 'CategoryName'));
   var categoryId = xmlTag(primary, 'CategoryID');
-  var startTime = xmlTag(text, 'StartTime');
+  var details = xmlTag(text, 'ListingDetails');
+  var startTime = xmlTag(details, 'StartTime') || xmlTag(text, 'StartTime');
   if(!category && !startTime) return { ok: false, error: 'eBay did not include a category or a listing start date' };
   return { ok: true, category: category, categoryId: categoryId, startTime: startTime };
 }
@@ -1313,7 +1353,10 @@ function buildProfitReport(input){
   var now = input.now || Date.now();
   var period = input.period || profitPeriod(input.query || {}, now);
   var supplies = suppliesAmount(input.suppliesPerOrder);
-  var listings = mergeItemFacts(input.listings || [], input.itemFacts || []);
+  var activeStarts = (input.activeItems || []).map(function(item){
+    return { itemId: String(item && item.itemId || '').replace(/\D/g, ''), startTime: item && item.startTime || '' };
+  }).filter(function(row){ return row.itemId && row.startTime; });
+  var listings = mergeItemFacts(input.listings || [], (input.itemFacts || []).concat(activeStarts));
   var transactions = (input.pulled && input.pulled.transactions && input.pulled.transactions.rows) || input.transactions || null;
   var rawOrders = (input.pulled && input.pulled.orders && input.pulled.orders.rows) || input.orders || null;
   var orders = [];
