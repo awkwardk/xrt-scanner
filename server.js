@@ -6,6 +6,7 @@ const path = require('path');
 const child_process = require('child_process');
 const access = require('./xrt-access');
 const ops = require('./xrt-seller-ops');
+const profit = require('./xrt-profit');
 const conditionPolicy = require('./xrt-condition');
 const conditionFix = require('./xrt-condition-fix');
 
@@ -1333,9 +1334,14 @@ function tokenMeta(){
   var t = readEbayTokens() || {};
   return { scope: t.scope || '', seller_ops_scopes: !!t.seller_ops_scopes };
 }
-function ebayJson(host, method, urlPath, token, bodyObj, callback){
+function ebayJson(host, method, urlPath, token, bodyObj, opts, callback){
+  if(typeof opts === 'function'){ callback = opts; opts = null; }
+  opts = opts || {};
   var body = (bodyObj && method !== 'GET') ? JSON.stringify(bodyObj) : '';
-  var headers = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json', 'Content-Type': 'application/json' };
+  var scheme = opts.auth === 'IAF' ? 'IAF ' : 'Bearer ';
+  var headers = { 'Authorization': scheme + token, 'Accept': 'application/json' };
+  if(method !== 'GET' || body) headers['Content-Type'] = 'application/json';
+  if(opts.headers) Object.keys(opts.headers).forEach(function(key){ headers[key] = opts.headers[key]; });
   if(body) headers['Content-Length'] = Buffer.byteLength(body);
   var req = https.request({ hostname: host, path: urlPath, method: method, headers: headers }, function(res){
     var chunks = [];
@@ -1363,7 +1369,7 @@ function sellerClient(token){
     rest: function(spec, cb){
       var host = spec.host || 'api.ebay.com';
       if(EBAY_ENVIRONMENT === 'sandbox' && host === 'api.ebay.com') host = 'api.sandbox.ebay.com';
-      ebayJson(host, spec.method || 'GET', spec.path, token, spec.method === 'GET' ? null : spec.body, cb);
+      ebayJson(host, spec.method || 'GET', spec.path, token, spec.method === 'GET' ? null : spec.body, { auth: spec.auth, headers: spec.headers }, cb);
     }
   };
 }
@@ -2263,6 +2269,68 @@ function sendShipCheck(res, query, role, asJson){
     });
   });
 }
+var profitBusy = false;
+function loadProfitListings(){
+  var rows = [];
+  var names;
+  try { names = fs.readdirSync(path.join(DATA_DIR, 'items')); } catch(e){ return rows; }
+  names.forEach(function(name){
+    if(!name || name.indexOf('..') >= 0 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return;
+    var rec;
+    try { rec = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'items', name, 'listing.json'), 'utf8')); } catch(e){ return; }
+    rows.push(profit.listingFromRecord(rec));
+  });
+  return rows;
+}
+function sendProfitReport(res, query, role, asJson){
+  function finish(report){
+    report = report || profit.buildProfitReport({ query: query, ebayError: 'Could not build the report' });
+    if(asJson){ sendJSON(res, 200, report); return; }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(profit.pageHtml(report, role || ''));
+  }
+  if(profitBusy){
+    finish(profit.buildProfitReport({ query: query, ebayError: 'A profit check is already running. Wait a minute and open it again.' }));
+    return;
+  }
+  var settings = readSellerSettings();
+  var savedActive = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] });
+  var local = {
+    query: query,
+    listings: loadProfitListings(),
+    hours: profit.hoursMap(readJsonFile(path.join(DATA_DIR, 'reese-hours.json'), { days: {} })),
+    suppliesPerOrder: settings.supplies_per_order,
+    promoted: readJsonFile(PROMOTED_FILE, {}),
+    activeItems: savedActive.items || [],
+    activeAt: savedActive.at || ''
+  };
+  profitBusy = true;
+  withSellerClient(function(err, client){
+    if(err || !client){
+      profitBusy = false;
+      finish(profit.buildProfitReport(Object.assign({ ebayError: 'eBay is not connected' }, local)));
+      return;
+    }
+    var period = profit.profitPeriod(query, Date.now());
+    profit.pullSources(client, period, { financesHost: ops.financesHost(EBAY_ENVIRONMENT) }, function(pullErr, pulled){
+      ops.pullActiveListings(client, function(aErr, items){
+        profitBusy = false;
+        if(pullErr){
+          finish(profit.buildProfitReport(Object.assign({ ebayError: pullErr.message || 'Could not read eBay' }, local)));
+          return;
+        }
+        var fresh = !aErr && Array.isArray(items);
+        finish(profit.buildProfitReport(Object.assign({}, local, {
+          period: period,
+          pulled: pulled || {},
+          activeItems: fresh ? items : local.activeItems,
+          activeFresh: fresh,
+          activeError: aErr ? (aErr.message || 'Could not read active listings') : ''
+        })));
+      });
+    });
+  });
+}
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
   var query = require('url').parse(req.url, true).query;
@@ -2337,6 +2405,36 @@ function handleSellerOps(req, res){
       return true;
     }
     sendShipCheck(res, query, '', true);
+    return true;
+  }
+  if(pathOnly === '/api/ops/profit-checks'){
+    if(!buddyAuth(req, res)) return true;
+    if(req.method !== 'GET'){
+      sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This report only reads.' });
+      return true;
+    }
+    sendProfitReport(res, query, '', true);
+    return true;
+  }
+  if(pathOnly === '/api/reese-hours'){
+    if(req.method !== 'POST'){
+      sendJSON(res, 405, { wrote: false, error: "Hours are saved with a POST and Kendall's PIN." });
+      return true;
+    }
+    parseBody(req, function(err, body){
+      if(err || !body){ sendJSON(res, 400, { success: false, error: 'Bad request' }); return; }
+      if(access.roleForPin(body.pin, process.env) !== 'admin'){
+        sendJSON(res, 403, { success: false, error: "Enter Kendall's PIN to save hours." });
+        return;
+      }
+      var entry = profit.hoursEntry(body);
+      if(!entry.ok){ sendJSON(res, 400, { success: false, error: entry.error }); return; }
+      var file = path.join(DATA_DIR, 'reese-hours.json');
+      var store = profit.applyHours(readJsonFile(file, { days: {} }), entry, Date.now());
+      try { fs.writeFileSync(file, JSON.stringify(store, null, 2)); }
+      catch(w){ sendJSON(res, 200, { success: false, error: 'Could not save hours.' }); return; }
+      sendJSON(res, 200, { success: true, date: entry.date, hours: entry.hours });
+    });
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/api/ops/offer-status'){
@@ -2456,6 +2554,10 @@ function handleSellerOps(req, res){
       if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
       sendJSON(res, 200, { success: true, updated: result.updated, skipped: result.skipped });
     });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/profit-checks'){
+    sendProfitReport(res, query, req.xrtRole || '', false);
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/ship-check'){

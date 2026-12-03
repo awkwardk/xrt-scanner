@@ -2887,6 +2887,106 @@ section('SHIPPING QUANTITY CHECK');
   test('sending the check does not revise a listing', sender.indexOf('pullShipCheck') > 0 && sender.indexOf('wrote: false') > 0 && !/ReviseItem|ReviseFixedPriceItem|EndItem|AddItem|RelistItem/.test(sender));
 })();
 
+section('PROFIT CHECKS');
+(function(){
+  var profit = require('./xrt-profit');
+  var ops = require('./xrt-seller-ops');
+  var access = require('./xrt-access');
+  test('supplies estimate defaults to $1.50 and can be set', ops.normalizeSettings({}).supplies_per_order === 1.5 && ops.normalizeSettings({ supplies_per_order: 2.25 }).supplies_per_order === 2.25 && ops.normalizeSettings({ supplies_per_order: 0 }).supplies_per_order === 0 && ops.normalizeSettings({ supplies_per_order: -3 }).supplies_per_order === 1.5);
+  test('settings shows the supplies estimate', ops.settingsPageHtml(ops.defaultSettings(), 'admin').indexOf('supplies_per_order') > 0 && ops.settingsPageHtml(ops.defaultSettings(), 'admin').indexOf('name="supplies_per_order"') > 0);
+  var gain = profit.shippingGain(8, true, 6, true);
+  var loss = profit.shippingGain(5, true, 9, true);
+  var missing = profit.shippingGain(5, true, null, false);
+  test('shipping gain and loss use buyer pay minus the label', gain.gain === 2 && gain.outcome === 'gain' && loss.gain === -4 && loss.outcome === 'loss' && missing.gain === null && missing.outcome === 'not available');
+  var kept = profit.netForSale({ sale: 20, saleKnown: true, buyerShipping: 8, buyerShippingKnown: true, fees: 3, feesKnown: true, adFees: 1, adsKnown: true, label: 6, labelKnown: true, supplies: 1.5, suppliesEstimated: true });
+  var blocked = profit.netForSale({ sale: 30, saleKnown: true, buyerShipping: 5, buyerShippingKnown: true, fees: 4, feesKnown: true, adFees: null, adsKnown: false, label: 9, labelKnown: true, supplies: 1.5, suppliesEstimated: true });
+  test('what you keep subtracts fees, ads, the label, and estimated supplies', kept.net === 16.5 && kept.estimated === true && kept.missing.length === 0);
+  test('a missing piece leaves the net not available', blocked.net === null && blocked.missing.indexOf('ad fees') >= 0);
+  var labor = profit.laborMath({
+    days: ['2026-12-01', '2026-12-02'],
+    hours: { '2026-12-01': 5, '2026-12-02': 0 },
+    listedByDay: { '2026-12-01': 2, '2026-12-02': 0 },
+    processedByDay: { '2026-12-01': 10, '2026-12-02': 0 },
+    wage: 25
+  });
+  test('labor is $25 an hour divided by listings that day', labor.days[0].labor === 125 && labor.days[0].perListing === 62.5 && labor.days[0].perHour === 2 && labor.perListing === 62.5 && labor.perHour === 2 && labor.days[0].shortBy === 8);
+  test('zero hours does not invent items per hour', labor.days[1].perHour === null && /0/.test(labor.days[1].perHourNote));
+  var openLabor = profit.laborMath({ days: ['2026-12-01', '2026-12-02'], hours: { '2026-12-01': 5 }, listedByDay: { '2026-12-01': 2 }, processedByDay: { '2026-12-01': 4 }, wage: 25 });
+  test('missing hours leave the period labor not available', openLabor.labor === null && openLabor.perListing === null && openLabor.missingDays[0] === '2026-12-02' && openLabor.days[0].perListing === 62.5);
+  var now = Date.parse('2026-12-03T20:00:00.000Z');
+  var ages = profit.agingBuckets([
+    { itemId: '9', price: 10, quantity: 2, startTime: '2026-09-01T00:00:00.000Z' },
+    { itemId: '8', price: 25, quantity: 1, startTime: '2026-10-01T00:00:00.000Z' },
+    { itemId: '7', price: 5, quantity: 1, startTime: '2026-11-20T00:00:00.000Z' },
+    { itemId: '6', price: 5, quantity: 1, startTime: '' }
+  ], now);
+  test('aging buckets count value over 60 and 90 days', ages.over60.count === 2 && ages.over60.value === 45 && ages.over90.count === 1 && ages.over90.value === 20 && ages.unknownAge === 1);
+  var report = profit.buildProfitReport({
+    now: now,
+    query: { days: 7 },
+    suppliesPerOrder: 1.5,
+    orders: [
+      { orderId: '1', creationDate: '2026-12-02T18:00:00.000Z', pricingSummary: { deliveryCost: { value: '8.00' } }, lineItems: [{ lineItemId: 'L1', legacyItemId: '111', sku: '10', title: 'Mouse', quantity: 1, lineItemCost: { value: '20.00' } }] },
+      { orderId: '2', creationDate: '2026-12-01T18:00:00.000Z', pricingSummary: { deliveryCost: { value: '5.00' } }, lineItems: [{ lineItemId: 'L2', legacyItemId: '222', sku: '11', title: 'Cables', quantity: 3, lineItemCost: { value: '30.00' } }] },
+      { orderId: '3', creationDate: '2026-12-01T12:00:00.000Z', lineItems: [{ lineItemId: 'L3', legacyItemId: '333', sku: '12', title: 'Dock', quantity: 1, lineItemCost: { value: '40.00' } }] }
+    ],
+    transactions: [
+      { transactionId: 'lab1', transactionType: 'SHIPPING_LABEL', orderId: '1', bookingEntry: 'DEBIT', amount: { value: '6.00' }, transactionDate: '2026-12-02T19:00:00.000Z' },
+      { transactionId: 'lab2', transactionType: 'SHIPPING_LABEL', orderId: '2', bookingEntry: 'DEBIT', amount: { value: '11.00' }, transactionDate: '2026-12-01T20:00:00.000Z' },
+      { transactionId: 'lab3', transactionType: 'SHIPPING_LABEL', orderId: '2', bookingEntry: 'CREDIT', amount: { value: '2.00' }, transactionDate: '2026-12-02T20:00:00.000Z', transactionMemo: 'Refund' },
+      { transactionId: 'sale1', transactionType: 'SALE', orderId: '1', transactionDate: '2026-12-02T18:00:00.000Z', orderLineItems: [{ lineItemId: 'L1', marketplaceFees: [{ feeType: 'FINAL_VALUE_FEE', amount: { value: '2.60' } }, { feeType: 'FINAL_VALUE_FEE_FIXED_PER_ORDER', amount: { value: '0.40' } }, { feeType: 'AD_FEE', amount: { value: '1.00' } }] }] },
+      { transactionId: 'sale2', transactionType: 'SALE', orderId: '2', transactionDate: '2026-12-01T18:00:00.000Z', totalFeeAmount: { value: '4.00' } }
+    ],
+    listings: [
+      { itemId: '111', sku: '10', category: 'Mice', listedAt: '2026-11-20T00:00:00.000Z', processedAt: '2026-11-20T00:00:00.000Z' },
+      { itemId: '222', sku: '11', category: 'Cables', listedAt: '2026-11-01T00:00:00.000Z', processedAt: '2026-12-01T15:00:00.000Z' },
+      { itemId: '444', sku: '13', category: 'Keyboards', listedAt: '2026-12-01T18:00:00.000Z', processedAt: '2026-12-01T16:00:00.000Z', soldPrice: 50 }
+    ],
+    activeItems: [
+      { itemId: '9', price: 10, quantity: 2, startTime: '2026-09-01T00:00:00.000Z' },
+      { itemId: '8', price: 25, quantity: 1, startTime: '2026-10-01T00:00:00.000Z' },
+      { itemId: '7', price: 5, quantity: 1, startTime: '2026-11-20T00:00:00.000Z' }
+    ],
+    activeFresh: true,
+    hours: { '2026-12-01': 5 },
+    promoted: { at: '2026-12-03T00:00:00.000Z', suggestions: [{ itemId: '111', title: 'Mouse', ad_fees: 1, attributed_sales: 20, current_rate: 5, apply: false }] },
+    returnsPayload: { members: [
+      { creationInfo: { creationDate: { value: '2026-12-02T00:00:00.000Z' }, reason: 'NOT_AS_DESCRIBED', reasonType: 'SNAD', item: { itemId: '111' } } },
+      { creationInfo: { creationDate: { value: '2026-12-02T00:00:00.000Z' }, reason: 'ORDERED_ACCIDENTALLY', reasonType: 'REMORSE', item: { itemId: '222' } } }
+    ]}
+  });
+  var ship1 = report.shipping.orders.filter(function(row){ return row.orderId === '1'; })[0];
+  var ship2 = report.shipping.orders.filter(function(row){ return row.orderId === '2'; })[0];
+  var ship3 = report.shipping.orders.filter(function(row){ return row.orderId === '3'; })[0];
+  test('each order shows shipping gain or loss and multi-quantity stands apart', ship1.gain === 2 && ship2.gain === -4 && ship2.multi === true && ship2.labelCost === 9 && report.shipping.multi.length === 1 && report.shipping.multi[0].orderId === '2' && report.shipping.totalGain === -2 && ship3.gain === null && /label/.test(ship3.labelNote));
+  var net1 = report.net.orders.filter(function(row){ return row.orderId === '1'; })[0];
+  var net2 = report.net.orders.filter(function(row){ return row.orderId === '2'; })[0];
+  test('category rollup keeps only complete orders and marks supplies estimated', net1.net === 16.5 && net1.netEstimated === true && net1.category === 'Mice' && net2.net === null && report.net.total === 16.5 && report.net.byCategory[0].category === 'Mice' && report.net.byCategory[0].net === 16.5);
+  var day = report.reese.days.filter(function(row){ return row.date === '2026-12-01'; })[0];
+  test('Reese hours make labor per listing and the report says who is untagged', day.processed === 2 && day.listed === 1 && day.perListing === 125 && day.perHour === 0.4 && report.reese.soldValue === 50 && report.reese.whoKnown === false && /does not save who/.test(report.reese.whoNote) && report.reese.labor === null);
+  test('days to sell and promoted fees use the real numbers', report.timeToSell.byCategory.some(function(row){ return row.category === 'Mice' && row.averageDays === 12; }) && report.timeToSell.missingListingDate === 1 && report.promoted.adFees === 1 && report.promoted.attributedSales === 20 && report.returns.count === 2 && report.returns.notAsDescribed === 1 && report.aging.over90.value === 20);
+  test('a label with no charge-or-refund flag is not guessed', profit.labelForOrder('9', [{ transactionType: 'SHIPPING_LABEL', orderId: '9', amount: { value: '4.00' } }]).known === false);
+  test('a shipping discount is not folded in when eBay does not say if the total already includes it', profit.buyerShippingOf({ pricingSummary: { deliveryCost: { value: '8.00' }, deliveryDiscount: { value: '3.00' } } }).known === false && profit.buyerShippingOf({ pricingSummary: { deliveryCost: { value: '0.00' } } }).amount === 0);
+  var month = profit.profitPeriod({ month: 'prev' }, now);
+  test('last calendar month is the previous Pacific month', profit.pacificYmd(month.from) === '2026-11-01' && profit.pacificYmd(month.to) === '2026-11-30' && month.label === 'Last calendar month');
+  test('hours entry rejects a bad day and keeps a valid one', profit.hoursEntry({ date: 'tomorrow', hours: 5 }).ok === false && profit.hoursEntry({ date: '2026-12-01', hours: 6.5 }).hours === 6.5 && profit.applyHours({ days: {} }, { date: '2026-12-01', hours: 6.5 }, now).days['2026-12-01'].hours === 6.5);
+  var calls = [];
+  var client = { rest: function(spec, cb){
+    calls.push(spec.method + ' ' + spec.path);
+    if(spec.path.indexOf('/sell/fulfillment/') === 0){ cb(null, 200, { orders: [] }); return; }
+    if(spec.path.indexOf('/sell/finances/') === 0){ cb(null, 200, { transactions: [] }); return; }
+    if(spec.path.indexOf('/post-order/') === 0){ cb(null, 200, { members: [], paginationOutput: { totalEntries: 0 } }); return; }
+    cb(new Error('unexpected'));
+  }};
+  var pulled = null;
+  profit.pullSources(client, profit.profitPeriod({ days: 7 }, now), function(err, result){ pulled = result; test('the eBay read is GET only', !err && pulled.orders.rows && pulled.transactions.rows && pulled.returns.ok === true && calls.length === 3 && calls.every(function(line){ return line.indexOf('GET ') === 0; }) && profit.pullSources.toString().indexOf('POST') < 0 && profit.pullSources.toString().indexOf('Revise') < 0); });
+  var page = profit.pageHtml(report, 'staff');
+  test('the page names each check in plain words', page.indexOf('Shipping on each order') > 0 && page.indexOf('What you keep') > 0 && page.indexOf('Promoted listings') > 0 && page.indexOf('>Reese<') > 0 && page.indexOf('How long things take to sell') > 0 && page.indexOf('>Returns<') > 0 && page.indexOf('estimated') > 0 && page.indexOf('not available') > 0 && page.indexOf('Multi-quantity') > 0 && page.indexOf('/api/reese-hours') > 0 && page.indexOf('ReviseItem') < 0 && page.indexOf('EndItem') < 0);
+  test('profit checks sit with the seller tools and the JSON route only reads', ops.toolsNav('staff').indexOf('/profit-checks') > ops.toolsNav('staff').indexOf('/markdown') && access.isPublicPath('GET', '/api/ops/profit-checks') && access.isPublicPath('POST', '/api/ops/profit-checks') && !access.isPublicPath('GET', '/profit-checks') && !access.isPublicPath('POST', '/api/reese-hours') && !access.isAdminOnly('GET', '/profit-checks') && has("pathOnly === '/api/ops/profit-checks'") && has('This report only reads.') && has("pathOnly === '/profit-checks'") && has("'/api/reese-hours'") && has('Enter Kendall\'s PIN to save hours.') && has('buddyAuth(req, res)'));
+  var sender = exFn('sendProfitReport');
+  test('building the report does not revise a listing', sender.indexOf('pullSources') > 0 && sender.indexOf('pullActiveListings') > 0 && !/ReviseItem|ReviseFixedPriceItem|EndItem|AddItem|RelistItem|item_price_markdown|ad_report_task/.test(sender));
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});

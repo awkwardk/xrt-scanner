@@ -25,7 +25,8 @@ function defaultSettings(opts){
     item_overrides: {},
     unsupported_categories: [],
     photo_keep_days: 30,
-    snapshot_keep_days: 14
+    snapshot_keep_days: 14,
+    supplies_per_order: 1.5
   };
 }
 function keepDays(n, fallback){
@@ -77,6 +78,8 @@ function normalizeSettings(raw, opts){
   });
   base.photo_keep_days = keepDays(raw.photo_keep_days, 30);
   base.snapshot_keep_days = keepDays(raw.snapshot_keep_days, 14);
+  var supplies = parseFloat(raw.supplies_per_order);
+  base.supplies_per_order = (isFinite(supplies) && supplies >= 0 && supplies <= 100) ? Math.round(supplies * 100) / 100 : 1.5;
   return base;
 }
 
@@ -894,6 +897,7 @@ function toolsNav(role){
     + link('/stale-stock', 'Stale stock')
     + link('/ship-check', 'Shipping check')
     + link('/markdown', 'Markdowns')
+    + link('/profit-checks', 'Profit checks')
     + link('/payouts', 'Payouts')
     + link('/promoted', 'Promoted')
     + (role === 'admin' ? link('/condition-fix', 'Fix sealed listings') : '')
@@ -923,7 +927,7 @@ function settingsPageHtml(settings, role, run){
   }).join('');
   var overs = Object.keys(s.item_overrides).map(function(id){ return id + ' ' + s.item_overrides[id]; }).join('\n');
   var form = role !== 'admin'
-    ? '<p><strong>Only Kendall can change these numbers.</strong> You can still open Orders, Stale stock, Shipping check, Markdowns, Payouts, and Promoted.</p>'
+    ? '<p><strong>Only Kendall can change these numbers.</strong> You can still open Orders, Stale stock, Shipping check, Markdowns, Profit checks, Payouts, and Promoted.</p>'
     : '<form id="settingsForm">'
       + '<p><label>Auto-accept offers at or above this percent of the Buy It Now price<br><input name="best_offer_accept_pct" value="' + s.best_offer_accept_pct + '" style="padding:10px;width:120px;font-size:16px;"> %</label></p>'
       + '<p>Offers below that still come in, so you can counter. This app does not set an auto-decline price. If Best Offer is off on a Seller Hub listing, saving turns Best Offer on and sets the auto-accept price.</p>'
@@ -932,15 +936,16 @@ function settingsPageHtml(settings, role, run){
       + '<p><label>And never below this dollar amount<br>$ <input name="min_threshold" value="' + s.min_threshold + '" style="padding:10px;width:120px;font-size:16px;"></label></p>'
       + '<p><label>Keep local photos this many days after eBay is hosting them<br><input name="photo_keep_days" value="' + s.photo_keep_days + '" style="padding:10px;width:120px;font-size:16px;"> days</label></p>'
       + '<p><label>Delete pre-clear snapshots older than this many days. The newest snapshot is always kept.<br><input name="snapshot_keep_days" value="' + s.snapshot_keep_days + '" style="padding:10px;width:120px;font-size:16px;"> days</label></p>'
+      + '<p><label>Supplies estimate per order. The weekly supplies sheet is not connected, so Profit checks labels this as estimated.<br>$ <input name="supplies_per_order" value="' + s.supplies_per_order + '" style="padding:10px;width:120px;font-size:16px;"></label></p>'
       + '<h2>Markdown tiers</h2><p>Day it starts, day it ends (blank means “and older”), percent off. Leave the percent blank for “decide list” (no automatic sale).</p><div id="tiers">' + tiers + '</div>'
       + '<p><button type="button" id="addTier" style="padding:10px 14px;">Add a tier</button></p>'
       + '<p><button type="submit" style="padding:12px 18px;background:#1565c0;color:#fff;border:none;border-radius:6px;font-weight:bold;font-size:16px;">Save settings</button></p>'
       + '<p id="settingsMsg" style="font-weight:bold;"></p></form>'
       + '<script>'
       + 'document.getElementById("addTier").onclick=function(){var d=document.createElement("div");d.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;";d.innerHTML="<input name=\\"start\\" style=\\"width:70px;padding:8px;\\"><input name=\\"end\\" placeholder=\\"open\\" style=\\"width:70px;padding:8px;\\"><input name=\\"pct\\" placeholder=\\"decide\\" style=\\"width:80px;padding:8px;\\">";document.getElementById("tiers").appendChild(d);};'
-      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,markdown_tiers:tiers,item_overrides:overs};fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){var m=document.getElementById("settingsMsg");m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?"Saved. Active listings are being updated.":(d.error||"Could not save");}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
+      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,supplies_per_order:f.supplies_per_order.value,markdown_tiers:tiers,item_overrides:overs};fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){var m=document.getElementById("settingsMsg");m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?"Saved. Active listings are being updated.":(d.error||"Could not save");}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
       + '</script>';
-  var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
+  var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Supplies estimate: $' + moneyText(s.supplies_per_order) + ' per order</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
   return pageShell('Settings', role, '<h1>Settings</h1>' + offerRunHtml(run) + summary + form
     + '<p>15% offers to watchers stay in Seller Hub. This app does not send those.</p>');
@@ -1175,6 +1180,7 @@ module.exports = {
   payoutsPageHtml: payoutsPageHtml,
   promotedPageHtml: promotedPageHtml,
   toolsNav: toolsNav,
+  pageShell: pageShell,
   rehearse: rehearse,
   photoRepairSkuList: photoRepairSkuList,
   revisePicturesXml: revisePicturesXml,
