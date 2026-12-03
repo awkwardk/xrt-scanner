@@ -2370,7 +2370,11 @@ function planNamedPhotoRepair(skus, cb){
       var itemId = rec && String(rec.ebay_item_id || '').replace(/\D/g, '');
       if(err || !token || !itemId){ rows.push(repairRowFromRecord(sku, rec, null)); next(); return; }
       ebayTradingCall('GetItem', ops.photoCheckItemXml(itemId), token, function(e2, status, xml){
-        rows.push(repairRowFromRecord(sku, rec, e2 ? null : ops.parsePhotoItemXml(xml || '')));
+        var live = e2 ? null : ops.parsePhotoItemXml(xml || '');
+        var row = repairRowFromRecord(sku, rec, live);
+        var pics = live && live.pictures;
+        row.pictures = pics ? { kind: pics.kind, count: pics.count, hosted: pics.hosted } : { kind: 'unread', count: 0, hosted: 0 };
+        rows.push(row);
         next();
       });
     }
@@ -2385,41 +2389,51 @@ function applyNamedPhotoRepair(plan, token, cb){
     var row = plan[i++];
     if(!row.wouldRevisePictures){
       results.push({ sku: row.sku, itemId: row.itemId, revised: false, uploaded: 0, skip: row.skip, changes: 'none' });
+      console.log('[PHOTO] repair SKU ' + row.sku + ' skipped: ' + (row.skip || 'not changed'));
       next();
       return;
     }
     var folder = String(row.sku).split('-')[0];
     var stems = photoStemsForSku(folder, loadSkuRecord(row.sku));
-    var urls = [];
+    var uploads = [];
     var p = 0;
-    function uploadNext(){
-      if(p >= stems.length){
-        ebayTradingCall('ReviseItem', ops.revisePicturesXml(row.itemId, urls), token, function(e2, status, body){
-          var ack = (String(body || '').match(/<Ack>([^<]*)<\/Ack>/) || [])[1] || '';
-          var ok = !e2 && (ack === 'Success' || ack === 'Warning');
-          results.push({
-            sku: row.sku, itemId: row.itemId, uploaded: urls.length, revised: ok, changes: 'pictures only',
-            error: ok ? '' : ((String(body || '').match(/<ShortMessage>([^<]*)<\/ShortMessage>/) || [])[1] || (e2 && e2.message) || ('HTTP ' + status))
-          });
-          next();
-        });
-        return;
-      }
-      var stem = stems[p++];
-      var filePath = path.join(DATA_DIR, 'items', folder, stem + '.jpg');
-      var image;
-      try { image = fs.readFileSync(filePath); } catch(e){
-        results.push({ sku: row.sku, itemId: row.itemId, revised: false, uploaded: 0, error: 'Photo file missing: ' + stem, changes: 'none' });
+    function finishSku(){
+      var decision = ops.pictureRepairAfterUploads(uploads);
+      console.log('[PHOTO] repair SKU ' + row.sku + ' uploads=' + uploads.length + ' revise=' + decision.revise + (decision.error ? ' error=' + decision.error : ''));
+      if(!decision.revise){
+        results.push({ sku: row.sku, itemId: row.itemId, revised: false, uploaded: 0, error: decision.error, changes: 'none' });
         next();
         return;
       }
-      uploadSiteHostedPicture(image, folder, stem, token, function(upErr, url){
-        if(upErr || !url || String(url).indexOf('/api/photo/') >= 0){
-          results.push({ sku: row.sku, itemId: row.itemId, revised: false, uploaded: urls.length, error: (upErr && upErr.message) || 'Photo upload did not return an eBay URL', changes: 'none' });
-          next();
+      ebayTradingCall('ReviseItem', ops.revisePicturesXml(row.itemId, decision.urls), token, function(e2, status, body){
+        var outcome = e2 ? { ok: false, error: e2.message, ack: '', shortMessage: '', errorCode: '' } : ops.revisePicturesOutcome(status, body);
+        console.log('[PHOTO] repair SKU ' + row.sku + ' revise ' + (outcome.ok ? 'ok' : 'failed') + ' pictures=' + decision.urls.length + (outcome.ok ? '' : ' Ack=' + (outcome.ack || '') + ' ShortMessage=' + (outcome.shortMessage || '') + ' ErrorCode=' + (outcome.errorCode || '') + ' ' + (outcome.error || '')));
+        results.push({
+          sku: row.sku, itemId: row.itemId, uploaded: decision.urls.length, revised: !!outcome.ok, changes: 'pictures only',
+          error: outcome.ok ? '' : (outcome.error || 'Pictures were not replaced')
+        });
+        next();
+      });
+    }
+    function uploadNext(){
+      if(!stems.length){
+        uploads.push({ ok: false, url: '', error: 'No photo files on disk for this SKU.' });
+        finishSku();
+        return;
+      }
+      if(p >= stems.length){ finishSku(); return; }
+      var stem = stems[p++];
+      uploadPhotoToEbay(folder, stem, token, function(upErr, url){
+        var hosted = url && /ebayimg\.com/i.test(String(url)) && String(url).indexOf('/api/photo/') < 0;
+        if(upErr || !hosted){
+          var message = (upErr && upErr.message) || 'Photo upload did not return an eBay URL';
+          uploads.push({ ok: false, url: '', error: message });
+          console.log('[PHOTO] repair SKU ' + folder + ' ' + stem + ' upload failed: ' + message);
+          finishSku();
           return;
         }
-        urls.push(url);
+        uploads.push({ ok: true, url: url, error: '' });
+        console.log('[PHOTO] repair SKU ' + folder + ' ' + stem + ' upload ok');
         uploadNext();
       });
     }
@@ -2553,7 +2567,18 @@ function handleSellerOps(req, res){
         getEbayToken(function(tErr, token){
           if(tErr || !token){ sendJSON(res, 200, { success: false, error: 'eBay is not connected', plan: plan && plan.plan }); return; }
           applyNamedPhotoRepair((plan && plan.plan) || [], token, function(aErr, results){
-            sendJSON(res, 200, { success: !aErr, wrote: true, dryRun: false, results: results || [], error: aErr && aErr.message });
+            results = results || [];
+            var intended = results.filter(function(row){ return row && !row.skip; });
+            var revisedCount = intended.filter(function(row){ return row.revised === true; }).length;
+            var success = !aErr && intended.length > 0 && revisedCount === intended.length;
+            sendJSON(res, 200, {
+              success: success,
+              wrote: revisedCount > 0,
+              dryRun: false,
+              revised: revisedCount,
+              results: results,
+              error: success ? '' : ((aErr && aErr.message) || 'Photos were not changed.')
+            });
           });
         });
       });
@@ -9180,6 +9205,7 @@ function uploadPhotoToEbay(sku, stem, token, callback){
   try { imageBuffer = fs.readFileSync(filePath); } catch(e){ callback(e); return; }
   postMediaImageFile(imageBuffer, token, function(err, imageId){
     if(!err && imageId){ getEbayImageEps(imageId, token, callback); return; }
+    console.log('[PHOTO] media upload failed for SKU ' + sku + ' ' + stemName + ': ' + ((err && err.message) || 'no image id') + '. Trying UploadSiteHostedPictures.');
     uploadSiteHostedPicture(imageBuffer, sku, stemName, token, function(err2, url){
       if(err2 || !url){ callback(err2 || err || new Error('Photo upload failed')); return; }
       callback(null, url);
@@ -9224,12 +9250,15 @@ function uploadSiteHostedPicture(imageBuffer, sku, stem, token, callback){
   var xml = '<?xml version="1.0" encoding="utf-8"?><UploadSiteHostedPicturesRequest xmlns="urn:ebay:apis:eBLBaseComponents"><PictureName>'
     + xmlEscape(String(sku) + '-' + String(stem)) + '</PictureName></UploadSiteHostedPicturesRequest>';
   ebayTradingMultipart('UploadSiteHostedPictures', xml, imageBuffer, token, function(err, status, data){
-    if(err){ callback(err); return; }
-    var full = (String(data || '').match(/<FullURL>([^<]+)<\/FullURL>/) || [])[1] || '';
-    if(!full) full = (String(data || '').match(/<PictureURL>([^<]+)<\/PictureURL>/) || [])[1] || '';
-    var ack = (String(data || '').match(/<Ack>([^<]*)<\/Ack>/) || [])[1] || '';
-    if((ack === 'Success' || ack === 'Warning') && full){ callback(null, full); return; }
-    callback(new Error('UploadSiteHostedPictures HTTP ' + status));
+    if(err){
+      console.log('[PHOTO] UploadSiteHostedPictures request failed for SKU ' + sku + ' ' + stem + ': ' + err.message);
+      callback(err);
+      return;
+    }
+    var parsed = ops.hostedPictureFromXml(status, data);
+    if(parsed.ok){ callback(null, parsed.url); return; }
+    console.log('[PHOTO] UploadSiteHostedPictures SKU ' + sku + ' ' + stem + ' Ack=' + parsed.ack + ' ShortMessage=' + parsed.shortMessage + ' LongMessage=' + parsed.longMessage + ' ErrorCode=' + parsed.errorCode + ' body=' + parsed.snippet);
+    callback(new Error(parsed.error));
   });
 }
 
