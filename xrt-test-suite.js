@@ -2789,6 +2789,104 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   test('apply uses ReviseItem and still refuses a non-admin', /ebayTradingCall\(call/.test(applyFn) && /ReviseItem/.test(applyFn) && applyFn.indexOf('buddyAuth') < 0 && applyFn.indexOf('backupToken') < 0 && has("conditionFixApplyAllowed(req)") && has("'/api/ops/condition-fix'"));
 })();
 
+section('SHIPPING QUANTITY CHECK');
+(function(){
+  var ops = require('./xrt-seller-ops');
+  var access = require('./xrt-access');
+  var example = {
+    itemId: '55', title: 'Five widgets', sku: '10', quantity: 5,
+    weightLb: 2, length: 12, width: 8, height: 6,
+    shippingType: 'Calculated', policyName: 'FedEx 6lbs or more', policyId: '272434338015',
+    service: 'FedExHomeDelivery'
+  };
+  var packed = ops.packBoxes(12, 8, 6, 5);
+  test('five 12x8x6 boxes keep the real cubic inches', packed.volume === 2880 && packed.waste === 0 && packed.length * packed.width * packed.height === 2880);
+  var flagged = ops.evaluateShipListing(example, { quotes: { 2: 8, 3: 12, 5: 18.4 }, zip: '10001' });
+  var full = flagged.rows.filter(function(r){ return r.qty === 5; })[0];
+  test('5 x 2 lb in a 12x8x6 box is flagged', flagged.flagged === true && flagged.status === 'flag' && full.charged_lb === 10 && full.real_lb === 21 && full.gap_lb === 11 && full.real_dim_lb === 20.72);
+  test('qty 2 and qty 3 are checked with the full quantity', flagged.rows.map(function(r){ return r.qty; }).join(',') === '2,3,5' && flagged.rows[0].flag === true);
+  test('the suggestion is text and names the three fixes', /flat rate/.test(flagged.suggestion) && /one lot/.test(flagged.suggestion) && /limit each buyer to one/.test(flagged.suggestion) && /does not change the listing/.test(flagged.suggestion) && flagged.suggestion.indexOf('<button') < 0);
+  var single = ops.evaluateShipListing({ quantity: 1, weightLb: 2, length: 12, width: 8, height: 6, shippingType: 'Calculated', policyName: 'FedEx 6lbs or more' });
+  test('a single quantity is not flagged', single.flagged === false && single.status === 'ok' && single.rows.length === 0);
+  var light = ops.evaluateShipListing({
+    quantity: 2, weightLb: 0.25, length: 6, width: 4, height: 1,
+    shippingType: 'Calculated', policyName: 'GA 6lbs or less', service: 'USPSParcel'
+  });
+  test('a small light USPS item is not flagged', light.flagged === false && light.carrier === 'usps' && light.rows[0].dim_applies === false && light.rows[0].gap_lb === 0);
+  var dense = ops.evaluateShipListing({
+    quantity: 2, weightLb: 2, length: 6, width: 4, height: 2,
+    shippingType: 'Calculated', policyName: 'FedEx 6lbs or more'
+  });
+  test('a small dense item is not flagged when the real weight still wins', dense.flagged === false && dense.rows[0].gap_lb === 0);
+  test('USPS dimensional weight starts only over 1728 cubic inches', ops.billableFor(1, 12, 12, 12, 'usps').dim_applies === false && ops.billableFor(1, 12, 12, 13, 'usps').dim_applies === true && ops.billableFor(2, 12, 8, 6, 'parcel').dim_applies === true);
+  var blind = ops.evaluateShipListing({ itemId: '57', title: 'No box', quantity: 4, weightLb: 1, length: 0, width: 0, height: 0, shippingType: 'Calculated', policyName: 'FedEx 6lbs or more' });
+  var noWeight = ops.evaluateShipListing({ itemId: '58', title: 'No weight', quantity: 3, weightLb: 0, length: 12, width: 8, height: 6, shippingType: 'Calculated' });
+  test('missing dimensions or weight is can\'t check, not a silent skip', blind.status === 'cant_check' && blind.flagged === false && /no dimensions/.test(blind.note) && noWeight.status === 'cant_check' && /no weight/.test(noWeight.note));
+  var flatLoss = ops.evaluateShipListing({
+    quantity: 5, weightLb: 2, length: 12, width: 8, height: 6,
+    shippingType: 'Flat', service: 'USPSPriority', flatCost: 5, additionalCost: 1
+  });
+  var flatOk = ops.evaluateShipListing({
+    quantity: 5, weightLb: 2, length: 12, width: 8, height: 6,
+    shippingType: 'Flat', flatCost: 20, additionalCost: 10
+  });
+  var flatFull = flatLoss.rows.filter(function(r){ return r.qty === 5; })[0];
+  test('flat shipping with a low extra-item amount is flagged in dollars', flatLoss.flagged === true && flatLoss.mode === 'flat' && flatFull.compare === 'dollars' && flatFull.charged_dollars === 9 && flatFull.real_dollars === 24.8 && flatFull.gap_dollars === 15.8 && /rough estimate/.test(flatLoss.note));
+  test('a flat rate that covers the combined box is not flagged', flatOk.flagged === false);
+  var noExtra = ops.evaluateShipListing({ quantity: 3, weightLb: 2, length: 12, width: 8, height: 6, shippingType: 'Flat', flatCost: 8 });
+  test('flat shipping with no per-extra amount is can\'t check', noExtra.status === 'cant_check' && /per-extra-item/.test(noExtra.note));
+  var stored = ops.packageFromRecord({ manual_package: { lbs: 2, oz: 0, length: 12, width: 8, height: 6 }, listing: { shipping_policy: 'FedEx 6lbs or more', shipping_profile_id: '272434338015' } });
+  test('a stored package can fill a blank eBay response', stored.weightLb === 2 && stored.length === 12 && stored.height === 6);
+  var parsed = ops.parseShipGetItem('<GetItemResponse><Ack>Success</Ack><Item><ItemID>55</ItemID><Title>Five widgets</Title><SKU>10</SKU><ShippingDetails><ShippingType>Calculated</ShippingType><ShippingServiceOptions><ShippingService>FedExHomeDelivery</ShippingService><ShippingServicePriority>1</ShippingServicePriority></ShippingServiceOptions></ShippingDetails><SellerProfiles><SellerShippingProfile><ShippingProfileID>272434338015</ShippingProfileID><ShippingProfileName>FedEx 6lbs or more</ShippingProfileName></SellerShippingProfile></SellerProfiles><ShippingPackageDetails><WeightMajor unit="lbs">2</WeightMajor><WeightMinor unit="oz">0</WeightMinor><PackageLength unit="inches">12</PackageLength><PackageWidth unit="inches">8</PackageWidth><PackageDepth unit="inches">6</PackageDepth></ShippingPackageDetails></Item></GetItemResponse>');
+  test('GetItem package details are read', parsed.weightLb === 2 && parsed.length === 12 && parsed.width === 8 && parsed.height === 6 && parsed.shippingType === 'Calculated' && parsed.policyName === 'FedEx 6lbs or more' && !parsed.error);
+  test('GetItemShipping reads the priority-1 price', ops.parseItemShippingCost('<GetItemShippingResponse><Ack>Success</Ack><ShippingDetails><ShippingServiceOptions><ShippingService>UPSGround</ShippingService><ShippingServiceCost currencyID="USD">22.50</ShippingServiceCost><ShippingServicePriority>2</ShippingServicePriority></ShippingServiceOptions><ShippingServiceOptions><ShippingService>FedExHomeDelivery</ShippingService><ShippingServiceCost currencyID="USD">18.40</ShippingServiceCost><ShippingServicePriority>1</ShippingServicePriority></ShippingServiceOptions></ShippingDetails></GetItemShippingResponse>') === 18.4);
+  test('a failed shipping price is not treated as zero', ops.parseItemShippingCost('<GetItemShippingResponse><Ack>Failure</Ack><Errors><ShortMessage>Nope</ShortMessage></Errors></GetItemShippingResponse>') === null);
+  test('the rate request is GetItemShipping for a ZIP and a quantity', ops.shipGetRateXml('55', 5, '02101').indexOf('<GetItemShippingRequest') > 0 && ops.shipGetRateXml('55', 5, '02101').indexOf('<QuantitySold>5</QuantitySold>') > 0 && ops.shipGetRateXml('55', 5, '02101').indexOf('<DestinationPostalCode>02101</DestinationPostalCode>') > 0 && ops.shipGetRateXml('55', 5, 'nope').indexOf('10001') > 0 && ops.shipGetItemXml('55').indexOf('<GetItemRequest') > 0 && !/Revise|EndItem|AddItem|Relist/.test(ops.shipGetItemXml('55') + ops.shipGetRateXml('55', 5, '')));
+  test('the far-zone ZIP defaults to 10001', ops.shipCheckZip('') === '10001' && ops.shipCheckZip('10001-1234') === '10001' && ops.DEFAULT_SHIP_ZIP === '10001');
+  var estSrc = exFn('estimateShipCost');
+  var estFn;
+  eval(estSrc + '\nestFn = estimateShipCost;');
+  test('the flat estimate matches the existing ship cost function', ops.shipCostForPounds(10) === parseFloat(estFn({ listed_weight: 10, listed_weight_unit: 'lbs' })) && ops.shipCostForPounds(2.5) === parseFloat(estFn({ listed_weight: 40, listed_weight_unit: 'oz' })) && ops.shipCostForPounds(21) === 24.8);
+  function activeXml(){
+    function item(id, title, sku, qty){
+      return '<Item><ItemID>' + id + '</ItemID><Title>' + title + '</Title><SKU>' + sku + '</SKU><QuantityAvailable>' + qty + '</QuantityAvailable><ListingType>FixedPriceItem</ListingType><WatchCount>0</WatchCount><StartTime>2026-11-01T00:00:00.000Z</StartTime><SellingStatus><CurrentPrice currencyID="USD">20.00</CurrentPrice></SellingStatus><PrimaryCategory><CategoryID>177</CategoryID></PrimaryCategory></Item>';
+    }
+    return '<GetMyeBaySellingResponse><Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult>'
+      + item('55', 'Five widgets', '10', 5) + item('56', 'One widget', '11', 1) + item('57', 'No box', '12', 4)
+      + '</ActiveList></GetMyeBaySellingResponse>';
+  }
+  var calls = [];
+  var client = { trading: function(name, xml, cb){
+    calls.push(name);
+    if(name === 'GetMyeBaySelling'){ cb(null, 200, activeXml()); return; }
+    if(name === 'GetItem'){
+      var id = (xml.match(/<ItemID>([^<]*)<\/ItemID>/) || [])[1];
+      if(id === '57'){
+        cb(null, 200, '<GetItemResponse><Ack>Success</Ack><Item><ItemID>57</ItemID><Title>No box</Title><Quantity>4</Quantity><ShippingDetails><ShippingType>Calculated</ShippingType></ShippingDetails><ShippingPackageDetails><WeightMajor unit="lbs">1</WeightMajor><WeightMinor unit="oz">0</WeightMinor></ShippingPackageDetails></Item></GetItemResponse>');
+        return;
+      }
+      cb(null, 200, '<GetItemResponse><Ack>Success</Ack><Item><ItemID>55</ItemID><Title>Five widgets</Title><SKU>10</SKU><Quantity>5</Quantity><ShippingDetails><ShippingType>Calculated</ShippingType></ShippingDetails><SellerProfiles><SellerShippingProfile><ShippingProfileName>FedEx 6lbs or more</ShippingProfileName></SellerShippingProfile></SellerProfiles><ShippingPackageDetails><WeightMajor unit="lbs">2</WeightMajor><WeightMinor unit="oz">0</WeightMinor><PackageLength unit="inches">12</PackageLength><PackageWidth unit="inches">8</PackageWidth><PackageDepth unit="inches">6</PackageDepth></ShippingPackageDetails></Item></GetItemResponse>');
+      return;
+    }
+    if(name === 'GetItemShipping'){
+      cb(null, 200, '<GetItemShippingResponse><Ack>Success</Ack><ShippingDetails><ShippingServiceOptions><ShippingServiceCost currencyID="USD">18.40</ShippingServiceCost><ShippingServicePriority>1</ShippingServicePriority></ShippingServiceOptions></ShippingDetails></GetItemShippingResponse>');
+      return;
+    }
+    cb(new Error('not a read'));
+  }};
+  var report = null, reportErr = null;
+  ops.pullShipCheck(client, { pauseMs: 0 }, function(err, result){ reportErr = err; report = result; });
+  var names = {};
+  calls.forEach(function(name){ names[name] = true; });
+  test('the live check only reads and flags the 5-pack', !reportErr && report.readOnly === true && report.wrote === false && report.zip === '10001' && report.skipped_single === 1 && report.counts.flagged === 1 && report.counts.cant_check === 1 && report.items.some(function(it){ return it.itemId === '55' && it.flagged; }) && report.items.some(function(it){ return it.itemId === '57' && it.status === 'cant_check'; }) && !report.items.some(function(it){ return it.itemId === '56'; }) && names.GetMyeBaySelling && names.GetItem && names.GetItemShipping && !names.ReviseItem && !names.ReviseFixedPriceItem && !names.EndItem && !names.AddItem);
+  var page = ops.shipCheckPageHtml(report, 'staff');
+  test('the shipping page shows the gap and has no apply control', page.indexOf('Shipping check') > 0 && page.indexOf('Five widgets') > 0 && page.indexOf('21') > 0 && page.indexOf('10') > 0 && page.indexOf("Can't check") > 0 && /flat rate/.test(page) && page.indexOf('<button') < 0 && page.indexOf('Revise') < 0 && page.indexOf('method="POST"') < 0 && /rough/.test(ops.shipCheckPageHtml({ items: [flatLoss], zip: '10001' }, 'staff')));
+  test('shipping check sits with the other seller tools', ops.toolsNav('staff').indexOf('/ship-check') > ops.toolsNav('staff').indexOf('/stale-stock') && ops.toolsNav('staff').indexOf('/ship-check') < ops.toolsNav('staff').indexOf('/markdown') && ops.toolsNav('staff').indexOf('>Shipping check<') > 0);
+  test('the ops route is a backup-token read and the page is not admin-only', access.isPublicPath('GET', '/api/ops/ship-check') && !access.isPublicPath('GET', '/ship-check') && !access.isAdminOnly('GET', '/ship-check') && has("pathOnly === '/api/ops/ship-check'") && has('This check only reads.') && has("pathOnly === '/ship-check'") && has('XRT_SHIP_CHECK_ZIP') && has('buddyAuth(req, res)'));
+  var sender = exFn('sendShipCheck');
+  test('sending the check does not revise a listing', sender.indexOf('pullShipCheck') > 0 && sender.indexOf('wrote: false') > 0 && !/ReviseItem|ReviseFixedPriceItem|EndItem|AddItem|RelistItem/.test(sender));
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});

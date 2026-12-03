@@ -1314,6 +1314,7 @@ var SELLER_SETTINGS_FILE = path.join(DATA_DIR, 'seller-settings.json');
 var ACTIVE_LISTINGS_FILE = path.join(DATA_DIR, 'active-listings.json');
 var ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 var MARKDOWN_FILE = path.join(DATA_DIR, 'markdown-drafts.json');
+var SHIP_CHECK_FILE = path.join(DATA_DIR, 'ship-check.json');
 var PROMOTED_FILE = path.join(DATA_DIR, 'promoted-report.json');
 var OFFER_RUN_FILE = path.join(DATA_DIR, 'offer-run.json');
 function readJsonFile(file, fallback){
@@ -2214,6 +2215,54 @@ function applyApprovedConditionFixes(body, callback){
     });
   }
 }
+var shipCheckBusy = false;
+function localShipRecords(){
+  var map = {};
+  var names;
+  try { names = fs.readdirSync(path.join(DATA_DIR, 'items')); } catch(e){ return map; }
+  names.forEach(function(name){
+    if(!name || name.indexOf('..') >= 0 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return;
+    var rec;
+    try { rec = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'items', name, 'listing.json'), 'utf8')); } catch(e){ return; }
+    var itemId = String(rec.ebay_item_id || '').replace(/\D/g, '');
+    var sku = String(rec.sku || name).split('-')[0];
+    if(itemId) map[itemId] = rec;
+    if(sku) map['sku:' + sku] = rec;
+  });
+  return map;
+}
+function sendShipCheck(res, query, role, asJson){
+  function finish(result){
+    result = result || { readOnly: true, wrote: false, items: [], error: 'Could not read listings' };
+    if(asJson){ sendJSON(res, 200, result); return; }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(ops.shipCheckPageHtml(result, role || ''));
+  }
+  if(shipCheckBusy){
+    finish({ readOnly: true, wrote: false, items: [], error: 'A shipping check is already running.' });
+    return;
+  }
+  shipCheckBusy = true;
+  withSellerClient(function(err, client){
+    if(err || !client){
+      shipCheckBusy = false;
+      finish({ readOnly: true, wrote: false, items: [], error: 'eBay is not connected' });
+      return;
+    }
+    ops.pullShipCheck(client, {
+      zip: (query && query.zip) || process.env.XRT_SHIP_CHECK_ZIP,
+      records: localShipRecords()
+    }, function(e2, result){
+      shipCheckBusy = false;
+      if(e2 || !result){
+        finish({ readOnly: true, wrote: false, items: [], error: 'Could not read listings' });
+        return;
+      }
+      try { fs.writeFileSync(SHIP_CHECK_FILE, JSON.stringify(result, null, 2)); } catch(w){}
+      finish(result);
+    });
+  });
+}
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
   var query = require('url').parse(req.url, true).query;
@@ -2279,6 +2328,15 @@ function handleSellerOps(req, res){
       }
       runPhotoRepair(body.apply !== false, function(result){ sendJSON(res, 200, result); });
     });
+    return true;
+  }
+  if(pathOnly === '/api/ops/ship-check'){
+    if(!buddyAuth(req, res)) return true;
+    if(req.method !== 'GET'){
+      sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This check only reads.' });
+      return true;
+    }
+    sendShipCheck(res, query, '', true);
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/api/ops/offer-status'){
@@ -2398,6 +2456,15 @@ function handleSellerOps(req, res){
       if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
       sendJSON(res, 200, { success: true, updated: result.updated, skipped: result.skipped });
     });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/ship-check'){
+    if(query.refresh === '1'){
+      sendShipCheck(res, query, req.xrtRole || '', false);
+    } else {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(ops.shipCheckPageHtml(readJsonFile(SHIP_CHECK_FILE, { items: [] }), req.xrtRole || ''));
+    }
     return true;
   }
   if(req.method === 'GET' && (pathOnly === '/stale-stock' || pathOnly === '/stale-stock.csv')){
