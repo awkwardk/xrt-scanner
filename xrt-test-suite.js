@@ -2338,9 +2338,12 @@ section('PHOTO REPAIR');
   var ops = require('./xrt-seller-ops');
   var list = ops.photoRepairSkuList([
     { sku: 4000, ebay_item_id: '9', listed_at: new Date().toISOString() },
-    { sku: 1, ebay_item_id: '8', listed_at: '2020-01-01T00:00:00.000Z' }
+    { sku: 1, ebay_item_id: '8', listed_at: '2020-01-01T00:00:00.000Z' },
+    { sku: '3096', ebay_item_id: '1', listed_at: '2020-01-01T00:00:00.000Z' },
+    { sku: '3099', ebay_item_id: '2', listed_at: new Date().toISOString(), listing: { custom_sku: '3099-B1' } },
+    { sku: '3095', ebay_item_id: '3', listed_at: new Date().toISOString(), sale: { sold_price: 10 } }
   ], Date.now());
-  test('repair covers SKUs 3096-3106 and a listing from the last 3 days', list.indexOf('3096') >= 0 && list.indexOf('3106') >= 0 && list.length === 12 && list.indexOf('4000') >= 0 && list.indexOf('1') < 0);
+  test('recent repair list does not force old SKUs and skips sold and boxed SKUs', list.indexOf('4000') >= 0 && list.indexOf('3096') < 0 && list.indexOf('3106') < 0 && list.indexOf('3099') < 0 && list.indexOf('3095') < 0 && list.indexOf('1') < 0 && list.length === 1);
   var xml = ops.revisePicturesXml('55', ['https://i.ebayimg.com/a.jpg']);
   test('photo repair revises pictures only', xml.indexOf('<PictureURL>') > 0 && xml.indexOf('StartPrice') < 0 && xml.indexOf('<Title>') < 0 && xml.indexOf('BestOffer') < 0);
   test('only eBay-hosted pictures count as present', ops.ebayHostedPhotoCount('<PictureDetails><PictureURL>https://i.ebayimg.com/a.jpg</PictureURL><PictureURL>https://xrt-scanner.onrender.com/api/photo/1/photo_1</PictureURL></PictureDetails>') === 1);
@@ -2370,9 +2373,9 @@ section('SNAPSHOT RESTORE');
   var path = require('path');
   var child = require('child_process');
   var ops = require('./xrt-seller-ops');
-  test('snapshot restore only accepts items 3096-3106', ops.snapshotItemFile('items/3096/photo_1.jpg').sku === '3096' && ops.snapshotItemFile('./items/3106/listing.json').file === 'listing.json' && !ops.snapshotItemFile('items/3095/photo_1.jpg') && !ops.snapshotItemFile('items/3107/photo_1.jpg') && !ops.snapshotItemFile('ebay-tokens.json') && !ops.snapshotItemFile('orders.json') && !ops.snapshotItemFile('seller-settings.json') && !ops.snapshotItemFile('items/3096/../../ebay-tokens.json') && !ops.snapshotItemFile('/data/xrt-data/ebay-tokens.json'));
-  var report = ops.snapshotSkuReport({ '3096': { 'listing.json': '{"ebay_item_id":"555","sku":3096}', 'photo_1.jpg': true, 'photo_2.jpg': true } });
-  test('snapshot report counts photos and the eBay item id', report.length === 11 && report[0].sku === '3096' && report[0].photoCount === 2 && report[0].itemId === '555' && report[1].inSnapshot === false);
+  test('snapshot restore accepts every numeric SKU and still blocks secrets', ops.snapshotItemFile('items/3092/photo_1.jpg').sku === '3092' && ops.snapshotItemFile('items/3095/photo_1.jpg').sku === '3095' && ops.snapshotItemFile('items/3107/listing.json').file === 'listing.json' && ops.snapshotItemFile('items/3096/photo_1.jpg').sku === '3096' && ops.snapshotItemFile('./items/3106/listing.json').file === 'listing.json' && !ops.snapshotItemFile('ebay-tokens.json') && !ops.snapshotItemFile('orders.json') && !ops.snapshotItemFile('seller-settings.json') && !ops.snapshotItemFile('items/3096/../../ebay-tokens.json') && !ops.snapshotItemFile('/data/xrt-data/ebay-tokens.json') && !ops.snapshotItemFile('items/3099-B1/photo_1.jpg'));
+  var report = ops.snapshotSkuReport({ '3096': { 'listing.json': '{"ebay_item_id":"555","sku":3096}', 'photo_1.jpg': true, 'photo_2.jpg': true }, '3092': { 'photo_1.jpg': true } });
+  test('snapshot report lists only the SKUs that are present', report.length === 2 && report[0].sku === '3092' && report[0].photoCount === 1 && report[1].sku === '3096' && report[1].photoCount === 2 && report[1].itemId === '555');
   var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrt-snap-'));
   fs.mkdirSync(path.join(dir, 'items', '3096'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'items', '2000'), { recursive: true });
@@ -2387,12 +2390,15 @@ section('SNAPSHOT RESTORE');
   child.execFileSync('tar', ['-czf', tarPath, '-C', dir, '.']);
   var dry = ops.inspectSnapshot(tarPath);
   var row = dry.skus.filter(function(r){ return r.sku === '3096'; })[0];
-  test('dry run reads only the lost SKU from the tar', row.inSnapshot === true && row.photoCount === 2 && row.itemId === '111222333' && dry.members.length === 3 && dry.members.every(function(m){ return m.sku === '3096'; }));
+  var also = dry.skus.filter(function(r){ return r.sku === '2000'; })[0];
+  test('inspect lists every SKU in the snapshot', row.inSnapshot === true && row.photoCount === 2 && row.itemId === '111222333' && also && also.photoCount === 1 && dry.members.some(function(m){ return m.sku === '2000'; }) && dry.members.some(function(m){ return m.sku === '3096'; }) && dry.members.every(function(m){ return m.sku === '3096' || m.sku === '2000'; }));
   var dest = path.join(dir, 'restored');
-  fs.mkdirSync(dest);
-  var applied = ops.restoreSnapshot(tarPath, dest);
+  fs.mkdirSync(path.join(dest, '3096'), { recursive: true });
+  fs.writeFileSync(path.join(dest, '3096', 'photo_1.jpg'), 'keep-me');
+  var unnamed = ops.restoreSnapshot(tarPath, path.join(dir, 'empty-restore'));
+  var applied = ops.restoreSnapshot(tarPath, dest, ['3096']);
   var restored = JSON.parse(fs.readFileSync(path.join(dest, '3096', 'listing.json'), 'utf8'));
-  test('apply restores that folder, hides it, and leaves every other file out', applied.restored.join(',') === '3096' && restored.hidden_from_page === true && restored.ebay_item_id === '111222333' && fs.readFileSync(path.join(dest, '3096', 'photo_1.jpg'), 'utf8') === 'jpeg-a' && !fs.existsSync(path.join(dest, '2000')) && !fs.existsSync(path.join(dest, 'ebay-tokens.json')) && !fs.existsSync(path.join(dest, 'orders.json')) && !fs.existsSync(path.join(dest, 'seller-settings.json')));
+  test('restore needs a SKU list, restores only those folders, and does not overwrite a photo', unnamed.restored.length === 0 && unnamed.note === 'Name the SKUs to restore.' && applied.restored.join(',') === '3096' && applied.skipped.indexOf('3096/photo_1.jpg') >= 0 && restored.hidden_from_page === true && restored.ebay_item_id === '111222333' && fs.readFileSync(path.join(dest, '3096', 'photo_1.jpg'), 'utf8') === 'keep-me' && fs.readFileSync(path.join(dest, '3096', 'photo_2.jpg'), 'utf8') === 'jpeg-b' && !fs.existsSync(path.join(dest, '2000')) && !fs.existsSync(path.join(dest, 'ebay-tokens.json')) && !fs.existsSync(path.join(dest, 'orders.json')) && !fs.existsSync(path.join(dest, 'seller-settings.json')));
   var access = require('./xrt-access');
   test('snapshot ops routes use the backup token', access.isPublicPath('GET', '/api/ops/snapshots') && access.isPublicPath('GET', '/api/ops/snapshots/restore') && has("'/api/ops/snapshots'") && has("'/api/ops/snapshots/restore'") && has('listSafetySnapshots') && has('resolvePreClearSnapshot'));
 })();
@@ -3056,6 +3062,122 @@ section('PROFIT CHECKS');
   test('profit checks sit with the seller tools and the JSON route only reads', ops.toolsNav('staff').indexOf('/profit-checks') > ops.toolsNav('staff').indexOf('/markdown') && access.isPublicPath('GET', '/api/ops/profit-checks') && access.isPublicPath('POST', '/api/ops/profit-checks') && !access.isPublicPath('GET', '/profit-checks') && !access.isPublicPath('POST', '/api/reese-hours') && !access.isAdminOnly('GET', '/profit-checks') && has("pathOnly === '/api/ops/profit-checks'") && has('This report only reads.') && has("pathOnly === '/profit-checks'") && has("'/api/reese-hours'") && has('Enter Kendall\'s PIN to save hours.') && has('buddyAuth(req, res)'));
   var sender = exFn('sendProfitReport');
   test('building the report does not revise a listing', sender.indexOf('pullSources') > 0 && sender.indexOf('pullActiveListings') > 0 && sender.indexOf('pullItemFacts') > 0 && sender.indexOf('PROFIT_ITEM_CACHE') > 0 && has('profit-item-cache.json') && !/ReviseItem|ReviseFixedPriceItem|EndItem|AddItem|RelistItem|item_price_markdown|ad_report_task/.test(sender));
+})();
+
+section('MISSING PHOTOS AND PROMOTED REFRESH');
+(function(){
+  var ops = require('./xrt-seller-ops');
+  var access = require('./xrt-access');
+  var zlib = require('zlib');
+  var none = ops.photoFlagReason({ count: 0, hosted: 0, urls: [] });
+  var priv = ops.photoFlagReason(ops.classifyEbayPictures('<PictureDetails><PictureURL>https://xrt-scanner.onrender.com/api/photo/3092/photo_1</PictureURL></PictureDetails>'));
+  var hosted = ops.photoFlagReason(ops.classifyEbayPictures('<PictureDetails><PictureURL>https://i.ebayimg.com/images/g/abc/s-l1600.jpg</PictureURL></PictureDetails>'));
+  test('photo scan flags no pictures and private URLs', none === 'no pictures' && priv === 'picture URL is not hosted on eBay' && hosted === '');
+  var calls = [];
+  var client = { trading: function(name, xml, cb){
+    calls.push(name);
+    if(name === 'GetMyeBaySelling'){
+      cb(null, 200, '<GetMyeBaySellingResponse><Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult>'
+        + '<Item><ItemID>11</ItemID><Title>Empty</Title><SKU>3092</SKU></Item>'
+        + '<Item><ItemID>12</ItemID><Title>Private</Title><SKU>3093</SKU></Item>'
+        + '<Item><ItemID>13</ItemID><Title>Hosted</Title><SKU>3094</SKU></Item></ActiveList></GetMyeBaySellingResponse>');
+      return;
+    }
+    if(xml.indexOf('<ItemID>11</ItemID>') >= 0){
+      cb(null, 200, '<GetItemResponse><Ack>Success</Ack><Item><ItemID>11</ItemID><SKU>3092</SKU><Title>Empty</Title><SellingStatus><ListingStatus>Active</ListingStatus><QuantitySold>0</QuantitySold></SellingStatus></Item></GetItemResponse>');
+      return;
+    }
+    if(xml.indexOf('<ItemID>12</ItemID>') >= 0){
+      cb(null, 200, '<GetItemResponse><Ack>Success</Ack><Item><ItemID>12</ItemID><SKU>3093</SKU><Title>Private</Title><SellingStatus><ListingStatus>Active</ListingStatus></SellingStatus><PictureDetails><PictureURL>https://xrt-scanner.onrender.com/api/photo/3093/photo_1</PictureURL></PictureDetails></Item></GetItemResponse>');
+      return;
+    }
+    cb(null, 200, '<GetItemResponse><Ack>Success</Ack><Item><ItemID>13</ItemID><SKU>3094</SKU><Title>Hosted</Title><SellingStatus><ListingStatus>Active</ListingStatus></SellingStatus><PictureDetails><PictureURL>https://i.ebayimg.com/images/g/abc/s-l1600.jpg</PictureURL></PictureDetails></Item></GetItemResponse>');
+  }};
+  ops.pullPhotoCheck(client, function(err, result){
+    var flagged = (result && result.flagged || []).map(function(row){ return row.sku; }).sort().join(',');
+    test('the active-listing scan is read only and flags 3092 and 3093', !err && result.readOnly === true && result.wrote === false && result.checked === 3 && flagged === '3092,3093' && calls.indexOf('ReviseItem') < 0 && calls.indexOf('UploadSiteHostedPictures') < 0);
+  });
+  var plan = ops.planPictureRepair([
+    { sku: '3092', itemId: '11', photosOnDisk: 2, listingStatus: 'Active' },
+    { sku: '3095', itemId: '12', photosOnDisk: 2, sold: true },
+    { sku: '3099-B1', itemId: '13', photosOnDisk: 2 },
+    { sku: '3100-B1', itemId: '14', photosOnDisk: 1, record: { listing: { custom_sku: '3100-B1' } } },
+    { sku: '3094', itemId: '15', photosOnDisk: 1, listingStatus: 'Ended' },
+    { sku: '3093', itemId: '', photosOnDisk: 0, listingStatus: 'Active' }
+  ]);
+  var bySku = {};
+  plan.forEach(function(row){ bySku[row.sku] = row; });
+  var pictureXml = ops.revisePicturesXml('11', ['https://i.ebayimg.com/images/g/abc/s-l1600.jpg']);
+  test('dry-run repair changes pictures only and skips sold, ended, and boxed SKUs', bySku['3092'].wouldRevisePictures === true && bySku['3092'].changes === 'pictures only' && bySku['3095'].wouldRevisePictures === false && bySku['3099-B1'].skip.indexOf('3099-B1') >= 0 && bySku['3100-B1'].wouldRevisePictures === false && bySku['3094'].skip.indexOf('Sold or ended') >= 0 && bySku['3093'].wouldRevisePictures === false && pictureXml.indexOf('<PictureURL>') > 0 && pictureXml.indexOf('StartPrice') < 0 && pictureXml.indexOf('<Title>') < 0 && pictureXml.indexOf('Quantity') < 0 && pictureXml.indexOf('Description') < 0);
+  var photoBlock = content.slice(content.indexOf("pathOnly === '/api/ops/photo-check'"), content.indexOf("pathOnly === '/api/photo-repair'"));
+  var applyFn = exFn('applyNamedPhotoRepair');
+  test('the ops photo check is a read-only GET and the dry run does not upload', access.isPublicPath('GET', '/api/ops/photo-check') && photoBlock.indexOf("req.method !== 'GET'") > 0 && photoBlock.indexOf('This check only reads.') > 0 && photoBlock.indexOf('planNamedPhotoRepair') > 0 && photoBlock.indexOf('ReviseItem') < 0 && photoBlock.indexOf('UploadSiteHosted') < 0 && photoBlock.indexOf('applyNamedPhotoRepair') < 0 && !access.isPublicPath('POST', '/api/photo-repair') && !access.isPublicPath('GET', '/photo-check'));
+  test('applying a photo repair uses the PIN, uploads to eBay, and revises pictures only', has("pathOnly === '/api/photo-repair'") && has("Enter Kendall's PIN to replace listing photos.") && applyFn.indexOf('uploadSiteHostedPicture') > 0 && applyFn.indexOf('revisePicturesXml') > 0 && applyFn.indexOf('wouldRevisePictures') > 0 && applyFn.indexOf('StartPrice') < 0 && applyFn.indexOf('<Title>') < 0 && exFn('uploadSiteHostedPicture').indexOf('UploadSiteHostedPictures') > 0);
+  test('Settings links to the photo check', ops.settingsPageHtml(ops.defaultSettings({}), 'admin', null).indexOf('Missing listing photos') > 0 && ops.settingsPageHtml(ops.defaultSettings({}), 'admin', null).indexOf('href="/photo-check"') > 0);
+  test('the report request asks for a gzipped TSV', ops.reportTaskBody(Date.parse('2026-12-03T12:00:00Z')).reportFormat === 'TSV_GZIP');
+  var gz = zlib.gzipSync(Buffer.from('listing_id\ttitle\tad_fees\tsale_amount\n1001\tMonitor\t1\t4\n'));
+  test('a gzipped report is unpacked before it is read', ops.decodeReportBody(gz).indexOf('listing_id') === 0 && ops.parseReportTsv(ops.decodeReportBody(gz))[0].itemId === '1001');
+  function promoClient(mode){
+    var seen = [];
+    var posted = null;
+    return {
+      seen: seen,
+      rest: function(spec, cb){
+        seen.push(spec.method + ' ' + spec.path);
+        if(spec.method === 'POST'){
+          posted = spec.body;
+          this.posted = posted;
+          if(mode === 'noid'){ cb(null, 202, {}, {}); return; }
+          cb(null, 202, { reportTaskId: 'NEW' }, { location: 'https://api.ebay.com/sell/marketing/v1/ad_report_task/NEW' });
+          return;
+        }
+        if(String(spec.path).indexOf('ad_report_task/') >= 0){
+          var id = String(spec.path).split('/').pop();
+          if(mode === 'failed' && id === 'OLD'){ cb(null, 200, { reportTaskStatus: 'FAILED' }); return; }
+          if(mode === 'pending' || (mode === 'old' && id === 'OLD')){ cb(null, 200, { reportTaskStatus: 'PENDING' }); return; }
+          if(mode === 'gzip' || mode === 'ready'){ cb(null, 200, { reportTaskStatus: 'SUCCESS', reportHref: 'https://api.ebay.com/sell/marketing/v1/ad_report/' + id }); return; }
+          cb(null, 200, { reportTaskStatus: 'PENDING' });
+          return;
+        }
+        if(spec.raw){
+          cb(null, 200, mode === 'gzip' ? gz : 'listing_id\ttitle\tad_fees\tsale_amount\n1001\tMonitor\t1\t4\n');
+          return;
+        }
+        cb(null, 200, {});
+      }
+    };
+  }
+  var now = Date.parse('2026-12-03T12:00:00.000Z');
+  var fresh = { pending: true, taskId: 'OLD', at: new Date(now - 30 * 60 * 1000).toISOString(), suggestions: [] };
+  var freshClient = promoClient('pending');
+  ops.pullPromoted(freshClient, fresh, now, function(err, result){
+    test('refresh checks a pending report before starting another', !err && result.pending === true && freshClient.seen.join('|') === 'GET /sell/marketing/v1/ad_report_task/OLD' && freshClient.seen.join('|').indexOf('POST') < 0);
+  });
+  var oldSaved = { pending: true, taskId: 'OLD', at: new Date(now - 3 * 60 * 60 * 1000).toISOString(), suggestions: [] };
+  var oldClient = promoClient('old');
+  ops.pullPromoted(oldClient, oldSaved, now, function(err, result){
+    test('a report request older than two hours is replaced', !err && result.pending === true && result.taskId === 'NEW' && oldClient.seen[0] === 'GET /sell/marketing/v1/ad_report_task/OLD' && oldClient.seen[1] === 'POST /sell/marketing/v1/ad_report_task' && oldClient.seen[2] === 'GET /sell/marketing/v1/ad_report_task/NEW' && oldClient.rest && oldClient.posted && oldClient.posted.reportFormat === 'TSV_GZIP');
+  });
+  var failedClient = promoClient('failed');
+  ops.pullPromoted(failedClient, fresh, now, function(err, result){
+    test('a failed report is asked for again', !err && result.taskId === 'NEW' && failedClient.seen[0].indexOf('GET ') === 0 && failedClient.seen[1].indexOf('POST ') === 0);
+  });
+  var pageClient = promoClient('old');
+  ops.pullPromoted(pageClient, oldSaved, now, { create: false }, function(err, result){
+    test('opening the page only checks the saved report', !err && result.pending === true && result.taskId === 'OLD' && pageClient.seen.join('|') === 'GET /sell/marketing/v1/ad_report_task/OLD');
+  });
+  var noneClient = promoClient('noid');
+  ops.pullPromoted(noneClient, null, now, function(err, result){
+    test('a missing eBay task id is not treated as success', !err && result.started === false && result.note === 'eBay did not start a report.' && noneClient.seen.join('|').indexOf('POST ') === 0);
+  });
+  var gzipClient = promoClient('gzip');
+  ops.pullPromoted(gzipClient, null, now, function(err, result){
+    test('a gzipped report download becomes suggestions', !err && result.pending === false && result.suggestions.length === 1 && result.suggestions[0].itemId === '1001');
+  });
+  var page = ops.promotedPageHtml({ pending: true, note: 'eBay is still preparing the report.' }, 'staff', '');
+  test('the refresh button shows progress and a failure', page.indexOf('id="promoBtn"') > 0 && page.indexOf('Asking eBay for the report...') > 0 && page.indexOf('Could not reach the server. Try again.') > 0 && page.indexOf('eBay did not start a report.') > 0 && page.indexOf('btn.disabled=true') > 0);
+  var promoRoute = content.slice(content.indexOf("pathOnly === '/promoted'"), content.indexOf("pathOnly === '/api/promoted/refresh'") + 900);
+  test('the page and the button use the saved report task', promoRoute.indexOf('create: false') > 0 && promoRoute.indexOf('pullPromoted(client, savedPromo') > 0 && promoRoute.indexOf('pullPromoted(client, promo,') > 0 && promoRoute.indexOf('pullPromoted(client, null') < 0 && promoRoute.indexOf('eBay did not start a report.') > 0);
 })();
 
 section('SYNTAX CHECK');

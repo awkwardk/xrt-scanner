@@ -1861,7 +1861,6 @@ function runPhotoRepair(apply, callback){
       var sku = skus[i++];
       var rec = bySku[sku] || null;
       var stems = photoStemsForSku(sku, rec);
-      var forced = Number(sku) >= 3096 && Number(sku) <= 3106;
       var row = { sku: sku, itemId: rec && rec.ebay_item_id ? String(rec.ebay_item_id) : '', photosOnDisk: stems, uploaded: 0, revised: false, missing: stems.length === 0 };
       function afterPictures(){
         if(!stems.length) row.note = 'No photo files in items/' + sku;
@@ -1875,7 +1874,7 @@ function runPhotoRepair(apply, callback){
           return;
         }
         var hosted = row.ebayPictures && row.ebayPictures.hosted;
-        if(!forced && hosted > 0){
+        if(hosted > 0 && row.ebayPictures.kind === 'ebay-hosted' && !ops.photoFlagReason(row.ebayPictures)){
           row.note = 'Already has eBay photos. Left unchanged.';
           results.push(row);
           step();
@@ -2310,6 +2309,113 @@ function sendProfitReport(res, query, role, asJson){
     });
   });
 }
+function savePromotedReport(prev, result){
+  prev = prev || {};
+  result = result || {};
+  var sameTask = result.pending && prev.pending && prev.taskId && prev.taskId === result.taskId && prev.at;
+  var saved = {
+    at: sameTask ? prev.at : new Date().toISOString(),
+    pending: !!result.pending,
+    failed: !!result.failed,
+    taskId: result.taskId || (result.pending ? (prev.taskId || '') : ''),
+    suggestions: (result.suggestions && result.suggestions.length) ? result.suggestions : (prev.suggestions || []),
+    note: result.note || ''
+  };
+  try { fs.writeFileSync(PROMOTED_FILE, JSON.stringify(saved, null, 2)); } catch(w){}
+  return saved;
+}
+function loadSkuRecord(sku){
+  var folder = String(sku || '').split('-')[0];
+  if(!/^\d+$/.test(folder)) return null;
+  try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'items', folder, 'listing.json'), 'utf8')); } catch(e){ return null; }
+}
+function repairRowFromRecord(sku, rec, live){
+  var folder = String(sku || '').split('-')[0];
+  var stems = photoStemsForSku(folder, rec);
+  var soldLocal = !!(rec && rec.sale && (rec.sale.sold_price != null || parseInt(rec.sale.quantity_sold, 10) > 0));
+  var status = (live && live.listingStatus) || '';
+  var soldLive = !!(live && (live.quantitySold > 0 && String(status).toUpperCase() !== 'ACTIVE' || /completed|ended/i.test(status)));
+  return {
+    sku: String(sku || ''),
+    record: rec,
+    itemId: (rec && rec.ebay_item_id) || (live && live.itemId) || '',
+    title: (live && live.title) || (rec && rec.listing && rec.listing.title) || '',
+    listingStatus: (soldLocal || soldLive) ? 'Completed' : (status || ''),
+    sold: soldLocal || soldLive,
+    photosOnDisk: stems.length
+  };
+}
+function planNamedPhotoRepair(skus, cb){
+  var rows = [];
+  var i = 0;
+  getEbayToken(function(err, token){
+    function next(){
+      if(i >= skus.length){
+        cb(null, { readOnly: true, wrote: false, dryRun: true, plan: ops.planPictureRepair(rows) });
+        return;
+      }
+      var sku = skus[i++];
+      var rec = loadSkuRecord(sku);
+      var itemId = rec && String(rec.ebay_item_id || '').replace(/\D/g, '');
+      if(err || !token || !itemId){ rows.push(repairRowFromRecord(sku, rec, null)); next(); return; }
+      ebayTradingCall('GetItem', ops.photoCheckItemXml(itemId), token, function(e2, status, xml){
+        rows.push(repairRowFromRecord(sku, rec, e2 ? null : ops.parsePhotoItemXml(xml || '')));
+        next();
+      });
+    }
+    next();
+  });
+}
+function applyNamedPhotoRepair(plan, token, cb){
+  var results = [];
+  var i = 0;
+  function next(){
+    if(i >= plan.length){ cb(null, results); return; }
+    var row = plan[i++];
+    if(!row.wouldRevisePictures){
+      results.push({ sku: row.sku, itemId: row.itemId, revised: false, uploaded: 0, skip: row.skip, changes: 'none' });
+      next();
+      return;
+    }
+    var folder = String(row.sku).split('-')[0];
+    var stems = photoStemsForSku(folder, loadSkuRecord(row.sku));
+    var urls = [];
+    var p = 0;
+    function uploadNext(){
+      if(p >= stems.length){
+        ebayTradingCall('ReviseItem', ops.revisePicturesXml(row.itemId, urls), token, function(e2, status, body){
+          var ack = (String(body || '').match(/<Ack>([^<]*)<\/Ack>/) || [])[1] || '';
+          var ok = !e2 && (ack === 'Success' || ack === 'Warning');
+          results.push({
+            sku: row.sku, itemId: row.itemId, uploaded: urls.length, revised: ok, changes: 'pictures only',
+            error: ok ? '' : ((String(body || '').match(/<ShortMessage>([^<]*)<\/ShortMessage>/) || [])[1] || (e2 && e2.message) || ('HTTP ' + status))
+          });
+          next();
+        });
+        return;
+      }
+      var stem = stems[p++];
+      var filePath = path.join(DATA_DIR, 'items', folder, stem + '.jpg');
+      var image;
+      try { image = fs.readFileSync(filePath); } catch(e){
+        results.push({ sku: row.sku, itemId: row.itemId, revised: false, uploaded: 0, error: 'Photo file missing: ' + stem, changes: 'none' });
+        next();
+        return;
+      }
+      uploadSiteHostedPicture(image, folder, stem, token, function(upErr, url){
+        if(upErr || !url || String(url).indexOf('/api/photo/') >= 0){
+          results.push({ sku: row.sku, itemId: row.itemId, revised: false, uploaded: urls.length, error: (upErr && upErr.message) || 'Photo upload did not return an eBay URL', changes: 'none' });
+          next();
+          return;
+        }
+        urls.push(url);
+        uploadNext();
+      });
+    }
+    uploadNext();
+  }
+  next();
+}
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
   var query = require('url').parse(req.url, true).query;
@@ -2344,20 +2450,24 @@ function handleSellerOps(req, res){
     var snapStat = fs.statSync(snapPath);
     var snapName = path.basename(snapPath);
     try {
+      var skuList = String(query.skus || '').split(/[,\s]+/).map(function(s){ return String(s || '').trim(); }).filter(Boolean);
       if(query.apply === '1'){
-        var restored = ops.restoreSnapshot(snapPath, path.join(DATA_DIR, 'items'));
+        if(!skuList.length){
+          sendJSON(res, 400, { readOnly: true, wrote: false, error: 'Name the SKUs to restore, for example skus=3092,3093,3094.' });
+          return true;
+        }
+        var restored = ops.restoreSnapshot(snapPath, path.join(DATA_DIR, 'items'), skuList);
         try { loadListings(); } catch(e){}
-        console.log('[SNAPSHOT] restored SKUs ' + restored.restored.join(',') + ' from ' + snapName + ' and hid them from the page');
+        console.log('[SNAPSHOT] restored SKUs ' + restored.restored.join(',') + ' from ' + snapName);
         sendJSON(res, 200, {
-          apply: true, name: snapName, size: snapStat.size, time: snapStat.mtime.toISOString(),
-          restored: restored.restored, hidden: true, skus: restored.skus,
-          next: 'GET /api/ops/repair-photos?apply=1 uploads these photos onto the live eBay listings.'
+          apply: true, wrote: true, name: snapName, size: snapStat.size, time: snapStat.mtime.toISOString(),
+          restored: restored.restored, skipped: restored.skipped || [], hidden: true, skus: restored.skus
         });
       } else {
         var dry = ops.inspectSnapshot(snapPath);
         sendJSON(res, 200, {
-          apply: false, name: snapName, size: snapStat.size, time: snapStat.mtime.toISOString(), skus: dry.skus,
-          note: 'Dry run. Add ?apply=1 to restore only items/3096-3106 and hide them from the page.'
+          apply: false, readOnly: true, wrote: false, name: snapName, size: snapStat.size, time: snapStat.mtime.toISOString(), skus: dry.skus,
+          note: 'Dry run. Lists every SKU in the snapshot. Add &apply=1&skus=3092,3093,3094 to restore only those folders. Existing photo files are not overwritten.'
         });
       }
     } catch(e){
@@ -2384,6 +2494,58 @@ function handleSellerOps(req, res){
       return true;
     }
     sendShipCheck(res, query, '', true);
+    return true;
+  }
+  if(pathOnly === '/api/ops/photo-check'){
+    if(!buddyAuth(req, res)) return true;
+    if(req.method !== 'GET'){
+      sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This check only reads.' });
+      return true;
+    }
+    var named = String(query.skus || '').split(/[,\s]+/).map(function(s){ return s.trim(); }).filter(Boolean);
+    if(named.length){
+      planNamedPhotoRepair(named, function(err, plan){
+        sendJSON(res, 200, plan || { readOnly: true, wrote: false, dryRun: true, error: err && err.message, plan: [] });
+      });
+      return true;
+    }
+    withSellerClient(function(err, client){
+      if(err || !client){ sendJSON(res, 200, { readOnly: true, wrote: false, flagged: [], error: 'eBay is not connected' }); return; }
+      ops.pullPhotoCheck(client, function(e2, result){
+        if(e2){ sendJSON(res, 200, { readOnly: true, wrote: false, flagged: [], error: e2.message || 'Could not read listings' }); return; }
+        sendJSON(res, 200, result);
+      });
+    });
+    return true;
+  }
+  if(pathOnly === '/api/photo-repair'){
+    if(req.method !== 'POST'){
+      sendJSON(res, 405, { wrote: false, error: "Photo repair is a POST with Kendall's PIN." });
+      return true;
+    }
+    parseBody(req, function(err, body){
+      if(err || !body){ sendJSON(res, 400, { success: false, error: 'Bad request' }); return; }
+      if(access.roleForPin(body.pin, process.env) !== 'admin'){
+        sendJSON(res, 403, { success: false, error: "Enter Kendall's PIN to replace listing photos." });
+        return;
+      }
+      var named = body.skus || body.sku || [];
+      if(!Array.isArray(named)) named = String(named).split(/[,\s]+/);
+      named = named.map(function(s){ return String(s || '').trim(); }).filter(Boolean);
+      if(!named.length){ sendJSON(res, 400, { success: false, error: 'Name the SKUs to repair.' }); return; }
+      planNamedPhotoRepair(named, function(pErr, plan){
+        if(body.apply !== true){
+          sendJSON(res, 200, plan || { readOnly: true, wrote: false, dryRun: true, plan: [] });
+          return;
+        }
+        getEbayToken(function(tErr, token){
+          if(tErr || !token){ sendJSON(res, 200, { success: false, error: 'eBay is not connected', plan: plan && plan.plan }); return; }
+          applyNamedPhotoRepair((plan && plan.plan) || [], token, function(aErr, results){
+            sendJSON(res, 200, { success: !aErr, wrote: true, dryRun: false, results: results || [], error: aErr && aErr.message });
+          });
+        });
+      });
+    });
     return true;
   }
   if(pathOnly === '/api/ops/profit-checks'){
@@ -2539,6 +2701,26 @@ function handleSellerOps(req, res){
     sendProfitReport(res, query, req.xrtRole || '', false);
     return true;
   }
+  if(req.method === 'GET' && pathOnly === '/photo-check'){
+    var photoSkus = String(query.skus || '').split(/[,\s]+/).map(function(s){ return s.trim(); }).filter(Boolean);
+    function sendPhotoPage(result){
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(ops.photoCheckPageHtml(result || { flagged: [] }, req.xrtRole || ''));
+    }
+    if(photoSkus.length){
+      planNamedPhotoRepair(photoSkus, function(err, plan){
+        sendPhotoPage({ flagged: [], plan: (plan && plan.plan) || [], error: err && err.message, checked: null });
+      });
+      return true;
+    }
+    withSellerClient(function(err, client){
+      if(err || !client){ sendPhotoPage({ flagged: [], error: 'eBay is not connected' }); return; }
+      ops.pullPhotoCheck(client, function(e2, result){
+        sendPhotoPage(e2 ? { flagged: [], error: e2.message || 'Could not read listings' } : result);
+      });
+    });
+    return true;
+  }
   if(req.method === 'GET' && pathOnly === '/ship-check'){
     if(query.refresh === '1'){
       sendShipCheck(res, query, req.xrtRole || '', false);
@@ -2647,24 +2829,34 @@ function handleSellerOps(req, res){
   if(req.method === 'GET' && pathOnly === '/promoted'){
     var promoNote = ops.reconnectNote(tokenMeta(), 'promoted', '/promoted');
     var trafficNote = ops.reconnectNote(tokenMeta(), 'traffic', '/promoted');
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(ops.promotedPageHtml(readJsonFile(PROMOTED_FILE, {}), req.xrtRole || '', promoNote || trafficNote));
+    var savedPromo = readJsonFile(PROMOTED_FILE, {});
+    function sendPromo(state){
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(ops.promotedPageHtml(state || {}, req.xrtRole || '', promoNote || trafficNote));
+    }
+    if(!savedPromo.pending || !savedPromo.taskId || savedPromo.failed){ sendPromo(savedPromo); return true; }
+    withSellerClient(function(err, client){
+      if(err || !client){ sendPromo(savedPromo); return; }
+      ops.pullPromoted(client, savedPromo, Date.now(), { create: false }, function(e2, result){
+        if(e2 || !result){ sendPromo(savedPromo); return; }
+        sendPromo(savePromotedReport(savedPromo, result));
+      });
+    });
     return true;
   }
   if(req.method === 'POST' && pathOnly === '/api/promoted/refresh'){
     withSellerClient(function(err, client){
       if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
       var promo = readJsonFile(PROMOTED_FILE, {});
-      ops.pullPromoted(client, null, Date.now(), function(e2, result){
-        if(e2){ sendJSON(res, 200, { success: false, error: e2.message }); return; }
+      ops.pullPromoted(client, promo, Date.now(), function(e2, result){
+        if(e2){ sendJSON(res, 200, { success: false, error: e2.message || 'Could not reach eBay.' }); return; }
         if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectPlain(tokenMeta(), 'promoted', '/promoted') }); return; }
-        try {
-          fs.writeFileSync(PROMOTED_FILE, JSON.stringify({
-            at: new Date().toISOString(), pending: !!(result && result.pending), taskId: (result && result.taskId) || '',
-            suggestions: (result && result.suggestions) || []
-          }, null, 2));
-        } catch(w){}
-        sendJSON(res, 200, { success: true, pending: !!(result && result.pending) });
+        if(!result || result.started === false){
+          sendJSON(res, 200, { success: false, error: (result && result.note) || 'eBay did not start a report.' });
+          return;
+        }
+        var saved = savePromotedReport(promo, result);
+        sendJSON(res, 200, { success: true, pending: !!saved.pending, note: saved.note || '' });
       });
     });
     return true;
