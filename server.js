@@ -2324,6 +2324,17 @@ function savePromotedReport(prev, result){
   try { fs.writeFileSync(PROMOTED_FILE, JSON.stringify(saved, null, 2)); } catch(w){}
   return saved;
 }
+function photoFlagLookup(row){
+  var sku = String((row && row.sku) || '').split('-')[0];
+  var rec = loadSkuRecord(sku);
+  var sold = !!(rec && rec.sale && (rec.sale.sold_price != null || parseInt(rec.sale.quantity_sold, 10) > 0));
+  return {
+    record: rec,
+    itemId: (rec && rec.ebay_item_id) || (row && row.itemId) || '',
+    sold: sold,
+    photosOnDisk: photoStemsForSku(sku, rec).length
+  };
+}
 function loadSkuRecord(sku){
   var folder = String(sku || '').split('-')[0];
   if(!/^\d+$/.test(folder)) return null;
@@ -2513,6 +2524,7 @@ function handleSellerOps(req, res){
       if(err || !client){ sendJSON(res, 200, { readOnly: true, wrote: false, flagged: [], error: 'eBay is not connected' }); return; }
       ops.pullPhotoCheck(client, function(e2, result){
         if(e2){ sendJSON(res, 200, { readOnly: true, wrote: false, flagged: [], error: e2.message || 'Could not read listings' }); return; }
+        result.flagged = ops.describePhotoFlags(result.flagged, photoFlagLookup);
         sendJSON(res, 200, result);
       });
     });
@@ -2701,24 +2713,24 @@ function handleSellerOps(req, res){
     sendProfitReport(res, query, req.xrtRole || '', false);
     return true;
   }
-  if(req.method === 'GET' && pathOnly === '/photo-check'){
-    var photoSkus = String(query.skus || '').split(/[,\s]+/).map(function(s){ return s.trim(); }).filter(Boolean);
-    function sendPhotoPage(result){
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(ops.photoCheckPageHtml(result || { flagged: [] }, req.xrtRole || ''));
-    }
-    if(photoSkus.length){
-      planNamedPhotoRepair(photoSkus, function(err, plan){
-        sendPhotoPage({ flagged: [], plan: (plan && plan.plan) || [], error: err && err.message, checked: null });
-      });
-      return true;
-    }
+  if(req.method === 'GET' && pathOnly === '/api/photo-check'){
     withSellerClient(function(err, client){
-      if(err || !client){ sendPhotoPage({ flagged: [], error: 'eBay is not connected' }); return; }
+      if(err || !client){ sendJSON(res, 200, { readOnly: true, wrote: false, flagged: [], error: 'eBay is not connected' }); return; }
       ops.pullPhotoCheck(client, function(e2, result){
-        sendPhotoPage(e2 ? { flagged: [], error: e2.message || 'Could not read listings' } : result);
+        if(e2){ sendJSON(res, 200, { readOnly: true, wrote: false, flagged: [], error: e2.message || 'Could not read listings' }); return; }
+        sendJSON(res, 200, {
+          readOnly: true,
+          wrote: false,
+          checked: result.checked,
+          flagged: ops.describePhotoFlags(result.flagged, photoFlagLookup)
+        });
       });
     });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/photo-check'){
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(ops.photoCheckPageHtml({}, req.xrtRole || ''));
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/ship-check'){
