@@ -1055,7 +1055,8 @@ function settingsPageHtml(settings, role, run){
   var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Supplies estimate: $' + moneyText(s.supplies_per_order) + ' per order</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
   return pageShell('Settings', role, '<h1>Settings</h1>' + offerRunHtml(run) + summary + form
-    + '<h2>Missing listing photos</h2><p>This looks at active listings and flags ones with no eBay-hosted pictures, including old private photo links eBay cannot open. <a href="/photo-check">Check photos</a>. The check only reads. Putting photos back on a listing needs Kendall\'s PIN and changes the pictures only.</p>'
+    + '<h2>Missing listing photos</h2><p>This looks at active listings and flags ones with no eBay-hosted pictures, including old private photo links eBay cannot open. The check only reads. Putting photos back on a listing needs Kendall\'s PIN and changes the pictures only. <a href="/photo-check">Open the photo page</a>.</p>'
+    + photoRepairPanelHtml()
     + '<p>15% offers to watchers stay in Seller Hub. This app does not send those.</p>');
 }
 
@@ -1305,6 +1306,8 @@ module.exports = {
   parsePhotoItemXml: parsePhotoItemXml,
   pullPhotoCheck: pullPhotoCheck,
   planPictureRepair: planPictureRepair,
+  describePhotoFlags: describePhotoFlags,
+  photoRepairPanelHtml: photoRepairPanelHtml,
   photoCheckPageHtml: photoCheckPageHtml,
   revisePicturesXml: revisePicturesXml,
   ebayHostedPhotoCount: ebayHostedPhotoCount,
@@ -1465,22 +1468,99 @@ function planPictureRepair(rows){
     };
   });
 }
+function describePhotoFlags(flagged, lookup){
+  return (flagged || []).map(function(row){
+    row = row || {};
+    var extra = (typeof lookup === 'function' ? lookup(row) : null) || {};
+    var planned = planPictureRepair([{
+      sku: row.sku,
+      record: extra.record || null,
+      itemId: extra.itemId || row.itemId || '',
+      title: row.title || '',
+      listingStatus: extra.sold ? 'Completed' : (extra.listingStatus || 'Active'),
+      sold: !!extra.sold,
+      photosOnDisk: extra.photosOnDisk || 0
+    }])[0];
+    return {
+      sku: planned.sku,
+      itemId: planned.itemId,
+      title: row.title || planned.title || '',
+      reason: row.reason || '',
+      ebayPictures: row.count || 0,
+      photosOnDisk: planned.photosOnDisk,
+      skip: planned.skip,
+      wouldRevisePictures: planned.wouldRevisePictures,
+      changes: planned.changes
+    };
+  });
+}
+function photoRepairClientScript(){
+  return [
+    'document.getElementById("photoCheckBtn").onclick=function(){',
+    'var btn=document.getElementById("photoCheckBtn");',
+    'var msg=document.getElementById("photoCheckMsg");',
+    'btn.disabled=true;msg.textContent="Checking listings...";',
+    'fetch("/api/photo-check").then(function(r){return r.json();}).then(function(d){',
+    'btn.disabled=false;',
+    'var list=document.getElementById("photoCheckList");list.innerHTML="";',
+    'if(!d||d.error){msg.textContent=(d&&d.error)||"Could not check listings.";return;}',
+    'var rows=d.flagged||[];',
+    'if(!rows.length){msg.textContent=(d.checked||0)+" listings checked. None need photos.";return;}',
+    'msg.textContent=rows.length+" listing"+(rows.length===1?"":"s")+" need photos.";',
+    'var fix=[];',
+    'rows.forEach(function(row){',
+    'var li=document.createElement("li");li.style.margin="0 0 10px";',
+    'var photos=row.photosOnDisk||0;',
+    'var change=row.wouldRevisePictures?("Would replace pictures only ("+photos+" photos on disk)."):(row.skip||"Left unchanged.");',
+    'li.textContent="SKU "+(row.sku||"?")+" — "+photos+" photos on disk. "+(row.reason||"")+". "+change;',
+    'list.appendChild(li);',
+    'if(row.wouldRevisePictures&&row.sku)fix.push(String(row.sku));',
+    '});',
+    'var box=document.getElementById("photoRepairBox");',
+    'var rb=document.getElementById("photoRepairBtn");',
+    'if(fix.length){box.style.display="block";rb.textContent="Put photos back on eBay ("+fix.length+" listing"+(fix.length===1?"":"s")+")";rb.onclick=function(){repairPhotos(fix);};}',
+    'else{box.style.display="none";}',
+    '}).catch(function(){btn.disabled=false;msg.textContent="Could not reach the server. Try again.";});',
+    '};',
+    'function repairPhotos(skus){',
+    'var pin=(document.getElementById("photoPin")||{}).value||"";',
+    'var msg=document.getElementById("photoCheckMsg");',
+    'var btn=document.getElementById("photoRepairBtn");',
+    'if(!pin){msg.textContent="Enter Kendall\'s PIN.";return;}',
+    'btn.disabled=true;msg.textContent="Putting photos on eBay...";',
+    'fetch("/api/photo-repair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,skus:skus,apply:true})}).then(function(r){return r.json();}).then(function(d){',
+    'btn.disabled=false;',
+    'var out=document.getElementById("photoRepairList");out.innerHTML="";',
+    'if(!d||(d.success===false&&!(d.results&&d.results.length))){msg.textContent=(d&&d.error)||"Photos were not changed.";return;}',
+    'msg.textContent="Finished. Pictures only. Price, title, and description were not changed.";',
+    '(d.results||[]).forEach(function(row){',
+    'var li=document.createElement("li");li.style.margin="0 0 8px";',
+    'li.textContent="SKU "+(row.sku||"?")+": "+(row.error||row.skip||(row.revised?("pictures replaced ("+(row.uploaded||0)+" uploaded)"):"not changed"));',
+    'out.appendChild(li);',
+    '});',
+    '}).catch(function(){btn.disabled=false;msg.textContent="Could not reach the server. Try again.";});',
+    '};'
+  ].join('');
+}
+function photoRepairPanelHtml(){
+  var button = 'display:block;width:100%;max-width:420px;box-sizing:border-box;margin:8px 0;padding:14px 16px;font-size:17px;font-weight:bold;color:#fff;border:none;border-radius:8px;';
+  return '<div id="photoRepair">'
+    + '<button type="button" id="photoCheckBtn" style="' + button + 'background:#1565c0;">Check listing photos</button>'
+    + '<p id="photoCheckMsg" style="font-weight:bold;"></p>'
+    + '<ul id="photoCheckList" style="padding-left:18px;"></ul>'
+    + '<div id="photoRepairBox" style="display:none;">'
+    + '<label for="photoPin" style="display:block;margin-top:8px;">Kendall\'s PIN</label>'
+    + '<input id="photoPin" type="password" inputmode="numeric" autocomplete="off" style="padding:12px;font-size:16px;width:100%;max-width:220px;box-sizing:border-box;">'
+    + '<button type="button" id="photoRepairBtn" style="' + button + 'background:#2e7d32;">Put photos back on eBay</button>'
+    + '<ul id="photoRepairList" style="padding-left:18px;"></ul>'
+    + '</div><script>' + photoRepairClientScript() + '</script></div>';
+}
 function photoCheckPageHtml(result, role){
-  result = result || { flagged: [] };
-  var rows = (result.flagged || []).map(function(row){
-    return '<li style="margin-bottom:8px;"><strong>' + htmlEscape(row.title || row.sku || row.itemId) + '</strong><br>'
-      + htmlEscape(row.reason || '') + (row.sku ? (' · SKU ' + htmlEscape(row.sku)) : '') + (row.itemId ? (' · ' + htmlEscape(row.itemId)) : '') + '</li>';
-  }).join('');
-  var dry = (result.plan || []).map(function(row){
-    return '<li>' + htmlEscape(row.sku) + ': ' + htmlEscape(row.skip || ('would replace pictures only (' + row.photosOnDisk + ' files)')) + '</li>';
-  }).join('');
+  result = result || {};
   return pageShell('Missing photos', role, '<h1>Missing photos</h1>'
-    + '<p>Read only. This does not change a listing. A listing is listed here when it has no pictures, or when a picture link is not on eBay (for example a private /api/photo link).</p>'
+    + '<p>Tap the button. It only reads. A listing is shown when it has no pictures, or when a picture link is not on eBay. Putting photos back needs Kendall\'s PIN and changes the pictures only.</p>'
     + (result.error ? noteBox(result.error) : '')
-    + '<p>' + (result.checked != null ? (result.checked + ' active listings checked. ') : '') + ((result.flagged || []).length) + ' need photos.</p>'
-    + '<ul>' + (rows || '<li>None flagged.</li>') + '</ul>'
-    + (dry ? ('<h2>Dry run</h2><p>Nothing was uploaded.</p><ul>' + dry + '</ul>') : '')
-    + '<p>Restoring folders from a snapshot and putting pictures on eBay are separate. Both wait until you name the SKUs.</p>');
+    + photoRepairPanelHtml());
 }
 function crc32(buf){
   if(!crc32.table){

@@ -3113,7 +3113,21 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   var applyFn = exFn('applyNamedPhotoRepair');
   test('the ops photo check is a read-only GET and the dry run does not upload', access.isPublicPath('GET', '/api/ops/photo-check') && photoBlock.indexOf("req.method !== 'GET'") > 0 && photoBlock.indexOf('This check only reads.') > 0 && photoBlock.indexOf('planNamedPhotoRepair') > 0 && photoBlock.indexOf('ReviseItem') < 0 && photoBlock.indexOf('UploadSiteHosted') < 0 && photoBlock.indexOf('applyNamedPhotoRepair') < 0 && !access.isPublicPath('POST', '/api/photo-repair') && !access.isPublicPath('GET', '/photo-check'));
   test('applying a photo repair uses the PIN, uploads to eBay, and revises pictures only', has("pathOnly === '/api/photo-repair'") && has("Enter Kendall's PIN to replace listing photos.") && applyFn.indexOf('uploadSiteHostedPicture') > 0 && applyFn.indexOf('revisePicturesXml') > 0 && applyFn.indexOf('wouldRevisePictures') > 0 && applyFn.indexOf('StartPrice') < 0 && applyFn.indexOf('<Title>') < 0 && exFn('uploadSiteHostedPicture').indexOf('UploadSiteHostedPictures') > 0);
-  test('Settings links to the photo check', ops.settingsPageHtml(ops.defaultSettings({}), 'admin', null).indexOf('Missing listing photos') > 0 && ops.settingsPageHtml(ops.defaultSettings({}), 'admin', null).indexOf('href="/photo-check"') > 0);
+  var settingsHtml = ops.settingsPageHtml(ops.defaultSettings({}), 'admin', null);
+  var photoHtml = ops.photoCheckPageHtml({}, 'admin');
+  test('settings and the photo page both render the check and repair buttons', settingsHtml.indexOf('id="photoCheckBtn"') > 0 && settingsHtml.indexOf('>Check listing photos<') > 0 && settingsHtml.indexOf('id="photoRepairBtn"') > 0 && settingsHtml.indexOf('Put photos back on eBay (') > 0 && settingsHtml.indexOf('fetch("/api/photo-check")') > 0 && settingsHtml.indexOf('apply:true') > 0 && settingsHtml.indexOf('href="/photo-check"') > 0 && photoHtml.indexOf('id="photoCheckBtn"') > 0 && photoHtml.indexOf('>Check listing photos<') > 0 && photoHtml.indexOf('id="photoRepairBtn"') > 0 && photoHtml.indexOf('"/api/photo-repair"') > 0 && photoHtml.indexOf('apply:true') > 0);
+  var described = ops.describePhotoFlags([
+    { sku: '3092', itemId: '11', title: 'A', reason: 'picture URL is not hosted on eBay', count: 1 },
+    { sku: '3095', itemId: '12', title: 'B', reason: 'picture URL is not hosted on eBay', count: 1 },
+    { sku: '3099-B1', itemId: '13', title: 'C', reason: 'no pictures', count: 0 }
+  ], function(row){
+    if(row.sku === '3092') return { photosOnDisk: 11, itemId: '11' };
+    if(row.sku === '3095') return { photosOnDisk: 4, sold: true, itemId: '12' };
+    return { photosOnDisk: 2, itemId: '13', record: { listing: { custom_sku: '3099-B1' } } };
+  });
+  test('the check names photo counts and what would change', described[0].photosOnDisk === 11 && described[0].wouldRevisePictures === true && described[0].changes === 'pictures only' && described[1].wouldRevisePictures === false && described[2].skip.indexOf('3099-B1') >= 0);
+  var photoPage = content.slice(content.indexOf("pathOnly === '/photo-check'"), content.indexOf("pathOnly === '/ship-check'"));
+  test('the photo page is sent immediately and the phone check uses the login', photoPage.indexOf('photoCheckPageHtml') > 0 && photoPage.indexOf('pullPhotoCheck') < 0 && photoPage.indexOf('planNamedPhotoRepair') < 0 && has("pathOnly === '/api/photo-check'") && !access.isPublicPath('GET', '/api/photo-check') && access.isPublicPath('GET', '/api/ops/photo-check'));
   test('the report request asks for a gzipped TSV', ops.reportTaskBody(Date.parse('2026-12-03T12:00:00Z')).reportFormat === 'TSV_GZIP');
   var gz = zlib.gzipSync(Buffer.from('listing_id\ttitle\tad_fees\tsale_amount\n1001\tMonitor\t1\t4\n'));
   test('a gzipped report is unpacked before it is read', ops.decodeReportBody(gz).indexOf('listing_id') === 0 && ops.parseReportTsv(ops.decodeReportBody(gz))[0].itemId === '1001');
