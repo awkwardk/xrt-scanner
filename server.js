@@ -1317,6 +1317,7 @@ var ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 var MARKDOWN_FILE = path.join(DATA_DIR, 'markdown-drafts.json');
 var SHIP_CHECK_FILE = path.join(DATA_DIR, 'ship-check.json');
 var PROMOTED_FILE = path.join(DATA_DIR, 'promoted-report.json');
+var PROFIT_ITEM_CACHE = path.join(DATA_DIR, 'profit-item-cache.json');
 var OFFER_RUN_FILE = path.join(DATA_DIR, 'offer-run.json');
 function readJsonFile(file, fallback){
   try { if(fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch(e){}
@@ -2313,20 +2314,50 @@ function sendProfitReport(res, query, role, asJson){
     }
     var period = profit.profitPeriod(query, Date.now());
     profit.pullSources(client, period, { financesHost: ops.financesHost(EBAY_ENVIRONMENT) }, function(pullErr, pulled){
-      ops.pullActiveListings(client, function(aErr, items){
+      if(pullErr){
         profitBusy = false;
-        if(pullErr){
-          finish(profit.buildProfitReport(Object.assign({ ebayError: pullErr.message || 'Could not read eBay' }, local)));
-          return;
-        }
-        var fresh = !aErr && Array.isArray(items);
-        finish(profit.buildProfitReport(Object.assign({}, local, {
-          period: period,
-          pulled: pulled || {},
-          activeItems: fresh ? items : local.activeItems,
-          activeFresh: fresh,
-          activeError: aErr ? (aErr.message || 'Could not read active listings') : ''
-        })));
+        finish(profit.buildProfitReport(Object.assign({ ebayError: pullErr.message || 'Could not read eBay' }, local)));
+        return;
+      }
+      var cache = readJsonFile(PROFIT_ITEM_CACHE, { items: {} });
+      if(!cache.items || typeof cache.items !== 'object') cache.items = {};
+      var known = [];
+      Object.keys(cache.items).forEach(function(id){
+        var row = cache.items[id];
+        if(row && row.category && row.startTime) known.push(row);
+      });
+      var ids = profit.itemIdsToRead(
+        pulled && pulled.orders && pulled.orders.rows,
+        local.listings,
+        pulled && pulled.returns && pulled.returns.members,
+        local.promoted,
+        known
+      );
+      profit.pullItemFacts(client, ids, { pauseMs: 80 }, function(fErr, factResult){
+        var freshFacts = (factResult && factResult.facts) || [];
+        freshFacts.forEach(function(row){
+          if(!row || !row.itemId || !row.category || !row.startTime || row.error) return;
+          cache.items[row.itemId] = { itemId: row.itemId, category: row.category, categoryId: row.categoryId || '', startTime: row.startTime };
+        });
+        try { fs.writeFileSync(PROFIT_ITEM_CACHE, JSON.stringify(cache)); } catch(w){}
+        var failedFacts = freshFacts.filter(function(row){ return row && row.error; }).length;
+        var factNote = '';
+        if(fErr) factNote = 'Some item categories could not be read.';
+        else if(factResult && factResult.truncated) factNote = 'Some sold items were not looked up, so a few categories or listing dates may still be missing.';
+        else if(failedFacts) factNote = failedFacts + ' item' + (failedFacts === 1 ? '' : 's') + ' did not return a category from eBay.';
+        ops.pullActiveListings(client, function(aErr, items){
+          profitBusy = false;
+          var fresh = !aErr && Array.isArray(items);
+          finish(profit.buildProfitReport(Object.assign({}, local, {
+            period: period,
+            pulled: pulled || {},
+            itemFacts: known.concat(freshFacts),
+            itemFactNote: factNote,
+            activeItems: fresh ? items : local.activeItems,
+            activeFresh: fresh,
+            activeError: aErr ? (aErr.message || 'Could not read active listings') : ''
+          })));
+        });
       });
     });
   });

@@ -228,34 +228,141 @@ function orderIdsOf(tx){
     return true;
   });
 }
-function buyerShippingOf(order){
+function moneyOrNull(node){
+  if(!hasMoney(node)) return null;
+  return moneyRound(moneyValue(node));
+}
+function moneyClose(a, b){
+  return Math.abs(Number(a) - Number(b)) <= 0.02;
+}
+function buyerShippingOf(order, saleTx){
   var summary = (order && order.pricingSummary) || {};
-  if(hasMoney(summary.deliveryCost)){
-    var gross = moneyValue(summary.deliveryCost);
-    if(hasMoney(summary.deliveryDiscount) && Math.abs(moneyValue(summary.deliveryDiscount)) > 0){
+  var lines = (order && order.lineItems) || [];
+  var delivery = moneyOrNull(summary.deliveryCost);
+  var deliveryDiscount = moneyOrNull(summary.deliveryDiscount);
+  if(deliveryDiscount != null) deliveryDiscount = Math.abs(deliveryDiscount);
+  var priceSubtotal = moneyOrNull(summary.priceSubtotal);
+  var priceDiscount = moneyOrNull(summary.priceDiscount);
+  if(priceDiscount != null) priceDiscount = Math.abs(priceDiscount);
+  var tax = moneyOrNull(summary.tax);
+  var adjustment = moneyOrNull(summary.adjustment);
+  var fee = moneyOrNull(summary.fee);
+  var importCharges = moneyOrNull(summary.importCharges);
+  var total = moneyOrNull(summary.total);
+  var lineShip = 0;
+  var lineShipCount = 0;
+  var lineShipMissing = false;
+  var lineDiscount = 0;
+  var lineDiscountSeen = false;
+  var lineSale = 0;
+  var lineSaleKnown = lines.length > 0;
+  var discountedSum = 0;
+  var discountedCount = 0;
+  lines.forEach(function(li){
+    if(!hasMoney(li.lineItemCost)) lineSaleKnown = false;
+    else lineSale += moneyValue(li.lineItemCost);
+    if(hasMoney(li.discountedLineItemCost)){
+      discountedCount++;
+      discountedSum += moneyValue(li.discountedLineItemCost);
+    }
+    var dc = li.deliveryCost || {};
+    if(hasMoney(dc.shippingCost)){
+      lineShipCount++;
+      lineShip += moneyValue(dc.shippingCost);
+      if(hasMoney(dc.handlingCost)) lineShip += moneyValue(dc.handlingCost);
+    } else if(lines.length){
+      lineShipMissing = true;
+    }
+    if(hasMoney(dc.discountAmount)){
+      lineDiscountSeen = true;
+      lineDiscount += Math.abs(moneyValue(dc.discountAmount));
+    }
+  });
+  if(delivery == null && lineShipCount && !lineShipMissing) delivery = moneyRound(lineShip);
+  var discount = deliveryDiscount != null ? deliveryDiscount : (lineDiscountSeen ? moneyRound(lineDiscount) : 0);
+  var ships = [];
+  if(delivery != null){
+    ships.push({ amount: moneyRound(delivery), rule: 'the shipping total eBay stated' });
+    if(discount > 0) ships.push({ amount: moneyRound(Math.max(0, delivery - discount)), rule: 'the shipping total minus the discount' });
+  }
+  var itemNets = [];
+  if(priceSubtotal != null) itemNets.push(moneyRound(priceSubtotal - (priceDiscount || 0)));
+  if(priceSubtotal != null && priceDiscount) itemNets.push(moneyRound(priceSubtotal));
+  if(lines.length && discountedCount === lines.length) itemNets.push(moneyRound(discountedSum));
+  if(lineSaleKnown) itemNets.push(moneyRound(lineSale - (priceDiscount || 0)));
+  if(lineSaleKnown && priceDiscount) itemNets.push(moneyRound(lineSale));
+  var seenNet = {};
+  itemNets = itemNets.filter(function(n){
+    var key = moneyText(n);
+    if(seenNet[key]) return false;
+    seenNet[key] = true;
+    return true;
+  });
+  function extras(includeImport){
+    var n = 0;
+    if(tax != null) n += tax;
+    if(adjustment != null) n += adjustment;
+    if(fee != null) n += fee;
+    if(includeImport && importCharges != null) n += importCharges;
+    return moneyRound(n);
+  }
+  var feeBasis = (saleTx && hasMoney(saleTx.totalFeeBasisAmount)) ? moneyRound(Math.abs(moneyValue(saleTx.totalFeeBasisAmount))) : null;
+  if(!ships.length){
+    return { known: false, amount: null, note: 'eBay did not include what the buyer paid for shipping on this order', rule: '' };
+  }
+  if(total == null || !itemNets.length){
+    if(discount > 0){
       return {
         known: false,
         amount: null,
-        note: 'eBay reported shipping of $' + moneyText(gross) + ' and a shipping discount of $' + moneyText(Math.abs(moneyValue(summary.deliveryDiscount))) + ', but not whether that shipping total already includes the discount'
+        note: 'eBay showed shipping $' + moneyText(delivery) + ' and a shipping discount $' + moneyText(discount) + ', but the order total was not available to see what the buyer paid.',
+        rule: ''
       };
     }
-    return { known: true, amount: moneyRound(gross), note: '' };
+    return { known: true, amount: ships[0].amount, note: '', rule: ships[0].rule };
   }
-  var lines = (order && order.lineItems) || [];
-  var sum = 0;
-  var any = false;
-  var missing = false;
-  lines.forEach(function(li){
-    var dc = li.deliveryCost || {};
-    if(!hasMoney(dc.shippingCost)){ missing = true; return; }
-    any = true;
-    sum += moneyValue(dc.shippingCost);
-    if(hasMoney(dc.handlingCost)) sum += moneyValue(dc.handlingCost);
-  });
-  if(any && !missing) return { known: true, amount: moneyRound(Math.max(0, sum)), note: '' };
-  return { known: false, amount: null, note: 'eBay did not include what the buyer paid for shipping on this order' };
+  function matchesFor(includeImport){
+    var found = [];
+    itemNets.forEach(function(itemNet){
+      ships.forEach(function(ship){
+        var predicted = moneyRound(itemNet + ship.amount + extras(includeImport));
+        if(moneyClose(predicted, total)) found.push({ amount: ship.amount, rule: ship.rule, itemNet: itemNet, predicted: predicted });
+      });
+    });
+    var unique = [];
+    found.forEach(function(hit){
+      if(!unique.some(function(row){ return moneyClose(row.amount, hit.amount); })) unique.push(hit);
+    });
+    return unique;
+  }
+  var unique = matchesFor(false);
+  if(!unique.length && importCharges != null) unique = matchesFor(true);
+  if(unique.length === 1) return { known: true, amount: unique[0].amount, note: '', rule: unique[0].rule };
+  if(unique.length > 1 && feeBasis != null){
+    var basisHits = unique.filter(function(hit){ return moneyClose(hit.itemNet + hit.amount, feeBasis); });
+    if(basisHits.length === 1) return { known: true, amount: basisHits[0].amount, note: '', rule: basisHits[0].rule };
+  }
+  if(unique.length > 1){
+    return {
+      known: false,
+      amount: null,
+      note: 'More than one shipping amount matches the order total of $' + moneyText(total) + ' (' + unique.map(function(hit){ return '$' + moneyText(hit.amount); }).join(' or ') + ').',
+      rule: ''
+    };
+  }
+  var sampleItem = itemNets[0];
+  var sampleExtra = extras(false);
+  var tried = ships.map(function(ship){
+    return ship.rule + ' ($' + moneyText(ship.amount) + ') would make the order $' + moneyText(sampleItem + ship.amount + sampleExtra);
+  }).join('; ');
+  return {
+    known: false,
+    amount: null,
+    note: 'eBay showed items $' + moneyText(sampleItem) + ', shipping $' + moneyText(delivery) + (discount ? (', a shipping discount $' + moneyText(discount)) : '') + ', and an order total $' + moneyText(total) + '. ' + tried + '. Neither matches the order total.',
+    rule: ''
+  };
 }
-function normalizeOrder(order){
+function normalizeOrder(order, saleTx){
   var lines = ((order && order.lineItems) || []).map(function(li){
     var saleKnown = hasMoney(li.lineItemCost);
     var qtyKnown = li.quantity != null && li.quantity !== '' && isFinite(parseInt(li.quantity, 10));
@@ -274,7 +381,7 @@ function normalizeOrder(order){
   var qty = qtyKnown ? lines.reduce(function(s, l){ return s + l.qty; }, 0) : null;
   var saleKnown = lines.length > 0 && lines.every(function(l){ return l.saleKnown; });
   var sale = saleKnown ? moneyRound(lines.reduce(function(s, l){ return s + l.sale; }, 0)) : null;
-  var ship = buyerShippingOf(order);
+  var ship = buyerShippingOf(order, saleTx);
   return {
     orderId: String((order && order.orderId) || ''),
     soldAt: (order && order.creationDate) || '',
@@ -413,8 +520,12 @@ function attachListings(orders, listings){
     order.lines.forEach(function(line){
       var rec = (line.itemId && byItem[line.itemId]) || (line.sku && bySku[line.sku]) || null;
       line.category = rec && rec.category ? rec.category : '';
-      line.categoryNote = line.category ? '' : 'this item is not in the scanner, so the category is unknown';
+      line.categorySource = rec && rec.category ? (rec.categorySource || 'scanner') : '';
+      line.categoryNote = line.category ? '' : ((rec && rec.categoryNote) || 'eBay did not return a category for this item');
       line.listedAt = rec && rec.listedAt ? rec.listedAt : '';
+      line.processedAt = rec && rec.processedAt ? rec.processedAt : '';
+      line.ebayStart = rec && rec.ebayStart ? rec.ebayStart : '';
+      line.orderId = order.orderId;
       line.listing = rec;
     });
     var names = [];
@@ -452,23 +563,31 @@ function shippingSection(orders, transactions, period){
   var known = rows.filter(function(row){ return row.gain != null; });
   var total = known.length ? moneyRound(known.reduce(function(s, row){ return s + row.gain; }, 0)) : null;
   var unmatched = [];
+  var noOrderId = { count: 0, amount: 0 };
   var seen = {};
+  var inWindowIds = {};
+  orders.forEach(function(order){ if(order.orderId) inWindowIds[order.orderId] = true; });
   (transactions || []).forEach(function(tx, i){
     if(String(tx.transactionType || '') !== 'SHIPPING_LABEL') return;
     if(!inWindow(tx.transactionDate, period.from, period.to)) return;
     var ids = orderIdsOf(tx);
-    if(ids.some(function(id){ return matched[id] || orders.some(function(o){ return o.orderId === id; }); })) return;
     var key = String(tx.transactionId || i);
     if(seen[key]) return;
     seen[key] = true;
     var signed = signedLabel(tx);
+    var amount = signed == null ? null : moneyRound(Math.abs(signed));
+    if(!ids.length){
+      noOrderId.count++;
+      if(amount != null) noOrderId.amount = moneyRound(noOrderId.amount + amount);
+      return;
+    }
+    if(!ids.some(function(id){ return inWindowIds[id]; })) return;
+    if(ids.some(function(id){ return matched[id]; })) return;
     unmatched.push({
-      orderId: ids[0] || '',
-      amount: signed == null ? null : moneyRound(Math.abs(signed)),
+      orderId: ids[0],
+      amount: amount,
       direction: signed == null ? '' : (signed < 0 ? 'refund' : 'charge'),
-      note: signed == null
-        ? 'eBay did not say whether this label was a charge or a refund'
-        : (ids[0] ? 'this label is for an order outside this period' : 'eBay did not name the order on this label')
+      note: signed == null ? 'eBay did not say whether this label was a charge or a refund' : 'this label names an order in this period but could not be matched to it'
     });
   });
   return {
@@ -481,21 +600,35 @@ function shippingSection(orders, transactions, period){
     knownCount: known.length,
     unknownCount: rows.length - known.length,
     unmatchedLabels: unmatched.slice(0, 15),
-    unmatchedCount: unmatched.length
+    unmatchedCount: unmatched.length,
+    noOrderId: noOrderId.count ? { count: noOrderId.count, amount: noOrderId.amount } : null
   };
 }
 
+function lineUnits(line){
+  if(line && line.qtyKnown && line.qty != null) return line.qty;
+  return null;
+}
 function splitNet(lines, net){
   var known = (lines || []).filter(function(line){ return line.saleKnown && line.sale > 0; });
   var total = known.reduce(function(s, line){ return s + line.sale; }, 0);
   if(!(total > 0)){
     var only = (lines && lines[0]) || {};
-    return [{ category: only.category || '', categoryNote: only.category ? '' : (only.categoryNote || 'category is unknown'), net: net }];
+    var units = null;
+    var unitsKnown = true;
+    (lines || []).forEach(function(line){
+      var u = lineUnits(line);
+      if(u == null) unitsKnown = false;
+      else units = (units || 0) + u;
+    });
+    return [{ category: only.category || '', categoryNote: only.category ? '' : (only.categoryNote || 'eBay did not return a category for this item'), orderId: only.orderId || '', units: unitsKnown ? (units || 0) : null, net: net }];
   }
   var parts = known.map(function(line){
     return {
       category: line.category || '',
-      categoryNote: line.category ? '' : (line.categoryNote || 'category is unknown'),
+      categoryNote: line.category ? '' : (line.categoryNote || 'eBay did not return a category for this item'),
+      orderId: line.orderId || '',
+      units: lineUnits(line),
       sale: line.sale,
       net: Math.floor(net * line.sale / total * 100) / 100
     };
@@ -557,12 +690,17 @@ function netSection(orders, transactions, supplies){
     complete++;
     splitNet(row.lines, row.net).forEach(function(part){
       var key = part.category || 'not available';
-      if(!groups[key]) groups[key] = { category: part.category || '', note: part.category ? '' : (part.categoryNote || 'category is unknown'), net: 0, orders: 0 };
+      if(!groups[key]) groups[key] = { category: part.category || '', note: part.category ? '' : (part.categoryNote || 'eBay did not return a category for this item'), net: 0, orderIds: {}, units: 0, unitsKnown: true };
       groups[key].net = moneyRound(groups[key].net + part.net);
-      groups[key].orders += 1;
+      if(part.orderId) groups[key].orderIds[part.orderId] = true;
+      if(part.units == null) groups[key].unitsKnown = false;
+      else groups[key].units += part.units;
     });
   });
-  var byCategory = Object.keys(groups).map(function(key){ return groups[key]; });
+  var byCategory = Object.keys(groups).map(function(key){
+    var g = groups[key];
+    return { category: g.category, note: g.note, net: g.net, orders: Object.keys(g.orderIds).length, units: g.unitsKnown ? g.units : null };
+  });
   byCategory.sort(function(a, b){ return b.net - a.net; });
   var total = complete ? moneyRound(rows.reduce(function(s, row){ return s + (row.net == null ? 0 : row.net); }, 0)) : null;
   return {
@@ -576,8 +714,57 @@ function netSection(orders, transactions, supplies){
     totalEstimated: total != null,
     completeCount: complete,
     incompleteCount: rows.length - complete,
+    coverage: coverageOf(rows),
     suppliesPerOrder: supplies,
     suppliesNote: suppliesNote(supplies)
+  };
+}
+function coverageOf(rows){
+  var completeOrders = 0;
+  var completeUnits = 0;
+  var unitsKnown = true;
+  var namedOrders = 0;
+  var namedUnits = 0;
+  var blankOrders = 0;
+  var blankUnits = 0;
+  var mixedOrders = 0;
+  (rows || []).forEach(function(row){
+    if(row.net == null) return;
+    completeOrders++;
+    var named = 0;
+    var blank = 0;
+    var namedU = 0;
+    var blankU = 0;
+    var rowKnown = true;
+    (row.lines || []).forEach(function(line){
+      var units = lineUnits(line);
+      if(units == null){ unitsKnown = false; rowKnown = false; return; }
+      if(line.category){ named++; namedU += units; }
+      else { blank++; blankU += units; }
+    });
+    if(rowKnown) completeUnits += namedU + blankU;
+    if(named && !blank) namedOrders++;
+    else if(!named) blankOrders++;
+    else mixedOrders++;
+    namedUnits += namedU;
+    blankUnits += blankU;
+  });
+  function phrase(n, word){ return n + ' ' + word + (n === 1 ? '' : 's'); }
+  var note = phrase(completeOrders, 'order') + (unitsKnown ? (' and ' + phrase(completeUnits, 'unit')) : '') + ' with a keep-number. '
+    + phrase(namedOrders, 'order') + ' (' + namedUnits + ' units) have a category. '
+    + phrase(blankOrders, 'order') + ' (' + blankUnits + ' units) do not. '
+    + (mixedOrders ? (phrase(mixedOrders, 'order') + ' include both. ') : '')
+    + (namedOrders + blankOrders + mixedOrders) + ' orders add up to ' + completeOrders + '. '
+    + (unitsKnown ? ((namedUnits + blankUnits) + ' units add up to ' + completeUnits + '.') : 'Some quantities were missing, so the unit total is not complete.');
+  return {
+    orders: completeOrders,
+    units: unitsKnown ? completeUnits : null,
+    categorizedOrders: namedOrders,
+    categorizedUnits: namedUnits,
+    uncategorizedOrders: blankOrders,
+    uncategorizedUnits: blankUnits,
+    mixedOrders: mixedOrders,
+    note: note
   };
 }
 
@@ -610,12 +797,15 @@ function promotedSection(orders, transactions, listings, promoted, period){
   var total = 0;
   var any = false;
   var groups = {};
-  function add(category, note, amount){
+  function add(category, note, amount, orderId, units){
     any = true;
     total = moneyRound(total + amount);
     var key = category || 'not available';
-    if(!groups[key]) groups[key] = { category: category || '', note: note || '', adFees: 0 };
+    if(!groups[key]) groups[key] = { category: category || '', note: note || '', adFees: 0, orderIds: {}, units: 0, unitsKnown: true };
     groups[key].adFees = moneyRound(groups[key].adFees + amount);
+    if(orderId) groups[key].orderIds[orderId] = true;
+    if(units == null) groups[key].unitsKnown = false;
+    else groups[key].units += units;
   }
   (transactions || []).forEach(function(tx){
     if(!inWindow(tx.transactionDate, period.from, period.to)) return;
@@ -626,7 +816,7 @@ function promotedSection(orders, transactions, listings, promoted, period){
     if(type === 'NON_SALE_CHARGE'){
       var itemRef = ((tx.references || []).filter(function(ref){ return String(ref.referenceType) === 'ITEM_ID'; })[0] || {}).referenceId || '';
       var rec = itemRef && byItem[String(itemRef).replace(/\D/g, '')];
-      add(rec && rec.category, rec && rec.category ? '' : 'this ad charge is not tied to a category in the scanner', amount);
+      add(rec && rec.category, rec && rec.category ? '' : 'eBay did not return a category for this ad charge', amount, '', null);
       return;
     }
     var placed = false;
@@ -641,12 +831,12 @@ function promotedSection(orders, transactions, listings, promoted, period){
       if(!saw) return;
       placed = true;
       var line = orderByLine[String(li.lineItemId || '')];
-      add(line && line.category, line && line.category ? '' : 'eBay did not match this ad fee to a category in the scanner', moneyRound(lineAds));
+      add(line && line.category, line && line.category ? '' : 'eBay did not return a category for this ad fee', moneyRound(lineAds), line && line.orderId, line && line.qtyKnown ? line.qty : null);
     });
     if(!placed){
       var order = orderById[orderIdsOf(tx)[0] || ''];
-      if(order && !order.mixed && order.category) add(order.category, '', amount);
-      else add('', 'eBay did not split this ad fee by item', amount);
+      if(order && !order.mixed && order.category) add(order.category, '', amount, order.orderId, order.qtyKnown ? order.qty : null);
+      else add('', 'eBay did not split this ad fee by item', amount, order && order.orderId, order && order.qtyKnown ? order.qty : null);
     }
   });
   var suggestions = (promoted && promoted.suggestions) || [];
@@ -673,7 +863,10 @@ function promotedSection(orders, transactions, listings, promoted, period){
   return {
     adFees: any ? total : (transactions ? 0 : null),
     adFeesKnown: !!transactions,
-    byCategory: Object.keys(groups).map(function(k){ return groups[k]; }).sort(function(a, b){ return b.adFees - a.adFees; }),
+    byCategory: Object.keys(groups).map(function(k){
+      var g = groups[k];
+      return { category: g.category, note: g.note, adFees: g.adFees, orders: Object.keys(g.orderIds || {}).length, units: g.unitsKnown ? g.units : null };
+    }).sort(function(a, b){ return b.adFees - a.adFees; }),
     attributedSales: suggestions.length ? attributed : null,
     attributedByCategory: suggestions.length ? Object.keys(salesGroups).map(function(k){ return salesGroups[k]; }) : [],
     byRate: suggestions.length ? Object.keys(rateGroups).map(function(k){ return rateGroups[k]; }) : [],
@@ -817,38 +1010,96 @@ function agingBuckets(items, now){
   };
 }
 
+function sameDay(a, b){
+  if(!a || !b) return false;
+  if(a === b) return true;
+  var ta = Date.parse(a);
+  var tb = Date.parse(b);
+  if(isNaN(ta) || isNaN(tb)) return false;
+  return Math.abs(ta - tb) < 2 * 60 * 60 * 1000 || pacificYmd(a) === pacificYmd(b);
+}
+function startForLine(line){
+  if(line && line.ebayStart) return { at: line.ebayStart, source: 'ebay', note: '' };
+  var processed = (line && line.processedAt) || (line && line.listing && line.listing.processedAt) || '';
+  if(line && line.listedAt && processed && sameDay(line.listedAt, processed)){
+    return { at: line.listedAt, source: 'processing', note: 'the scanner date is when the item was processed, not when the eBay listing started' };
+  }
+  if(line && line.listedAt) return { at: line.listedAt, source: 'scanner', note: '' };
+  return { at: '', source: 'missing', note: 'eBay did not return a listing start date for this item' };
+}
 function timeToSell(orders){
   var groups = {};
-  var missing = 0;
-  var counted = 0;
+  var totalOrders = (orders || []).length;
+  var withOrders = 0;
+  var withUnits = 0;
+  var missOrders = 0;
+  var missUnits = 0;
+  var partialOrders = 0;
+  var unitsKnown = true;
   (orders || []).forEach(function(order){
+    var datedLines = 0;
+    var missingLines = 0;
+    var datedUnits = 0;
+    var missingUnits = 0;
     (order.lines || []).forEach(function(line){
-      var days = wholeDays(line.listedAt, order.soldAt);
-      if(days == null || days < 0){
-        missing++;
+      var units = lineUnits(line);
+      if(units == null) unitsKnown = false;
+      var u = units == null ? 0 : units;
+      var start = startForLine(line);
+      var days = start.at ? wholeDays(start.at, order.soldAt) : null;
+      var use = !!(start.at && days != null && days >= 0 && !(days === 0 && start.source === 'processing'));
+      if(!use){
+        missingLines++;
+        missingUnits += u;
         return;
       }
-      counted++;
+      datedLines++;
+      datedUnits += u;
       var key = line.category || 'not available';
-      if(!groups[key]) groups[key] = { category: line.category || '', note: line.category ? '' : (line.categoryNote || 'category is unknown'), count: 0, days: 0 };
-      groups[key].count++;
+      if(!groups[key]) groups[key] = { category: line.category || '', note: line.category ? '' : (line.categoryNote || 'eBay did not return a category for this item'), orderIds: {}, units: 0, days: 0, listings: 0 };
+      groups[key].orderIds[order.orderId] = true;
+      groups[key].units += u;
       groups[key].days += days;
+      groups[key].listings++;
     });
+    if(!order.lines || !order.lines.length){
+      missingLines++;
+    }
+    if(datedLines && !missingLines) withOrders++;
+    else if(!datedLines) missOrders++;
+    else partialOrders++;
+    withUnits += datedUnits;
+    missUnits += missingUnits;
   });
   var byCategory = Object.keys(groups).map(function(key){
     var g = groups[key];
     return {
       category: g.category,
       note: g.note,
-      count: g.count,
-      averageDays: Math.round(g.days / g.count * 10) / 10
+      orders: Object.keys(g.orderIds).length,
+      units: g.units,
+      count: g.listings,
+      averageDays: g.listings ? Math.round(g.days / g.listings * 10) / 10 : null
     };
   }).sort(function(a, b){ return b.averageDays - a.averageDays; });
+  var totalUnits = withUnits + missUnits;
+  function phrase(n, word){ return n + ' ' + word + (n === 1 ? '' : 's'); }
+  var missingNote = phrase(totalOrders, 'order') + (unitsKnown ? (' and ' + phrase(totalUnits, 'unit')) : '') + '. '
+    + phrase(withOrders, 'order') + ' (' + withUnits + ' units) have an eBay listing start, or a scanner date that is not a same-day processing date. '
+    + phrase(missOrders, 'order') + ' (' + missUnits + ' units) do not. '
+    + (partialOrders ? (phrase(partialOrders, 'order') + ' are only partly dated. ') : '')
+    + (withOrders + missOrders + partialOrders) + ' orders add up to ' + totalOrders + '. '
+    + (unitsKnown ? ((withUnits + missUnits) + ' units add up to ' + totalUnits + '.') : 'Some quantities were missing, so the unit total is not complete.');
   return {
     byCategory: byCategory,
-    counted: counted,
-    missingListingDate: missing,
-    missingNote: missing ? (missing + ' sale' + (missing === 1 ? '' : 's') + ' had no listing date in the scanner, so days to sell is not available for them.') : ''
+    counted: withOrders,
+    missingListingDate: missOrders,
+    totalOrders: totalOrders,
+    totalUnits: unitsKnown ? totalUnits : null,
+    withDate: { orders: withOrders, units: withUnits },
+    missingDate: { orders: missOrders, units: missUnits },
+    partial: { orders: partialOrders },
+    missingNote: missingNote
   };
 }
 
@@ -907,9 +1158,12 @@ function returnsSection(payload, listings, period, status){
     var itemId = String(item.itemId || '').replace(/\D/g, '');
     var rec = itemId && byItem[itemId];
     var cat = rec && rec.category ? rec.category : '';
+    var units = item.returnQuantity != null && item.returnQuantity !== '' && isFinite(parseInt(item.returnQuantity, 10)) ? parseInt(item.returnQuantity, 10) : null;
     var key = cat || 'not available';
-    if(!cats[key]) cats[key] = { category: cat, note: cat ? '' : 'this return is not in the scanner, so the category is unknown', count: 0, notAsDescribed: 0 };
+    if(!cats[key]) cats[key] = { category: cat, note: cat ? '' : 'eBay did not return a category for this return', count: 0, units: 0, unitsKnown: true, notAsDescribed: 0 };
     cats[key].count++;
+    if(units == null) cats[key].unitsKnown = false;
+    else cats[key].units += units;
     if(snad) cats[key].notAsDescribed++;
   });
   return {
@@ -918,7 +1172,10 @@ function returnsSection(payload, listings, period, status){
     count: count,
     notAsDescribed: nad,
     byReason: Object.keys(reasons).map(function(k){ return reasons[k]; }).sort(function(a, b){ return b.count - a.count; }),
-    byCategory: Object.keys(cats).map(function(k){ return cats[k]; }).sort(function(a, b){ return b.count - a.count; }),
+    byCategory: Object.keys(cats).map(function(k){
+      var row = cats[k];
+      return { category: row.category, note: row.note, count: row.count, orders: row.count, units: row.unitsKnown ? row.units : null, notAsDescribed: row.notAsDescribed };
+    }).sort(function(a, b){ return b.count - a.count; }),
     refundDollars: status.refundDollars == null ? null : status.refundDollars,
     refundNote: 'Refund dollars are money eBay moved back in this period. They are not the same as a return request, and they do not include the buyer\'s reason.'
   };
@@ -945,18 +1202,125 @@ function ebayFailText(status, body){
   return 'eBay returned HTTP ' + (status || '?') + (msg ? (': ' + msg) : '');
 }
 
+function saleTransaction(orderId, transactions){
+  var found = null;
+  (transactions || []).forEach(function(tx){
+    if(String(tx.transactionType || '') !== 'SALE') return;
+    if(orderIdsOf(tx).indexOf(String(orderId || '')) < 0) return;
+    found = tx;
+  });
+  return found;
+}
+function mergeItemFacts(listings, facts){
+  var out = (listings || []).map(function(row){
+    var copy = {};
+    Object.keys(row || {}).forEach(function(key){ copy[key] = row[key]; });
+    return copy;
+  });
+  var byItem = {};
+  out.forEach(function(row){ if(row.itemId) byItem[row.itemId] = row; });
+  (facts || []).forEach(function(fact){
+    var id = String(fact && fact.itemId || '').replace(/\D/g, '');
+    if(!id) return;
+    var row = byItem[id];
+    if(!row){
+      row = { itemId: id, sku: '', category: '', listedAt: '', processedAt: '', ebayStart: '', categorySource: '' };
+      byItem[id] = row;
+      out.push(row);
+    }
+    if(!row.category && fact.category){
+      row.category = fact.category;
+      row.categorySource = 'ebay';
+    }
+    if(fact.startTime) row.ebayStart = fact.startTime;
+    if(fact.categoryId && !row.categoryId) row.categoryId = String(fact.categoryId);
+    if(!row.category && fact.error) row.categoryNote = fact.error;
+  });
+  return out;
+}
+function xmlTag(xml, name){
+  var m = String(xml || '').match(new RegExp('<' + name + '\\b[^>]*>([\\s\\S]*?)</' + name + '>'));
+  return m ? m[1].trim() : '';
+}
+function itemFactRequest(itemId){
+  var id = String(itemId || '').replace(/\D/g, '');
+  return '<?xml version="1.0" encoding="utf-8"?><GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ItemID>'
+    + id + '</ItemID><OutputSelector>Item.ItemID</OutputSelector><OutputSelector>Item.StartTime</OutputSelector><OutputSelector>Item.PrimaryCategory.CategoryID</OutputSelector><OutputSelector>Item.PrimaryCategory.CategoryName</OutputSelector></GetItemRequest>';
+}
+function parseItemFacts(xml){
+  var text = String(xml || '');
+  var ack = xmlTag(text, 'Ack');
+  if(ack && ack !== 'Success' && ack !== 'Warning'){
+    return { ok: false, error: xmlTag(text, 'ShortMessage') || xmlTag(text, 'LongMessage') || 'eBay did not return this item' };
+  }
+  var primary = xmlTag(text, 'PrimaryCategory');
+  var category = xmlTag(primary, 'CategoryName');
+  var categoryId = xmlTag(primary, 'CategoryID');
+  var startTime = xmlTag(text, 'StartTime');
+  if(!category && !startTime) return { ok: false, error: 'eBay did not include a category or a listing start date' };
+  return { ok: true, category: category, categoryId: categoryId, startTime: startTime };
+}
+function itemIdsToRead(orders, listings, returnsPayload, promoted, knownFacts){
+  var need = {};
+  function consider(id){
+    id = String(id || '').replace(/\D/g, '');
+    if(id) need[id] = true;
+  }
+  (orders || []).forEach(function(order){
+    (order.lineItems || order.lines || []).forEach(function(li){ consider(li.legacyItemId || li.itemId); });
+  });
+  returnMembers(returnsPayload).forEach(function(member){
+    var item = (member.creationInfo && member.creationInfo.item) || {};
+    consider(item.itemId);
+  });
+  ((promoted && promoted.suggestions) || []).forEach(function(row){ consider(row.itemId); });
+  var known = {};
+  (knownFacts || []).forEach(function(fact){
+    if(fact && fact.itemId && fact.category && fact.startTime) known[String(fact.itemId).replace(/\D/g, '')] = true;
+  });
+  (listings || []).forEach(function(row){
+    if(row.itemId && row.category && row.ebayStart) known[row.itemId] = true;
+  });
+  return Object.keys(need).filter(function(id){ return !known[id]; });
+}
+function pullItemFacts(client, ids, opts, cb){
+  if(typeof opts === 'function'){ cb = opts; opts = {}; }
+  opts = opts || {};
+  var pause = opts.pauseMs != null ? opts.pauseMs : 80;
+  var max = opts.max || 200;
+  var list = (ids || []).slice(0, max);
+  var facts = [];
+  var i = 0;
+  function next(){
+    if(i >= list.length){
+      cb(null, { facts: facts, truncated: (ids || []).length > max, read: facts.length });
+      return;
+    }
+    var id = list[i++];
+    client.trading('GetItem', itemFactRequest(id), function(err, status, xml){
+      var parsed = (!err && xml) ? parseItemFacts(xml) : { ok: false, error: (err && err.message) || 'eBay did not return this item' };
+      if(parsed.ok) facts.push({ itemId: id, category: parsed.category, categoryId: parsed.categoryId, startTime: parsed.startTime, source: 'ebay' });
+      else facts.push({ itemId: id, category: '', categoryId: '', startTime: '', error: parsed.error || 'eBay did not return this item', source: 'ebay' });
+      if(pause && i < list.length) setTimeout(next, pause);
+      else next();
+    });
+  }
+  if(!list.length){ cb(null, { facts: [], truncated: false, read: 0 }); return; }
+  next();
+}
 function buildProfitReport(input){
   input = input || {};
   var now = input.now || Date.now();
   var period = input.period || profitPeriod(input.query || {}, now);
   var supplies = suppliesAmount(input.suppliesPerOrder);
-  var listings = input.listings || [];
+  var listings = mergeItemFacts(input.listings || [], input.itemFacts || []);
   var transactions = (input.pulled && input.pulled.transactions && input.pulled.transactions.rows) || input.transactions || null;
   var rawOrders = (input.pulled && input.pulled.orders && input.pulled.orders.rows) || input.orders || null;
   var orders = [];
   if(Array.isArray(rawOrders)){
     orders = rawOrders.map(function(order){
-      return order && order.lines && order.orderId && order.buyerShippingKnown != null ? order : normalizeOrder(order);
+      if(order && order.lines && order.orderId && order.buyerShippingKnown != null) return order;
+      return normalizeOrder(order, saleTransaction(order && order.orderId, Array.isArray(transactions) ? transactions : []));
     }).filter(function(order){
       return order.orderId && (!order.soldAt || inWindow(order.soldAt, period.from, period.to));
     });
@@ -966,7 +1330,7 @@ function buildProfitReport(input){
   var orderFailed = input.ebayError || (input.pulled && input.pulled.orders && input.pulled.orders.failed);
   var txFailed = input.ebayError || (input.pulled && input.pulled.transactions && input.pulled.transactions.failed);
   var shipping = orderFailed
-    ? { orders: [], multi: [], totalGain: null, totalNote: '', knownCount: 0, unknownCount: 0, unmatchedLabels: [], unmatchedCount: 0, unavailable: input.ebayError || ebayFailText(input.pulled.orders.status, input.pulled.orders.body) }
+    ? { orders: [], multi: [], totalGain: null, totalNote: '', knownCount: 0, unknownCount: 0, unmatchedLabels: [], unmatchedCount: 0, noOrderId: null, unavailable: input.ebayError || ebayFailText(input.pulled.orders.status, input.pulled.orders.body) }
     : shippingSection(orders, txFailed ? [] : tx, period);
   if(!orderFailed && txFailed){
     var labelWhy = ebayFailText(input.pulled.transactions.status, input.pulled.transactions.body);
@@ -982,6 +1346,7 @@ function buildProfitReport(input){
     shipping.totalNote = 'Label costs are not available. ' + labelWhy;
     shipping.unmatchedLabels = [];
     shipping.unmatchedCount = 0;
+    shipping.noOrderId = null;
     shipping.multi = shipping.orders.filter(function(row){ return row.multi === true; });
   }
   var net = orderFailed
@@ -1019,6 +1384,7 @@ function buildProfitReport(input){
   var returnsPayload = (input.pulled && input.pulled.returns && input.pulled.returns.members) || input.returns || input.returnsPayload || [];
   var returns = returnsSection(returnsStatus.ok ? returnsPayload : null, listings, period, returnsStatus);
   var gaps = [];
+  if(input.itemFactNote) gaps.push(input.itemFactNote);
   if(input.ebayError) gaps.push(input.ebayError);
   if(shipping.unavailable) gaps.push('Shipping: ' + shipping.unavailable);
   if(shipping.unknownCount) gaps.push(shipping.unknownCount + ' order' + (shipping.unknownCount === 1 ? '' : 's') + ' are missing buyer shipping or the label cost.');
@@ -1219,10 +1585,16 @@ function pageHtml(report, role){
   var netTotal = net.unavailable
     ? 'not available — ' + net.unavailable
     : (net.total == null ? 'not available' : ('$' + moneyText(net.total) + ' (estimated supplies)'));
+  function countBits(row){
+    var bits = '';
+    if(row.orders != null) bits += ' · ' + row.orders + ' order' + (row.orders === 1 ? '' : 's');
+    if(row.units != null) bits += ' · ' + row.units + ' unit' + (row.units === 1 ? '' : 's');
+    return bits;
+  }
   var catRows = (net.byCategory || []).map(function(row){
     var name = row.category || 'not available';
     var why = !row.category && row.note ? (' — ' + row.note) : '';
-    return '<div class="pc-row"><span>' + htmlEscape(name + why) + '</span><span>$' + moneyText(row.net) + ' (estimated supplies)</span></div>';
+    return '<div class="pc-row"><span>' + htmlEscape(name + why + countBits(row)) + '</span><span>$' + moneyText(row.net) + ' (estimated supplies)</span></div>';
   }).join('');
   var netCards = (net.orders || []).filter(function(row){ return row.net == null; }).slice(0, 12).map(function(row){
     return orderCard(row, '<div class="pc-row"><span>What you keep</span><span>not available — missing ' + htmlEscape((row.missing || []).join(', ')) + '</span></div>');
@@ -1231,7 +1603,7 @@ function pageHtml(report, role){
   var promoCats = (promo.byCategory || []).map(function(row){
     var name = row.category || 'not available';
     var why = !row.category && row.note ? (' — ' + row.note) : '';
-    return '<div class="pc-row"><span>' + htmlEscape(name + why) + '</span><span>$' + moneyText(row.adFees) + '</span></div>';
+    return '<div class="pc-row"><span>' + htmlEscape(name + why + countBits(row)) + '</span><span>$' + moneyText(row.adFees) + '</span></div>';
   }).join('');
   var promoSales = (promo.attributedByCategory || []).map(function(row){
     var name = row.category || 'not available';
@@ -1273,7 +1645,9 @@ function pageHtml(report, role){
   var speedRows = (speed.byCategory || []).map(function(row){
     var name = row.category || 'not available';
     var why = !row.category && row.note ? (' — ' + row.note) : '';
-    return '<div class="pc-row"><span>' + htmlEscape(name + why) + '</span><span>' + row.averageDays + ' days · ' + row.count + ' sales</span></div>';
+    var orders = row.orders != null ? row.orders : row.count;
+    var units = row.units != null ? (' · ' + row.units + ' unit' + (row.units === 1 ? '' : 's')) : '';
+    return '<div class="pc-row"><span>' + htmlEscape(name + why) + '</span><span>' + row.averageDays + ' days · ' + orders + ' order' + (orders === 1 ? '' : 's') + units + '</span></div>';
   }).join('');
   var returns = report.returns || {};
   var reasonRows = (returns.byReason || []).map(function(row){
@@ -1283,7 +1657,8 @@ function pageHtml(report, role){
   var returnCats = (returns.byCategory || []).map(function(row){
     var name = row.category || 'not available';
     var why = !row.category && row.note ? (' — ' + row.note) : '';
-    return '<div class="pc-row"><span>' + htmlEscape(name + why) + '</span><span>' + row.count + (row.notAsDescribed ? (' · ' + row.notAsDescribed + ' not as described') : '') + '</span></div>';
+    var units = row.units != null ? (' · ' + row.units + ' unit' + (row.units === 1 ? '' : 's')) : '';
+    return '<div class="pc-row"><span>' + htmlEscape(name + why) + '</span><span>' + row.count + ' return' + (row.count === 1 ? '' : 's') + units + (row.notAsDescribed ? (' · ' + row.notAsDescribed + ' not as described') : '') + '</span></div>';
   }).join('');
   var inner = css
     + '<h1>Profit checks</h1>'
@@ -1296,11 +1671,12 @@ function pageHtml(report, role){
     + (ship.totalNote ? ('<p>' + htmlEscape(ship.totalNote) + '</p>') : '')
     + '<p>' + multiN + ' multi-quantity order' + (multiN === 1 ? '' : 's') + ' in this period. They are marked below.</p></div>'
     + (ship.unavailable ? '' : (shipCards || '<div class="pc-card">No orders in this period.</div>'))
-    + (ship.unmatchedCount ? ('<p>' + ship.unmatchedCount + ' label charge' + (ship.unmatchedCount === 1 ? '' : 's') + ' in this period did not match an order here. They are not added to an order.</p>') : '')
+    + (ship.noOrderId && ship.noOrderId.count ? ('<p>' + ship.noOrderId.count + ' shipping label' + (ship.noOrderId.count === 1 ? '' : 's') + ' for $' + moneyText(ship.noOrderId.amount || 0) + (ship.noOrderId.count === 1 ? ' had no order number, so it is not on an order.' : ' had no order number, so they are not on an order.') + '</p>') : '')
+    + (ship.unmatchedCount ? ('<p>' + ship.unmatchedCount + ' label' + (ship.unmatchedCount === 1 ? '' : 's') + ' named an order in this period but could not be attached. ' + (ship.unmatchedCount === 1 ? 'It is' : 'They are') + ' not added into an order.</p>') : '')
     + '<h2>What you keep</h2>'
     + '<p>Sale price + shipping the buyer paid − eBay fees − ad fees − the shipping label − supplies. The shipping gain above is already inside this number. Do not add the two totals together.</p>'
     + '<div class="pc-card"><div>Total kept</div><div class="pc-num">' + htmlEscape(netTotal) + '</div><p>' + htmlEscape(net.suppliesNote || '') + '</p></div>'
-    + (catRows ? ('<div class="pc-card"><strong>By category</strong>' + catRows + '</div>') : '')
+    + (catRows ? ('<div class="pc-card"><strong>By category</strong>' + catRows + (net.coverage && net.coverage.note ? ('<p>' + htmlEscape(net.coverage.note) + '</p>') : '') + '</div>') : '')
     + netCards
     + '<h2>Promoted listings</h2>'
     + '<div class="pc-card"><div>Ad fees in this period</div><div class="pc-num">' + (promo.adFees == null ? 'not available' : ('$' + moneyText(promo.adFees))) + '</div>'
@@ -1322,7 +1698,7 @@ function pageHtml(report, role){
     + dayRows
     + hoursForm
     + '<h2>How long things take to sell</h2>'
-    + '<p>Days from the listing date saved in the scanner to the order date. <a href="/stale-stock">Stale stock</a> and <a href="/markdown">Markdowns</a> use the same ages.</p>'
+    + '<p>Days from the eBay listing start to the sale. If eBay has no start date, the scanner date is used. A 0-day result that is only the processing date is left out. <a href="/stale-stock">Stale stock</a> and <a href="/markdown">Markdowns</a> use the same ages for active stock.</p>'
     + (speed.unavailable ? ('<p>not available — ' + htmlEscape(speed.unavailable) + '</p>') : (speedRows ? ('<div class="pc-card">' + speedRows + '</div>') : '<div class="pc-card">No sales with a listing date in this period.</div>'))
     + (speed.missingNote ? ('<p>' + htmlEscape(speed.missingNote) + '</p>') : '')
     + '<div class="pc-card"><strong>Active stock sitting</strong><p>' + htmlEscape(aging.sourceNote || aging.note || '') + '</p><p>' + htmlEscape(aging.note || '') + '</p></div>'
@@ -1364,6 +1740,11 @@ module.exports = {
   returnsSection: returnsSection,
   buildProfitReport: buildProfitReport,
   pullSources: pullSources,
+  mergeItemFacts: mergeItemFacts,
+  itemFactRequest: itemFactRequest,
+  parseItemFacts: parseItemFacts,
+  itemIdsToRead: itemIdsToRead,
+  pullItemFacts: pullItemFacts,
   pageHtml: pageHtml,
   pacificMidnight: pacificMidnight,
   pacificYmd: pacificYmd
