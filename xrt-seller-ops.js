@@ -584,6 +584,84 @@ function tag(xml, name){
   var m = String(xml || '').match(new RegExp('<' + name + '[^>]*>([\\s\\S]*?)</' + name + '>'));
   return m ? m[1].trim() : '';
 }
+function xmlLocalText(xml, name){
+  var re = new RegExp('<(?:[A-Za-z0-9_]+:)?' + name + '(?:\\s[^>]*)?>([\\s\\S]*?)</(?:[A-Za-z0-9_]+:)?' + name + '>', 'i');
+  var m = String(xml || '').match(re);
+  if(!m) return '';
+  return m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").trim();
+}
+function tradingCallFacts(xml){
+  var text = String(xml || '');
+  return {
+    ack: xmlLocalText(text, 'Ack'),
+    shortMessage: xmlLocalText(text, 'ShortMessage'),
+    longMessage: xmlLocalText(text, 'LongMessage'),
+    errorCode: xmlLocalText(text, 'ErrorCode'),
+    fullUrl: xmlLocalText(text, 'FullURL'),
+    pictureUrl: xmlLocalText(text, 'PictureURL'),
+    snippet: text.replace(/\s+/g, ' ').trim().slice(0, 240)
+  };
+}
+function pictureErrorText(facts){
+  facts = facts || {};
+  var bits = [];
+  if(facts.ack) bits.push('Ack ' + facts.ack);
+  if(facts.errorCode) bits.push('ErrorCode ' + facts.errorCode);
+  if(facts.shortMessage) bits.push(facts.shortMessage);
+  if(facts.longMessage && facts.longMessage !== facts.shortMessage) bits.push(facts.longMessage);
+  if(!bits.length) bits.push('eBay did not return a hosted picture URL');
+  if(facts.snippet) bits.push(facts.snippet);
+  return bits.join(' — ');
+}
+function hostedPictureFromXml(status, xml){
+  var facts = tradingCallFacts(xml);
+  var full = facts.fullUrl || facts.pictureUrl;
+  var hosted = /ebayimg\.com/i.test(full);
+  var ok = (facts.ack === 'Success' || facts.ack === 'Warning') && hosted;
+  return {
+    ok: ok,
+    url: ok ? full : '',
+    ack: facts.ack,
+    shortMessage: facts.shortMessage,
+    longMessage: facts.longMessage,
+    errorCode: facts.errorCode,
+    snippet: facts.snippet,
+    status: status || 0,
+    error: ok ? '' : pictureErrorText(facts)
+  };
+}
+function revisePicturesOutcome(status, xml){
+  var facts = tradingCallFacts(xml);
+  var ok = facts.ack === 'Success' || facts.ack === 'Warning';
+  return {
+    ok: ok,
+    ack: facts.ack,
+    shortMessage: facts.shortMessage,
+    longMessage: facts.longMessage,
+    errorCode: facts.errorCode,
+    error: ok ? '' : pictureErrorText(facts),
+    status: status || 0
+  };
+}
+function pictureRepairAfterUploads(uploads){
+  uploads = uploads || [];
+  var bad = uploads.filter(function(row){ return !row || row.ok !== true || !row.url; });
+  if(!uploads.length || bad.length){
+    return { revise: false, urls: [], error: (bad[0] && bad[0].error) || 'Photo upload did not return an eBay URL' };
+  }
+  return { revise: true, urls: uploads.map(function(row){ return row.url; }), error: '' };
+}
+function photoRepairStatusText(result){
+  result = result || {};
+  var rows = result.results || [];
+  var replaced = rows.filter(function(row){ return row && row.revised === true; });
+  var failed = rows.some(function(row){ return row && (row.error || (row.revised !== true && !row.skip)); });
+  if(result.success === true && !failed && replaced.length > 0){
+    return 'Finished. Pictures replaced on ' + replaced.length + ' listing' + (replaced.length === 1 ? '' : 's') + '.';
+  }
+  if(rows.length) return 'Photos were not changed.';
+  return result.error || 'Photos were not changed.';
+}
 function activeListRequest(page){
   return '<?xml version="1.0" encoding="utf-8"?><GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ActiveList><Include>true</Include><Pagination><EntriesPerPage>100</EntriesPerPage><PageNumber>'
     + (page || 1) + '</PageNumber></Pagination></ActiveList></GetMyeBaySellingRequest>';
@@ -1307,6 +1385,10 @@ module.exports = {
   parsePhotoItemXml: parsePhotoItemXml,
   pullPhotoCheck: pullPhotoCheck,
   planPictureRepair: planPictureRepair,
+  hostedPictureFromXml: hostedPictureFromXml,
+  revisePicturesOutcome: revisePicturesOutcome,
+  pictureRepairAfterUploads: pictureRepairAfterUploads,
+  photoRepairStatusText: photoRepairStatusText,
   describePhotoFlags: describePhotoFlags,
   photoRepairPanelHtml: photoRepairPanelHtml,
   photoCheckPageHtml: photoCheckPageHtml,
@@ -1465,7 +1547,8 @@ function planPictureRepair(rows){
       photosOnDisk: row.photosOnDisk || 0,
       skip: skip,
       wouldRevisePictures: !skip,
-      changes: skip ? 'none' : 'pictures only'
+      changes: skip ? 'none' : 'pictures only',
+      pictures: row.pictures || null
     };
   });
 }
@@ -1530,11 +1613,14 @@ function photoRepairClientScript(){
     'if(!pin){msg.textContent="Enter Kendall\'s PIN.";return;}',
     'btn.disabled=true;msg.textContent="Putting photos on eBay...";',
     'fetch("/api/photo-repair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,skus:skus,apply:true})}).then(function(r){return r.json();}).then(function(d){',
-    'btn.disabled=false;',
+    'btn.disabled=false;d=d||{};',
+    'var rows=d.results||[];',
+    'var replaced=rows.filter(function(row){return row&&row.revised===true;});',
+    'var failed=rows.some(function(row){return row&&(row.error||(row.revised!==true&&!row.skip));});',
+    'if(d.success===true&&!failed&&replaced.length){msg.textContent="Finished. Pictures replaced on "+replaced.length+" listing"+(replaced.length===1?"":"s")+".";}',
+    'else{msg.textContent=rows.length?"Photos were not changed.":((d&&d.error)||"Photos were not changed.");}',
     'var out=document.getElementById("photoRepairList");out.innerHTML="";',
-    'if(!d||(d.success===false&&!(d.results&&d.results.length))){msg.textContent=(d&&d.error)||"Photos were not changed.";return;}',
-    'msg.textContent="Finished. Pictures only. Price, title, and description were not changed.";',
-    '(d.results||[]).forEach(function(row){',
+    'rows.forEach(function(row){',
     'var li=document.createElement("li");li.style.margin="0 0 8px";',
     'li.textContent="SKU "+(row.sku||"?")+": "+(row.error||row.skip||(row.revised?("pictures replaced ("+(row.uploaded||0)+" uploaded)"):"not changed"));',
     'out.appendChild(li);',
