@@ -10,3 +10,6 @@ ebay-tokens.json
 ebay-policies.json
 node_modules/
 *.log
+test-results/
+playwright-report/
+blob-report/

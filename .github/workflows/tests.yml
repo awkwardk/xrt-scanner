@@ -1,0 +1,41 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-and-phone-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Unit tests
+        run: npm test
+      - name: Phone UI checks
+        run: npm run test:ui
+        env:
+          CI: true
+          XRT_ADMIN_PIN: "1111"
+          XRT_STAFF_PIN: "2222"
+      - name: Upload phone UI screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-ui-failure
+          if-no-files-found: ignore
+          path: |
+            test-results
+            playwright-report
