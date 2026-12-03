@@ -1317,6 +1317,7 @@ var ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 var MARKDOWN_FILE = path.join(DATA_DIR, 'markdown-drafts.json');
 var SHIP_CHECK_FILE = path.join(DATA_DIR, 'ship-check.json');
 var PROMOTED_FILE = path.join(DATA_DIR, 'promoted-report.json');
+var PROFIT_ITEM_CACHE = path.join(DATA_DIR, 'profit-item-cache.json');
 var OFFER_RUN_FILE = path.join(DATA_DIR, 'offer-run.json');
 function readJsonFile(file, fallback){
   try { if(fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch(e){}
@@ -2313,20 +2314,50 @@ function sendProfitReport(res, query, role, asJson){
     }
     var period = profit.profitPeriod(query, Date.now());
     profit.pullSources(client, period, { financesHost: ops.financesHost(EBAY_ENVIRONMENT) }, function(pullErr, pulled){
-      ops.pullActiveListings(client, function(aErr, items){
+      if(pullErr){
         profitBusy = false;
-        if(pullErr){
-          finish(profit.buildProfitReport(Object.assign({ ebayError: pullErr.message || 'Could not read eBay' }, local)));
-          return;
-        }
-        var fresh = !aErr && Array.isArray(items);
-        finish(profit.buildProfitReport(Object.assign({}, local, {
-          period: period,
-          pulled: pulled || {},
-          activeItems: fresh ? items : local.activeItems,
-          activeFresh: fresh,
-          activeError: aErr ? (aErr.message || 'Could not read active listings') : ''
-        })));
+        finish(profit.buildProfitReport(Object.assign({ ebayError: pullErr.message || 'Could not read eBay' }, local)));
+        return;
+      }
+      var cache = readJsonFile(PROFIT_ITEM_CACHE, { items: {} });
+      if(!cache.items || typeof cache.items !== 'object') cache.items = {};
+      var known = [];
+      Object.keys(cache.items).forEach(function(id){
+        var row = cache.items[id];
+        if(row && row.category && row.startTime) known.push(row);
+      });
+      var ids = profit.itemIdsToRead(
+        pulled && pulled.orders && pulled.orders.rows,
+        local.listings,
+        pulled && pulled.returns && pulled.returns.members,
+        local.promoted,
+        known
+      );
+      profit.pullItemFacts(client, ids, { pauseMs: 80 }, function(fErr, factResult){
+        var freshFacts = (factResult && factResult.facts) || [];
+        freshFacts.forEach(function(row){
+          if(!row || !row.itemId || !row.category || !row.startTime || row.error) return;
+          cache.items[row.itemId] = { itemId: row.itemId, category: row.category, categoryId: row.categoryId || '', startTime: row.startTime };
+        });
+        try { fs.writeFileSync(PROFIT_ITEM_CACHE, JSON.stringify(cache)); } catch(w){}
+        var failedFacts = freshFacts.filter(function(row){ return row && row.error; }).length;
+        var factNote = '';
+        if(fErr) factNote = 'Some item categories could not be read.';
+        else if(factResult && factResult.truncated) factNote = 'Some sold items were not looked up, so a few categories or listing dates may still be missing.';
+        else if(failedFacts) factNote = failedFacts + ' item' + (failedFacts === 1 ? '' : 's') + ' did not return a category from eBay.';
+        ops.pullActiveListings(client, function(aErr, items){
+          profitBusy = false;
+          var fresh = !aErr && Array.isArray(items);
+          finish(profit.buildProfitReport(Object.assign({}, local, {
+            period: period,
+            pulled: pulled || {},
+            itemFacts: known.concat(freshFacts),
+            itemFactNote: factNote,
+            activeItems: fresh ? items : local.activeItems,
+            activeFresh: fresh,
+            activeError: aErr ? (aErr.message || 'Could not read active listings') : ''
+          })));
+        });
       });
     });
   });
@@ -2529,7 +2560,7 @@ function handleSellerOps(req, res){
       if(err){ sendJSON(res, 200, { success: false, error: 'eBay is not connected' }); return; }
       ops.pullPayoutWeek(client, query.week || Date.now(), EBAY_ENVIRONMENT, function(e2, result){
         if(e2){ sendJSON(res, 200, { success: false, error: 'Could not read payouts' }); return; }
-        if(result.reconnect){ sendJSON(res, 200, { success: false, reconnect: true, error: ops.reconnectNote(tokenMeta(), 'payouts') }); return; }
+        if(result.reconnect){ sendJSON(res, 200, { success: false, reconnect: true, error: ops.reconnectPlain(tokenMeta(), 'payouts', '/payouts') }); return; }
         sendJSON(res, 200, { success: true, week: result.bounds.label, summary: result.summary });
       });
     });
@@ -2600,7 +2631,7 @@ function handleSellerOps(req, res){
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/markdown'){
-    var note = ops.reconnectNote(tokenMeta(), 'markdown');
+    var note = ops.reconnectNote(tokenMeta(), 'markdown', '/markdown');
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(ops.markdownPageHtml(readJsonFile(MARKDOWN_FILE, { drafts: [] }), req.xrtRole || '', note));
     return true;
@@ -2608,7 +2639,7 @@ function handleSellerOps(req, res){
   if(req.method === 'POST' && pathOnly === '/api/markdown/build'){
     buildMarkdownNow(function(err, result){
       if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
-      if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectNote(tokenMeta(), 'markdown') }); return; }
+      if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectPlain(tokenMeta(), 'markdown', '/markdown') }); return; }
       sendJSON(res, 200, { success: true, drafts: (result.drafts || []).length });
     });
     return true;
@@ -2628,7 +2659,7 @@ function handleSellerOps(req, res){
         if(e2){ sendJSON(res, 200, { success: false, error: e2.message }); return; }
         ops.approveMarkdown(client, draft, Date.now(), function(e3, result){
           if(e3){ sendJSON(res, 200, { success: false, error: e3.message }); return; }
-          if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectNote(tokenMeta(), 'markdown') }); return; }
+          if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectPlain(tokenMeta(), 'markdown', '/markdown') }); return; }
           if(!result || !result.live){ sendJSON(res, 200, { success: false, error: 'eBay did not schedule the sale.' }); return; }
           draft.live = true;
           draft.body = result.body;
@@ -2649,7 +2680,7 @@ function handleSellerOps(req, res){
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/payouts'){
-    var note = ops.reconnectNote(tokenMeta(), 'payouts');
+    var note = ops.reconnectNote(tokenMeta(), 'payouts', '/payouts');
     withSellerClient(function(err, client){
       if(err){
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -2658,7 +2689,7 @@ function handleSellerOps(req, res){
       }
       ops.pullPayoutWeek(client, query.week || Date.now(), EBAY_ENVIRONMENT, function(e2, result){
         var shown = result || { bounds: ops.weekBounds(query.week), summary: {} };
-        var extra = (result && result.reconnect) ? ops.reconnectNote(tokenMeta(), 'payouts') : note;
+        var extra = (result && result.reconnect) ? ops.reconnectNote(tokenMeta(), 'payouts', '/payouts') : note;
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(ops.payoutsPageHtml(shown, req.xrtRole || '', extra));
       });
@@ -2666,8 +2697,8 @@ function handleSellerOps(req, res){
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/promoted'){
-    var promoNote = ops.reconnectNote(tokenMeta(), 'promoted');
-    var trafficNote = ops.reconnectNote(tokenMeta(), 'traffic');
+    var promoNote = ops.reconnectNote(tokenMeta(), 'promoted', '/promoted');
+    var trafficNote = ops.reconnectNote(tokenMeta(), 'traffic', '/promoted');
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(ops.promotedPageHtml(readJsonFile(PROMOTED_FILE, {}), req.xrtRole || '', promoNote || trafficNote));
     return true;
@@ -2678,7 +2709,7 @@ function handleSellerOps(req, res){
       var promo = readJsonFile(PROMOTED_FILE, {});
       ops.pullPromoted(client, null, Date.now(), function(e2, result){
         if(e2){ sendJSON(res, 200, { success: false, error: e2.message }); return; }
-        if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectNote(tokenMeta(), 'promoted') }); return; }
+        if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectPlain(tokenMeta(), 'promoted', '/promoted') }); return; }
         try {
           fs.writeFileSync(PROMOTED_FILE, JSON.stringify({
             at: new Date().toISOString(), pending: !!(result && result.pending), taskId: (result && result.taskId) || '',
@@ -3336,7 +3367,7 @@ function ebayStatus(){
   var t = readEbayTokens();
   if(!t || !t.access_token) return {connected:false, account:'xtremeco-recytech'};
   var expired = t.expires_at && Date.now() > t.expires_at;
-  return {connected: !expired, expired: !!expired, expires_at: t.expires_at || null, account:'xtremeco-recytech'};
+  return {connected: !expired, expired: !!expired, expires_at: t.expires_at || null, scope: t.scope || '', account:'xtremeco-recytech'};
 }
 function refreshErrorText(data){
   try {
@@ -10449,7 +10480,8 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
   // eBay connection status bar (Feature 8)
   var ebayBar;
   if(ebayStat.connected){
-    ebayBar = '<div style="background:#e8f5e9;border:1px solid #2e7d32;color:#1b5e20;padding:10px 16px;border-radius:6px;margin-bottom:18px;font-size:13px;font-weight:bold;">&#10003; eBay connected &mdash; Xtreme Electronic Recycling</div>';
+    var scopeBar = ops.listingsReconnectBar(ebayStat, EBAY_SCOPES);
+    ebayBar = scopeBar || '<div style="background:#e8f5e9;border:1px solid #2e7d32;color:#1b5e20;padding:10px 16px;border-radius:6px;margin-bottom:18px;font-size:13px;font-weight:bold;">&#10003; eBay connected &mdash; Xtreme Electronic Recycling</div>';
   } else if(ebayStat.expired){
     ebayBar = '<div style="background:#fff8e1;border:1px solid #f9a825;color:#8d6e00;padding:10px 16px;border-radius:6px;margin-bottom:18px;font-size:13px;font-weight:bold;">eBay token expired &mdash; <a href="/ebay-auth?return=%2Fapi%2Flistings" style="color:#0064d2;">Reconnect</a></div>';
   } else {

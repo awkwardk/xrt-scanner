@@ -508,15 +508,60 @@ function needsReconnect(status, body){
   var text = typeof body === 'string' ? body : JSON.stringify(body || '');
   return status === 403 && /scope|access denied|insufficient|unauthorized/.test(text.toLowerCase());
 }
-function reconnectNote(tokenMeta, feature){
+function reconnectReturnPath(raw, feature){
+  var pages = { payouts: '/payouts', markdown: '/markdown', promoted: '/promoted', traffic: '/promoted' };
+  var s = String(raw || pages[feature] || '/api/listings');
+  if(s.charAt(0) !== '/' || s.charAt(1) === '/' || s.indexOf('://') >= 0 || s.indexOf('..') >= 0) s = pages[feature] || '/api/listings';
+  return s.split('#')[0];
+}
+function reconnectHref(returnPath, feature){
+  return '/ebay-auth?return=' + encodeURIComponent(reconnectReturnPath(returnPath, feature));
+}
+function reconnectLink(tokenMeta, feature, returnPath){
   var need = { payouts: 'sell.finances', markdown: 'sell.marketing', promoted: 'sell.marketing', traffic: 'sell.analytics.readonly' };
   var key = need[feature];
-  if(!key) return '';
+  if(!key) return null;
   var scope = String((tokenMeta && tokenMeta.scope) || '');
   var fresh = !!(tokenMeta && tokenMeta.seller_ops_scopes);
-  if(scope.indexOf(key) >= 0) return '';
-  if(fresh && !scope) return '';
-  return 'Reconnect eBay to enable this. On the listings page, tap Reconnect once and approve eBay, then come back.';
+  if(scope.indexOf(key) >= 0) return null;
+  if(fresh && !scope) return null;
+  return {
+    key: key,
+    href: reconnectHref(returnPath, feature),
+    why: 'This needs the eBay permission ' + key + '.'
+  };
+}
+function reconnectNote(tokenMeta, feature, returnPath){
+  var link = reconnectLink(tokenMeta, feature, returnPath);
+  if(!link) return '';
+  return link.why + ' <a href="' + link.href + '">Reconnect eBay</a>';
+}
+function reconnectPlain(tokenMeta, feature, returnPath){
+  var link = reconnectLink(tokenMeta, feature, returnPath);
+  if(!link) return '';
+  return link.why + ' Reconnect eBay: ' + link.href;
+}
+function missingScopeNames(scope, requested){
+  var have = String(scope || '').trim();
+  if(!have) return [];
+  var missing = [];
+  (requested || []).forEach(function(url){
+    var full = String(url || '');
+    if(!full || have.indexOf(full) >= 0) return;
+    var name = full.split('/').pop() || full;
+    if(missing.indexOf(name) < 0) missing.push(name);
+  });
+  return missing;
+}
+function listingsReconnectBar(status, requested){
+  status = status || {};
+  if(!status.connected) return '';
+  var missing = missingScopeNames(status.scope, requested);
+  if(!missing.length) return '';
+  var href = reconnectHref('/api/listings');
+  var why = 'eBay is connected, but this login is missing ' + missing.join(', ') + '. Reconnect so those tools can read.';
+  return '<div style="background:#fff8e1;border:1px solid #f9a825;color:#6d4c00;padding:10px 16px;border-radius:6px;margin-bottom:18px;font-size:13px;font-weight:bold;">'
+    + htmlEscape(why) + ' <a href="' + href + '" style="color:#0064d2;">Reconnect eBay</a></div>';
 }
 
 function tag(xml, name){
@@ -913,7 +958,13 @@ function pageShell(title, role, inner){
 }
 function noteBox(text){
   if(!text) return '';
-  return '<p style="background:#fff8e1;border:1px solid #f9a825;padding:12px 14px;border-radius:8px;">' + htmlEscape(text) + '</p>';
+  var raw = String(text);
+  var link = raw.match(/^(.*)<a href="(\/ebay-auth\?return=[A-Za-z0-9%._~-]*)">Reconnect eBay<\/a>(.*)$/);
+  var body = htmlEscape(raw);
+  if(link && link[2].indexOf('%2F%2F') < 0){
+    body = htmlEscape(link[1]) + '<a href="' + link[2] + '">Reconnect eBay</a>' + htmlEscape(link[3]);
+  }
+  return '<p style="background:#fff8e1;border:1px solid #f9a825;padding:12px 14px;border-radius:8px;">' + body + '</p>';
 }
 
 function settingsPageHtml(settings, role, run){
@@ -1164,6 +1215,9 @@ module.exports = {
   parseReportTsv: parseReportTsv,
   suggestAdChanges: suggestAdChanges,
   reconnectNote: reconnectNote,
+  reconnectPlain: reconnectPlain,
+  listingsReconnectBar: listingsReconnectBar,
+  missingScopeNames: missingScopeNames,
   parseActiveXml: parseActiveXml,
   pullActiveListings: pullActiveListings,
   runBestOfferSync: runBestOfferSync,
