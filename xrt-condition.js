@@ -7,7 +7,18 @@ var XRT_EBAY_ACCOUNT = 'xtremeco-recytech';
 var TITLE_MAX = 80;
 var LOOKUP_MAX = 40;
 
-var GRADE_CONDITION = { A: 1000, B: 3000, C: 5000, D: 7000 };
+var GRADE_CONDITION = { A: 1000, B: 3000, C: 3000, D: 7000 };
+// Kendall lists only these four. 5000 (Used Good) and the other used or
+// refurbished ids are not choices. They collapse so nothing can store them.
+var KENDALL_CONDITION_IDS = { 1000: 1, 1500: 1, 3000: 1, 7000: 1 };
+var CONDITION_ALIAS = { 1750: 1500, 2000: 3000, 2500: 3000, 4000: 3000, 5000: 3000, 6000: 3000 };
+
+function kendallConditionId(id){
+  var n = parseInt(id, 10);
+  if(KENDALL_CONDITION_IDS[n]) return n;
+  if(CONDITION_ALIAS[n]) return CONDITION_ALIAS[n];
+  return 0;
+}
 var USED_IDS = { 3000: 1, 4000: 1, 5000: 1, 6000: 1 };
 var CONDITION_NAMES = {
   1000: 'New',
@@ -244,6 +255,7 @@ function resolveCondition(opts){
     source = 'parts_copy';
   }
 
+  id = kendallConditionId(id) || 3000;
   var newFamily = id === 1000 || id === 1500 || pack.sealed || pack.unused || pack.bareNew;
   if((opts.partsSpoken || (keyword && keyword.kind === 'parts') || id === 7000) && !pack.sealed && !pack.unused && !pack.bareNew && id !== 1000 && id !== 1500){
     newFamily = false;
@@ -418,7 +430,7 @@ function applyToListing(listing, decision, notes){
   if(listing.title && String(listing.title).length > TITLE_MAX){
     listing.title = (pack.sealed && /\bsealed\b/i.test(listing.title)) ? capTitle(listing.title, 'Sealed') : String(listing.title).slice(0, TITLE_MAX).trim();
   }
-  listing.condition_id = decision.id;
+  listing.condition_id = kendallConditionId(decision.id) || 3000;
   return listing;
 }
 
@@ -451,7 +463,7 @@ function conditionOpts(record, extraNotes){
 function readConditionDecision(record, extraNotes){
   record = record || {};
   var notes = noteBlob(record, extraNotes);
-  var overrideId = record.condition_override && parseInt(record.condition_override.id, 10);
+  var overrideId = record.condition_override && kendallConditionId(record.condition_override.id);
   if(overrideId > 0){
     return { id: overrideId, source: 'override', name: conditionChoiceLabel(overrideId), pack: classifyNotes(notes) };
   }
@@ -468,8 +480,9 @@ function applyRecord(record, extraNotes){
   record.meta = record.meta || {};
   var meta = record.meta;
   var notes = noteBlob(record, extraNotes);
-  var overrideId = record.condition_override && parseInt(record.condition_override.id, 10);
+  var overrideId = record.condition_override && kendallConditionId(record.condition_override.id);
   if(overrideId > 0){
+    record.condition_override.id = overrideId;
     record.listing.condition_id = overrideId;
     record.condition_id = overrideId;
     meta.condition_id = overrideId;
@@ -477,6 +490,7 @@ function applyRecord(record, extraNotes){
     return { id: overrideId, source: 'override', name: conditionChoiceLabel(overrideId), pack: classifyNotes(notes) };
   }
   var decision = resolveCondition(conditionOpts(record, extraNotes));
+  decision.id = kendallConditionId(decision.id) || 3000;
   applyToListing(record.listing, decision, notes);
   record.condition_id = decision.id;
   record.listing.condition_id = decision.id;
@@ -489,7 +503,7 @@ function applyRecord(record, extraNotes){
 // that sets a condition someone chose. Callers use it after the person picks.
 function stampChosenCondition(record, id, by){
   record = record || {};
-  var n = parseInt(id, 10);
+  var n = kendallConditionId(id);
   if(!(n > 0)) return record;
   record.listing = record.listing || {};
   record.meta = record.meta || {};
@@ -502,7 +516,7 @@ function stampChosenCondition(record, id, by){
   return record;
 }
 
-var INTAKE_CONDITION_IDS = { 1000: 1, 1500: 1, 2500: 1, 3000: 1, 5000: 1, 7000: 1 };
+var INTAKE_CONDITION_IDS = KENDALL_CONDITION_IDS;
 var MIN_LISTING_PHOTOS = 5;
 
 function parseIntakeCondition(value){
@@ -612,7 +626,12 @@ function publishBlockReasons(record){
 // Keyword conditions are sent even when that list is missing or does not include them.
 function publishConditionId(decision, validIds, grade, partsRepair, pickValid){
   decision = decision || { id: 3000, source: 'default' };
+  decision.id = kendallConditionId(decision.id) || 3000;
   var list = (validIds || []).map(String);
+  function finish(row){
+    row.id = kendallConditionId(row.id) || 3000;
+    return row;
+  }
   // For-parts wording is the condition. Do not map it back to the grade
   // (a defaulted grade B would become Used 3000 again).
   if((decision.source === 'parts' || decision.source === 'parts_copy') && parseInt(decision.id, 10) === 7000){
@@ -620,14 +639,14 @@ function publishConditionId(decision, validIds, grade, partsRepair, pickValid){
     if(list.length && list.indexOf('7000') < 0){
       partsNote = 'keyword condition 7000 is not in category valid conditions [' + list.join(',') + '] — sending it anyway';
     }
-    return { id: 7000, via: 'parts', note: partsNote, decision: decision };
+    return finish({ id: 7000, via: 'parts', note: partsNote, decision: decision });
   }
   if(decision.source === 'override' && parseInt(decision.id, 10) > 0){
-    return { id: parseInt(decision.id, 10), via: 'override', note: '', decision: decision };
+    return finish({ id: parseInt(decision.id, 10), via: 'override', note: '', decision: decision });
   }
   var gradeSource = decision.source === 'explicit_grade' || decision.source === 'grade' || decision.source === 'default' || decision.source === 'parts';
   if(gradeSource && list.length && typeof pickValid === 'function'){
-    return { id: pickValid(grade, partsRepair, list), via: 'category_grade', decision: decision };
+    return finish({ id: pickValid(grade, partsRepair, list), via: 'category_grade', decision: decision });
   }
   var id = decision.id;
   var note = '';
@@ -636,7 +655,7 @@ function publishConditionId(decision, validIds, grade, partsRepair, pickValid){
   } else if(!gradeSource && list.length && list.indexOf(String(id)) < 0){
     note = 'keyword condition ' + id + ' is not in category valid conditions [' + list.join(',') + '] — sending it anyway';
   }
-  return { id: id, via: gradeSource ? 'grade' : 'notes', note: note, decision: decision };
+  return finish({ id: id, via: gradeSource ? 'grade' : 'notes', note: note, decision: decision });
 }
 
 function xmlEscape(s){
@@ -815,6 +834,7 @@ module.exports = {
   textIndicatesParts: textIndicatesParts,
   conditionHowText: conditionHowText,
   conditionConflictWarning: conditionConflictWarning,
+  kendallConditionId: kendallConditionId,
   resolveCondition: resolveCondition,
   hasUntestedWording: hasUntestedWording,
   stripUntested: stripUntested,
