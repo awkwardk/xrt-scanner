@@ -1496,6 +1496,21 @@ test('Box: badge prefers selected_box (/api/listings page)', has('var autoBox = 
 
     // Too large for every stock box -> null, caller falls back to calculateShippingTier's box.
     test('(box) nothing fits -> null, never throws', B(500, { item_length: 40, item_width: 30, item_height: 30 }) === null);
+
+    var fitCode = 'var selectBestBox = box.pick;\n' + ex('boxVolumeOf') + '\n' + ex('tierBoxForOz') + '\n' + ex('boxFitWarning') + '\n' + ex('applyMeasuredBox') + '\n' + ex('listingPhotosFromIntake') + '\n' + ex('intakeBlockReason') + '\nbox.warn = boxFitWarning; box.apply = applyMeasuredBox; box.block = intakeBlockReason; box.shots = listingPhotosFromIntake;';
+    eval(fitCode);
+    var light = box.warn({ lbs: 2, oz: 0 });
+    test('a 2 lb item with no size would have shipped in the 15x12x10 weight-band box', light.ok === false && light.box === '15x12x10' && /15x12x10/.test(light.warning));
+    var sized = box.warn({ lbs: 2, oz: 0, length: 6, width: 4, height: 2 });
+    test('the same 2 lb item with a size gets the smallest box that fits', sized.ok === true && sized.box === '12x8x6' && sized.warning === '');
+    var tooBig = box.warn({ lbs: 2, oz: 0, length: 6, width: 4, height: 2, box: '15x12x10' });
+    test('typing the big box when a smaller one fits is flagged', tooBig.ok === false && /12x8x6/.test(tooBig.warning));
+    var tier = { rawLbs: 2, rawOz: 0, finalLbs: 3, finalOz: 0, boxSize: '15x12x10' };
+    var applied = box.apply(tier, { length: 6, width: 4, height: 2 });
+    test('a measured size replaces the weight-band box on the tier', applied && tier.boxSize === '12x8x6' && tier.measured_box === true);
+    test('the scale shot does not count toward the 5 listing photos', box.shots(6) === 5 && box.shots(5) === 4);
+    test('intake blocks short photos, a missing weight, and the big default box', /5 photos/.test(box.block({ photos: 5, lbs: 2 })) && /weight/.test(box.block({ photos: 6 })) && /15x12x10/.test(box.block({ photos: 6, lbs: 2 })) && box.block({ photos: 6, lbs: 2, length: 6, width: 4, height: 2 }) === '' && box.block({ photos: 6, lbs: 2, boxConfirmed: true }) === '');
+    test('intake checks and the on-phone photo look are wired', has('function photoLook(canvas){') && has('Retake it now, while the item is in front of you.') && has('v.item_length = spokenSize.length') && has('meta.intake_weight'));
   } catch(e){
     test('selectBestBox functional eval', false);
     console.log('    ERROR:', e.message);
@@ -2721,6 +2736,60 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   test('the batch path no longer injects sealed-untested wording', !has('Sealed in original packaging — untested') && !has('If nothing was tested, say so plainly'));
   var reader = exFn('readListingConditions');
   test('the ops lookup only calls GetItem', reader.indexOf("ebayTradingCall('GetItem'") > 0 && !/ReviseItem|EndItem|AddItem|RelistItem|ReviseFixedPriceItem/.test(reader));
+
+  function untouched(rec){
+    return JSON.parse(JSON.stringify(rec));
+  }
+  var bare = { listing: { title: 'Sony Receiver', condition_box: 'See photos.', condition_id: 3000, suggested_price: 80 }, meta: { grade: 'B', grade_explicit: false, notes: 'light scratches' }, condition_id: 3000 };
+  var bareBefore = untouched(bare);
+  var bareDecision = cond.readConditionDecision(bare);
+  test('reading a defaulted condition does not change the saved id', bareDecision.source === 'default' && bareDecision.id === 3000 && JSON.stringify(bare) === JSON.stringify(bareBefore) && cond.conditionNeedsChoice(bare) === true && /not chosen/.test(cond.conditionBlockReason(bare)) && /not changed/.test(cond.conditionBlockReason(bare)));
+  var guessed = { listing: { title: 'Sony Receiver', condition_id: 1000 }, meta: { grade: 'A', grade_explicit: false, notes: 'looks clean' } };
+  test('an AI grade nobody confirmed still needs a choice', cond.readConditionDecision(guessed).source === 'default' && cond.conditionNeedsChoice(guessed) === true && guessed.listing.condition_id === 1000);
+  var pickedGrade = { listing: { title: 'Widget', condition_id: 3000 }, meta: { grade: 'B', grade_explicit: true, notes: 'light scratches' } };
+  test('a grade picked on the processor is a real condition choice', cond.readConditionDecision(pickedGrade).source === 'explicit_grade' && cond.conditionBlockReason(pickedGrade) === '');
+  var cardPick = { listing: { title: 'Widget', condition_id: 3000 }, meta: { grade: 'B', grade_explicit: false }, condition_override: { id: 7000 } };
+  test('a condition saved on the card is a real choice', cond.readConditionDecision(cardPick).source === 'override' && cond.readConditionDecision(cardPick).id === 7000 && cond.conditionBlockReason(cardPick) === '');
+  var sealedBare = { listing: { title: 'HP Toner', condition_box: 'Factory sealed.', condition_id: 3000 }, meta: { grade: 'B', grade_explicit: false, notes: 'new old stock. Box has wear.' } };
+  var sealedBefore = sealedBare.listing.condition_id;
+  test('sealed notes are New without a grade and the saved id stays put', cond.readConditionDecision(sealedBare).id === 1000 && (cond.readConditionDecision(sealedBare).source === 'notes' || cond.readConditionDecision(sealedBare).source === 'sealed_not_used') && cond.conditionBlockReason(sealedBare) === '' && sealedBare.listing.condition_id === sealedBefore);
+  var openedBare = { listing: { title: 'Cooler', condition_id: 3000 }, meta: { grade: 'B', grade_explicit: false, notes: 'new open box' } };
+  test('opened notes are New other without a grade', cond.readConditionDecision(openedBare).id === 1500 && cond.conditionBlockReason(openedBare) === '');
+  var partsBare = { listing: { title: 'Bose Speakers - For Parts', condition_box: 'For parts or repair.', condition_id: 3000 }, meta: { grade: 'B', grade_explicit: false, notes: 'light scratches' } };
+  test('for-parts wording is a condition and is not the Used default', cond.readConditionDecision(partsBare).id === 7000 && cond.readConditionDecision(partsBare).source === 'parts_copy' && cond.conditionBlockReason(partsBare) === '');
+  test('intake accepts the four real conditions and rejects a blank', cond.parseIntakeCondition(1000) === 1000 && cond.parseIntakeCondition('1500') === 1500 && cond.parseIntakeCondition(3000) === 3000 && cond.parseIntakeCondition(7000) === 7000 && cond.parseIntakeCondition('') === 0 && cond.parseIntakeCondition(999) === 0);
+  var stamped = { listing: { title: 'HP Toner Sealed', condition_id: 1000 }, meta: { grade: 'B', grade_explicit: false, notes: 'sealed' } };
+  cond.stampChosenCondition(stamped, 3000, 'intake');
+  test('a tapped condition is what gets stored', stamped.condition_override.id === 3000 && stamped.listing.condition_id === 3000 && cond.conditionBlockReason(stamped) === '' && /\bSealed\b/.test(stamped.listing.title));
+
+  function ready(over){
+    var rec = {
+      listing: { title: 'Widget', condition_id: 3000, suggested_price: 40, box_dimensions: '12x8x6' },
+      meta: { grade: 'B', grade_explicit: true },
+      condition_override: { id: 3000 },
+      outputPhotos: ['photo_1', 'photo_2', 'photo_3', 'photo_4', 'photo_5'],
+      ebay_category_id: 14981,
+      shipping_tier: { rawLbs: 2, rawOz: 0, boxSize: '12x8x6' }
+    };
+    Object.keys(over || {}).forEach(function(k){ rec[k] = over[k]; });
+    return rec;
+  }
+  test('a complete chosen listing has nothing blocking publish', cond.publishBlockReasons(ready()) .length === 0);
+  var weighed = ready({ shipping_tier: null, scale_warning: true, manual_package: { lbs: 35, oz: 0, length: 24, width: 18, height: 12 } });
+  test('actual package weight counts when the scale field is empty', cond.weightBlockReason(weighed) === '' && cond.hasManualPackageWeight(weighed) === true && cond.publishBlockReasons(weighed).length === 0);
+  var misread = ready({ scale_warning: true });
+  test('a scale that may be wrong blocks until someone enters a weight', /scale reading may be wrong/.test(cond.weightBlockReason(misread)));
+  var noWt = ready({ shipping_tier: null });
+  test('no scale and no package weight blocks listing', /No weight is saved/.test(cond.weightBlockReason(noWt)));
+  var noBox = ready({ shipping_tier: null, manual_package: { lbs: 10, oz: 0 }, listing: { title: 'Widget', condition_id: 3000, suggested_price: 40, box_dimensions: '' } });
+  test('package weight without a box size blocks listing', /box size/.test(cond.boxBlockReason(noBox)));
+  var boxed = ready({ shipping_tier: { rawLbs: 0, rawOz: 0, boxSize: '15x12x10' }, manual_package: { lbs: 10, oz: 0 } });
+  test('a tier box covers package weight that has no dimensions of its own', cond.boxBlockReason(boxed) === '');
+  test('fewer than 5 listing photos blocks, and the scale shot is not one of them', /at least 5/.test(cond.photoBlockReason(ready({ outputPhotos: ['photo_1', 'photo_2', 'photo_3', 'photo_4'] }))) && cond.listingPhotoCount({ photoCount: 6, weightPhotoIndex: 6 }) === 5 && cond.photoBlockReason({ photoCount: 6, weightPhotoIndex: 6, listing: { suggested_price: 10 }, meta: { grade: 'B', grade_explicit: true }, condition_override: { id: 3000 }, shipping_tier: { rawLbs: 1, rawOz: 0, boxSize: '12x8x6' } }) === '');
+  test('a placeholder price blocks and a real price does not', /placeholder/.test(cond.priceBlockReason(ready({ listing: { title: 'Widget', suggested_price: 40, price_is_fallback: true } }))) && cond.priceBlockReason(ready()) === '');
+  test('the generic category blocks until someone confirms it', /generic/.test(cond.genericCategoryBlock({ ebay_category_id: 183446 })) && cond.genericCategoryBlock({ ebay_category_id: 183446, category_confirmed: true }) === '' && cond.genericCategoryBlock({ ebay_category_id: 14981 }) === '' && /not set yet/.test(cond.categoryNotice({ listing: {} })));
+  test('publish refuses a defaulted condition before it can rewrite the record', has('conditionPolicy.publishBlockReasons(record)') && has('Cannot list — fix these first:') && has("Pick an eBay condition before submitting.") && has('Pick a grade before submitting.') && has('the category is still the generic Other Consumer Electronics fallback'));
+  test('voice intake sends the tapped condition', has('condition_id:voiceConditionId') && has("id='vCond1000'") && has("id='vCond1500'") && has("id='vCond3000'") && has("id='vCond7000'"));
 })();
 
 section('SEALED LISTING FIX — preview, approval, SKU prefix');
