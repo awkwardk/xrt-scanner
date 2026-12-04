@@ -26,7 +26,7 @@ function seed(dataDir) {
   const record = {
     sku: 4242,
     quantity: 1,
-    meta: { grade: 'B', shelf: 'A1', quantity: 1, photoCount: 0 },
+    meta: { grade: 'B', grade_explicit: true, shelf: 'A1', quantity: 1, photoCount: 0 },
     listing: {
       title: 'Test Widget',
       condition_box: 'Used and tested.',

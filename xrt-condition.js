@@ -428,6 +428,40 @@ function noteBlob(record, extraNotes){
   return [extraNotes, meta.voice_transcript, meta.notes, meta.test_notes, listing.notes].filter(Boolean).join('\n');
 }
 
+// A grade letter counts only when someone picked it (processor buttons or a spoken
+// "grade B"). An AI guess, and the B used when nobody chose, are not a choice.
+function conditionOpts(record, extraNotes){
+  record = record || {};
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var explicit = (meta.grade_explicit && isExplicitGrade(meta.grade)) ? String(meta.grade).toUpperCase() : '';
+  return {
+    notes: noteBlob(record, extraNotes),
+    title: listing.title,
+    conditionBox: listing.condition_box,
+    grade: meta.grade,
+    explicitGrade: explicit,
+    partsSpoken: !!(meta.parts_spoken || meta.powerTest === 'Fail'),
+    partsRepair: !!(record.partsRepair || listing.parts_repair),
+    gradeDefaulted: !explicit
+  };
+}
+
+// Read the condition that would be submitted. Does not change the record.
+function readConditionDecision(record, extraNotes){
+  record = record || {};
+  var notes = noteBlob(record, extraNotes);
+  var overrideId = record.condition_override && parseInt(record.condition_override.id, 10);
+  if(overrideId > 0){
+    return { id: overrideId, source: 'override', name: conditionChoiceLabel(overrideId), pack: classifyNotes(notes) };
+  }
+  return resolveCondition(conditionOpts(record, extraNotes));
+}
+
+function conditionNeedsChoice(record){
+  return readConditionDecision(record).source === 'default';
+}
+
 function applyRecord(record, extraNotes){
   record = record || {};
   record.listing = record.listing || {};
@@ -442,23 +476,136 @@ function applyRecord(record, extraNotes){
     meta.condition_source = 'override';
     return { id: overrideId, source: 'override', name: conditionChoiceLabel(overrideId), pack: classifyNotes(notes) };
   }
-  var explicit = (meta.grade_explicit && isExplicitGrade(meta.grade)) ? String(meta.grade).toUpperCase() : '';
-  var decision = resolveCondition({
-    notes: notes,
-    title: record.listing.title,
-    conditionBox: record.listing.condition_box,
-    grade: meta.grade,
-    explicitGrade: explicit,
-    partsSpoken: !!(meta.parts_spoken || meta.powerTest === 'Fail'),
-    partsRepair: !!(record.partsRepair || (record.listing && record.listing.parts_repair)),
-    gradeDefaulted: !explicit && !isExplicitGrade(meta.grade) ? true : (!explicit && meta.grade_explicit === false && String(meta.grade || '').toUpperCase() === 'B')
-  });
+  var decision = resolveCondition(conditionOpts(record, extraNotes));
   applyToListing(record.listing, decision, notes);
   record.condition_id = decision.id;
   record.listing.condition_id = decision.id;
   meta.condition_source = decision.source;
   meta.condition_id = decision.id;
   return decision;
+}
+
+// Staff tapped a condition on the phone or on the card. This is the only write
+// that sets a condition someone chose. Callers use it after the person picks.
+function stampChosenCondition(record, id, by){
+  record = record || {};
+  var n = parseInt(id, 10);
+  if(!(n > 0)) return record;
+  record.listing = record.listing || {};
+  record.meta = record.meta || {};
+  record.condition_override = { id: n, at: new Date().toISOString(), by: by || 'intake' };
+  record.listing.condition_id = n;
+  record.condition_id = n;
+  record.meta.condition_id = n;
+  record.meta.condition_source = 'override';
+  record.meta.condition_chosen = true;
+  return record;
+}
+
+var INTAKE_CONDITION_IDS = { 1000: 1, 1500: 1, 2500: 1, 3000: 1, 5000: 1, 7000: 1 };
+var MIN_LISTING_PHOTOS = 5;
+
+function parseIntakeCondition(value){
+  var n = parseInt(value, 10);
+  if(!INTAKE_CONDITION_IDS[n]) return 0;
+  return n;
+}
+
+function hasManualPackageWeight(record){
+  var mp = record && record.manual_package;
+  if(!mp) return false;
+  return (parseFloat(mp.lbs) || 0) > 0 || (parseFloat(mp.oz) || 0) > 0;
+}
+
+function hasTierWeight(record){
+  record = record || {};
+  var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || null;
+  if(!tier) return false;
+  return (parseFloat(tier.rawLbs) || 0) > 0 || (parseFloat(tier.rawOz) || 0) > 0;
+}
+
+function listingPhotoCount(record){
+  record = record || {};
+  var stems = Array.isArray(record.outputPhotos) ? record.outputPhotos.filter(Boolean) : [];
+  if(stems.length) return stems.length;
+  var meta = record.meta || {};
+  var pc = parseInt(record.photoCount || meta.photoCount || 0, 10) || 0;
+  var noScale = !!(record.no_scale_detected || meta.no_scale_detected);
+  var scale = parseInt(record.weightPhotoIndex || meta.weightPhotoIndex || 0, 10) || 0;
+  if(scale && !noScale && pc >= 1) return Math.max(0, pc - 1);
+  return pc;
+}
+
+function conditionBlockReason(record){
+  if(!conditionNeedsChoice(record)) return '';
+  var stored = parseInt((record.listing && record.listing.condition_id) || record.condition_id, 10) || 0;
+  var shown = stored > 0 ? conditionChoiceLabel(stored) : conditionChoiceLabel(readConditionDecision(record).id);
+  return 'Pick an eBay condition before listing. This one was not chosen' + (shown && shown !== 'Not set' ? (' (saved as ' + shown + ', not changed)') : '') + '.';
+}
+
+function weightBlockReason(record){
+  if(hasManualPackageWeight(record)) return '';
+  var warned = !!(record && (record.scale_warning || (record.meta && record.meta.scale_warning)));
+  if(hasTierWeight(record)){
+    if(warned) return 'The scale reading may be wrong. Save the actual package weight, or enter the weight again, before listing.';
+    return '';
+  }
+  return 'No weight is saved. Enter the scale weight or save the actual package weight before listing.';
+}
+
+function boxBlockReason(record){
+  if(!hasManualPackageWeight(record)) return '';
+  var mp = (record && record.manual_package) || {};
+  if((parseFloat(mp.length) || 0) > 0 && (parseFloat(mp.width) || 0) > 0 && (parseFloat(mp.height) || 0) > 0) return '';
+  var tier = (record && (record.shipping_tier || (record.meta && record.meta.shipping_tier))) || null;
+  if(tier && tier.boxSize && String(tier.boxSize).split('x').length >= 3) return '';
+  var listed = record && record.listing && record.listing.box_dimensions;
+  if(listed && String(listed).split('x').length >= 3) return '';
+  return 'Save the box size with the actual package weight before listing.';
+}
+
+function photoBlockReason(record){
+  var n = listingPhotoCount(record);
+  if(n >= MIN_LISTING_PHOTOS) return '';
+  return 'This listing has ' + n + ' photo' + (n === 1 ? '' : 's') + '. Add at least ' + MIN_LISTING_PHOTOS + ' before listing. The scale photo does not count.';
+}
+
+function priceBlockReason(record){
+  var listing = (record && record.listing) || {};
+  if(listing.price_is_fallback) return 'The price is a placeholder. Set the real price before listing.';
+  var price = parseFloat(listing.suggested_price || listing.avg_sold_price || 0);
+  if(!(price > 0)) return 'Set a price greater than 0 before listing.';
+  return '';
+}
+
+// 183446 is the generic fallback. A missing id is left for the publish-time
+// lookup, which still stops if the only result is that fallback.
+function genericCategoryBlock(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var id = String(record.ebay_category_id || listing.category_id || '').trim();
+  if(id === '183446' && !record.category_confirmed){
+    return 'The category is still the generic Other Consumer Electronics fallback. Confirm a real category before listing.';
+  }
+  return '';
+}
+
+function categoryNotice(record){
+  record = record || {};
+  var blocked = genericCategoryBlock(record);
+  if(blocked) return blocked;
+  var listing = record.listing || {};
+  var id = String(record.ebay_category_id || listing.category_id || '').trim();
+  if(!id || id === '0' || /^\(?\s*set\s*\)?$/i.test(id)){
+    return 'Category is not set yet. Listing stops if the lookup only finds the generic fallback.';
+  }
+  return '';
+}
+
+function publishBlockReasons(record){
+  return [conditionBlockReason, weightBlockReason, boxBlockReason, photoBlockReason, priceBlockReason].map(function(fn){
+    return fn(record);
+  }).filter(Boolean);
 }
 
 // Grade-derived conditions still go through the category's allowed list.
@@ -679,6 +826,22 @@ module.exports = {
   capTitle: capTitle,
   applyToListing: applyToListing,
   applyRecord: applyRecord,
+  readConditionDecision: readConditionDecision,
+  conditionNeedsChoice: conditionNeedsChoice,
+  stampChosenCondition: stampChosenCondition,
+  MIN_LISTING_PHOTOS: MIN_LISTING_PHOTOS,
+  parseIntakeCondition: parseIntakeCondition,
+  hasManualPackageWeight: hasManualPackageWeight,
+  hasTierWeight: hasTierWeight,
+  listingPhotoCount: listingPhotoCount,
+  conditionBlockReason: conditionBlockReason,
+  weightBlockReason: weightBlockReason,
+  boxBlockReason: boxBlockReason,
+  photoBlockReason: photoBlockReason,
+  priceBlockReason: priceBlockReason,
+  genericCategoryBlock: genericCategoryBlock,
+  categoryNotice: categoryNotice,
+  publishBlockReasons: publishBlockReasons,
   publishConditionId: publishConditionId,
   getItemReadXml: getItemReadXml,
   summarizeGetItem: summarizeGetItem,
