@@ -827,6 +827,7 @@ test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPoli
       + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n' + ex('calcShipping') + '\n'
       + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
+      + ex('parseEnteredMeasure') + '\n'
       + ex('parseVoiceTranscript') + '\n' + ex('voiceGradeConditionId') + '\n' + ex('voiceConditionWord') + '\n'
       + ex('buildCassiniTitle') + '\n' + ex('buildVoiceListingRecord') + '\n'
       + 'box.parse = parseVoiceTranscript; box.title = buildCassiniTitle; box.cond = voiceGradeConditionId; box.rec = buildVoiceListingRecord;';
@@ -842,6 +843,8 @@ test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPoli
     test('(voice) grade extracted',        a.grade === 'B');
     test('(voice) power test extracted',   a.power_test === 'Pass');
     test('(voice) weight extracted',       a.weight_lbs === 4 && a.weight_oz === 8);
+    var boseSpoken = P('4 lbs 10x10x7. Pair of Bose companion 2 series III speakers');
+    test('(voice) raw dims and spoken weight stay on the parse', boseSpoken.item_length === 10 && boseSpoken.item_width === 10 && boseSpoken.item_height === 7 && boseSpoken.weight_lbs === 4 && boseSpoken.weight_oz === null && boseSpoken.model !== '10X10X7');
     test('(voice) bundle excludes weight', a.includes.indexOf('charger') >= 0 && !/pound|ounce/.test(a.includes.join(' ')));
 
     var hp = P('HP LaserJet printer grade D no power for parts 12 lbs');
@@ -940,6 +943,8 @@ test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPoli
     test('(voice) record carries sku',     rec.sku === 2601 && rec.meta.shelf === 'B3');
     test('(voice) item specifics built',   rec.listing.item_specifics.Brand === 'Dell' && rec.listing.item_specifics.Model === 'E5470');
     test('(voice) source tagged',          rec.source === 'voice_intake' && rec.meta.source === 'voice_intake');
+    var boseRec = R(3142, boseSpoken, 'E4', 0, {});
+    test('(voice) intake stores raw dims and spoken weight on the item', boseRec.entered_length === 10 && boseRec.entered_width === 10 && boseRec.entered_height === 7 && boseRec.entered_weight_lbs === 4 && boseRec.meta.entered_height === 7 && boseRec.listing.box_dimensions !== '10x10x7');
   } catch(e){
     test('voice intake functional eval', false);
     console.log('    ERROR:', e.message);
@@ -2534,6 +2539,60 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   chosen.meta.grade_explicit = true;
   chosen.meta.notes = 'light scratches';
   test('an explicit grade B is still Used', cond.applyRecord(chosen).id === 3000 && chosen.meta.condition_source === 'explicit_grade');
+
+  function bose3142(){
+    return {
+      sku: '3142',
+      listing: {
+        title: 'Bose Companion 2 Series III Speakers - For Parts',
+        condition_box: 'For parts or repair. Pair of speakers.',
+        description_html: '<p>For parts or repair.</p>',
+        condition_id: 3000,
+        selected_box: '20x16x11 (from 20x16x15)'
+      },
+      meta: {
+        grade: 'B',
+        grade_explicit: false,
+        condition_source: 'default',
+        condition_id: 3000,
+        voice_transcript: '4 lbs 10x10x7. Pair of Bose companion 2 series III speakers.',
+        notes: '',
+        shelf: 'E4'
+      }
+    };
+  }
+  var boseItem = bose3142();
+  var boseDecision = cond.applyRecord(boseItem);
+  test('SKU 3142-E4 for-parts title and condition box submit as 7000, not Used', boseDecision.id === 7000 && boseDecision.source === 'parts_copy' && boseItem.listing.condition_id === 7000 && boseItem.meta.condition_source === 'parts_copy');
+  var bosePublished = cond.publishConditionId(boseDecision, ['1000', '1500', '3000', '7000'], 'B', false, function(){ return 3000; });
+  test('SKU 3142-E4 is not mapped back to Used 3000', bosePublished.id === 7000);
+  test('SKU 3142-E4 says the condition came from the title and condition box', cond.conditionHowText(boseDecision, boseItem) === 'Taken from the title and condition box.');
+  var defaulted = draft('Dell Monitor', 'Scratches on the bezel.', '<p>See photos.</p>');
+  defaulted.meta.grade = 'B';
+  defaulted.meta.grade_explicit = false;
+  defaulted.meta.notes = 'light scratches on the bezel';
+  var defaultedDecision = cond.applyRecord(defaulted);
+  test('a grade nobody chose stays Used and is marked defaulted', defaultedDecision.id === 3000 && defaultedDecision.source === 'default' && cond.conditionHowText(defaultedDecision, defaulted) === 'Condition was not chosen, defaulted.');
+  var chosenParts = draft('Bose Speakers - For Parts', 'For parts or repair.', '<p>See photos.</p>');
+  chosenParts.meta.grade = 'B';
+  chosenParts.meta.grade_explicit = true;
+  chosenParts.meta.notes = 'light scratches';
+  test('an explicit grade B stays Used even when the title says For Parts', cond.applyRecord(chosenParts).id === 3000 && chosenParts.meta.condition_source === 'explicit_grade');
+  test('a For Parts title with Used warns in plain words', cond.conditionConflictWarning(chosenParts, 3000) === 'The title says for parts, but the condition is Used (3000).');
+  var sealedDespiteTitle = draft('HP Toner - For Parts', 'Factory sealed.', '<p>sealed</p>');
+  sealedDespiteTitle.meta.notes = 'new old stock';
+  sealedDespiteTitle.meta.grade = 'B';
+  sealedDespiteTitle.meta.grade_explicit = false;
+  test('sealed notes stay New 1000 even if the title says For Parts', cond.applyRecord(sealedDespiteTitle).id === 1000);
+  var openedDespiteTitle = draft('Cooler - For Parts', 'New, open box.', '<p>opened</p>');
+  openedDespiteTitle.meta.notes = 'new open box';
+  openedDespiteTitle.meta.grade = 'B';
+  openedDespiteTitle.meta.grade_explicit = false;
+  test('opened notes stay New other 1500', cond.applyRecord(openedDespiteTitle).id === 1500);
+  var overridden = bose3142();
+  overridden.condition_override = { id: 3000 };
+  test('a saved condition choice is what gets submitted', cond.applyRecord(overridden).id === 3000 && overridden.meta.condition_source === 'override');
+  test('card labels match the eBay names', cond.conditionChoiceLabel(7000) === 'For parts or not working (7000)' && cond.conditionChoiceLabel(3000) === 'Used (3000)' && cond.conditionChoiceLabel(1000) === 'New (1000)' && cond.conditionChoiceLabel(1500) === 'New other / Open box (1500)');
   var chosenNos = draft('HP Toner', 'untested', '<p>untested</p>');
   chosenNos.meta.grade = 'C';
   chosenNos.meta.grade_explicit = true;
@@ -3249,6 +3308,42 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   var promoRoute = content.slice(content.indexOf("pathOnly === '/promoted'"), content.indexOf("pathOnly === '/api/promoted/refresh'") + 900);
   test('the page and the button use the saved report task', promoRoute.indexOf('create: false') > 0 && promoRoute.indexOf('pullPromoted(client, savedPromo') > 0 && promoRoute.indexOf('pullPromoted(client, promo,') > 0 && promoRoute.indexOf('pullPromoted(client, null') < 0 && promoRoute.indexOf('eBay did not start a report.') > 0);
 })();
+
+section('REESE ENTERED SIZE AND WEIGHT');
+(function(){
+  function ex(n){
+    var st = content.indexOf('function ' + n + '(');
+    if(st < 0) return '';
+    var d = 0, seen = false, e = -1;
+    for(var i = st; i < content.length; i++){ var c = content[i]; if(c === '{'){ d++; seen = true; } else if(c === '}'){ d--; if(seen && d === 0){ e = i + 1; break; } } }
+    return content.slice(st, e);
+  }
+  try {
+    var box = {};
+    var code = ex('parseEnteredMeasure') + '\n' + ex('formatMeasureNumber') + '\n' + ex('formatEnteredWeight') + '\n'
+      + ex('ensureEnteredMeasure') + '\n' + ex('boxUsedLabel') + '\n' + ex('formatEnteredLine') + '\n'
+      + 'box.parse = parseEnteredMeasure; box.fill = ensureEnteredMeasure; box.line = formatEnteredLine;';
+    eval(code);
+    var spoken = box.parse('4 lbs 10x10x7. Pair of Bose companion 2 series III speakers');
+    test('parser reads 10x10x7 and 4 lbs from the Bose note', spoken.length === 10 && spoken.width === 10 && spoken.height === 7 && spoken.weight_lbs === 4 && spoken.weight_oz === null);
+    test('parser reads pounds and ounces', (function(){ var w = box.parse('4 pounds 8 ounces'); return w.weight_lbs === 4 && w.weight_oz === 8 && w.length === null; })());
+    test('parser reads by-and-inches sizes', (function(){ var a = box.parse('dimensions 8 by 5 by 2'); var b = box.parse('roughly 10 inches by 6 by 4'); return a.length === 8 && a.width === 5 && a.height === 2 && b.length === 10 && b.width === 6 && b.height === 4; })());
+    var old = { sku: 3142, listing: { selected_box: '20x16x11 (from 20x16x15)' }, meta: { voice_transcript: '4 lbs 10x10x7. Pair of Bose companion 2 series III speakers.' }, shipping_tier: { rawLbs: 3, rawOz: 14.6 } };
+    box.fill(old);
+    test('an old item is filled from the saved transcript without a migration', old.entered_length === 10 && old.entered_width === 10 && old.entered_height === 7 && old.entered_weight_lbs === 4 && old.scale_lbs === 3 && old.scale_oz === 14.6);
+    test('the card line matches the Bose example', box.line(old) === 'Reese entered: 10x10x7 in, 4 lbs | Scale: 3 lbs 14.6 oz | Box used: 20x16x11 (from 20x16x15)');
+    var blank = { listing: {}, meta: { voice_transcript: 'Pair of speakers, no size given.' } };
+    test('unparsed size and weight say not entered', box.line(blank) === 'Reese entered: not entered | Scale: not entered | Box used: not entered');
+    test('a stored measure is not overwritten by a later read', (function(){ var kept = { entered_length: 12, entered_width: 8, entered_height: 4, entered_weight_lbs: 2, meta: { voice_transcript: '9 lbs 1x1x1' }, listing: {} }; box.fill(kept); return kept.entered_length === 12 && kept.entered_weight_lbs === 2; })());
+  } catch(e){
+    test('entered measure functional eval', false);
+    console.log('    ERROR:', e.message);
+  }
+})();
+test('listing card shows Reese entered and the eBay condition', has('Reese entered:') && has('eBay condition:') && has('function saveConditionChoice(') && has('condition_override') && has('Change condition'));
+test('the condition list is cached category data, not a new eBay call', exFn('conditionSubmitHtml').indexOf('getCategoryFeatures') < 0 && exFn('conditionOptionIds').indexOf('getCategoryFeatures') < 0 && exFn('cachedConditionIds').indexOf('ebay_valid_conditions') > 0 && exFn('getCategoryFeatures').indexOf('rememberCategoryConditions') > 0);
+test('box selection is unchanged', has('boxPick = selectBestBox(rawTotalOz, v);') && has('function selectBestBox(rawWeightOz, itemDims){'));
+test('Actual package save is unchanged', has('Actual Package Weight &amp; Dimensions') && has('function savePackage(sku)') && has('Save Actual'));
 
 section('SYNTAX CHECK');
 try {

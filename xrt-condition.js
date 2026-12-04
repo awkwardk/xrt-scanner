@@ -50,6 +50,85 @@ function conditionName(id){
   return CONDITION_NAMES[id] || ('Condition ' + id);
 }
 
+// Card label. 1500 is the open-box id eBay calls "New other".
+function conditionChoiceLabel(id){
+  var n = parseInt(id, 10);
+  var names = {
+    1000: 'New',
+    1500: 'New other / Open box',
+    1750: 'New with defects',
+    2000: 'Certified refurbished',
+    2500: 'Seller refurbished',
+    3000: 'Used',
+    4000: 'Used',
+    5000: 'Used',
+    6000: 'Used',
+    7000: 'For parts or not working'
+  };
+  if(!n) return 'Not set';
+  return (names[n] || conditionName(n)) + ' (' + n + ')';
+}
+
+// Title, condition box, or Reese's notes. "no repair" is not a parts signal.
+function textIndicatesParts(text){
+  var s = String(text || '').toLowerCase().replace(/\s+/g, ' ');
+  if(/\b(for parts|parts only|parts or repair|for repair|not working|does not work|doesn'?t work|needs repair)\b/.test(s)) return true;
+  if(/\brepair\b/.test(s) && !/\bno repair\b/.test(s)) return true;
+  return false;
+}
+
+function partsSignalFields(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var notes = [meta.voice_transcript, meta.notes, meta.test_notes, listing.notes].filter(Boolean).join('\n');
+  var bits = [];
+  if(textIndicatesParts(listing.title)) bits.push('title');
+  if(textIndicatesParts(listing.condition_box)) bits.push('condition box');
+  if(textIndicatesParts(notes)) bits.push("Reese's notes");
+  return bits;
+}
+
+function conditionHowText(decision, record){
+  decision = decision || {};
+  record = record || {};
+  var source = decision.source;
+  if(source === 'override' || (record.condition_override && parseInt(record.condition_override.id, 10) > 0)) return 'Chosen on this card.';
+  if(source === 'default') return 'Condition was not chosen, defaulted.';
+  if(source === 'parts_copy' || source === 'parts'){
+    var bits = partsSignalFields(record);
+    if(bits.length) return 'Taken from the ' + bits.join(' and ') + '.';
+    return 'Taken from for-parts wording.';
+  }
+  var grade = String((record.meta && record.meta.grade) || '').toUpperCase();
+  if(source === 'explicit_grade') return 'Taken from grade ' + (grade || '?') + '.';
+  if(source === 'sealed_not_used' || (source === 'notes' && decision.id === 1000)) return 'Sealed or new old stock, so this is New.';
+  if(decision.id === 1500 && decision.pack && decision.pack.opened) return 'The box was opened, so this is New other.';
+  if(source === 'grade') return grade ? ('Taken from grade ' + grade + '.') : 'Taken from the grade.';
+  return 'Taken from the notes.';
+}
+
+function conditionConflictWarning(record, conditionId){
+  record = record || {};
+  var listing = record.listing || {};
+  var id = parseInt(conditionId, 10);
+  if(!id) return '';
+  var title = String(listing.title || '');
+  var box = String(listing.condition_box || '');
+  var desc = String(listing.description_html || '').replace(/<[^>]+>/g, ' ');
+  var label = conditionChoiceLabel(id);
+  if((textIndicatesParts(title) || textIndicatesParts(box) || textIndicatesParts(desc)) && id !== 7000){
+    var where = textIndicatesParts(title) ? 'title' : (textIndicatesParts(box) ? 'condition box' : 'description');
+    return 'The ' + where + ' says for parts, but the condition is ' + label + '.';
+  }
+  var head = title + '\n' + box;
+  var opened = /\b(open[\s-]?box|box opened|unsealed)\b/i.test(head);
+  var sealed = !opened && /\b(factory sealed|new old stock|\bnos\b|sealed)\b/i.test(head);
+  if(sealed && id !== 1000) return 'This reads as sealed, but the condition is ' + label + '.';
+  if(opened && id !== 1500) return 'This reads as open box, but the condition is ' + label + '.';
+  return '';
+}
+
 function classifyNotes(notes){
   var s = String(notes || '').toLowerCase().replace(/\s+/g, ' ').trim();
   var pack = {
@@ -142,6 +221,16 @@ function resolveCondition(opts){
   if(pack.sealed && !pack.opened && USED_IDS[id] && !explicit && !opts.partsSpoken && !(keyword && keyword.kind === 'parts')){
     id = 1000;
     source = 'sealed_not_used';
+  }
+
+  // A grade nobody chose must not stay Used when the title, condition box, or
+  // Reese's notes say for parts / not working / repair. An explicit grade, and
+  // sealed / open-box notes, are left alone.
+  var partsCopy = [opts.title, opts.conditionBox, opts.notes].filter(Boolean).join('\n');
+  var locked = source === 'explicit_grade' || source === 'notes' || source === 'sealed_not_used' || source === 'parts';
+  if(!locked && textIndicatesParts(partsCopy) && id !== 1000 && id !== 1500){
+    id = 7000;
+    source = 'parts_copy';
   }
 
   var newFamily = id === 1000 || id === 1500 || pack.sealed || pack.unused || pack.bareNew;
@@ -334,9 +423,19 @@ function applyRecord(record, extraNotes){
   record.meta = record.meta || {};
   var meta = record.meta;
   var notes = noteBlob(record, extraNotes);
+  var overrideId = record.condition_override && parseInt(record.condition_override.id, 10);
+  if(overrideId > 0){
+    record.listing.condition_id = overrideId;
+    record.condition_id = overrideId;
+    meta.condition_id = overrideId;
+    meta.condition_source = 'override';
+    return { id: overrideId, source: 'override', name: conditionChoiceLabel(overrideId), pack: classifyNotes(notes) };
+  }
   var explicit = (meta.grade_explicit && isExplicitGrade(meta.grade)) ? String(meta.grade).toUpperCase() : '';
   var decision = resolveCondition({
     notes: notes,
+    title: record.listing.title,
+    conditionBox: record.listing.condition_box,
     grade: meta.grade,
     explicitGrade: explicit,
     partsSpoken: !!(meta.parts_spoken || meta.powerTest === 'Fail'),
@@ -356,6 +455,18 @@ function applyRecord(record, extraNotes){
 function publishConditionId(decision, validIds, grade, partsRepair, pickValid){
   decision = decision || { id: 3000, source: 'default' };
   var list = (validIds || []).map(String);
+  // For-parts wording is the condition. Do not map it back to the grade
+  // (a defaulted grade B would become Used 3000 again).
+  if((decision.source === 'parts' || decision.source === 'parts_copy') && parseInt(decision.id, 10) === 7000){
+    var partsNote = '';
+    if(list.length && list.indexOf('7000') < 0){
+      partsNote = 'keyword condition 7000 is not in category valid conditions [' + list.join(',') + '] — sending it anyway';
+    }
+    return { id: 7000, via: 'parts', note: partsNote, decision: decision };
+  }
+  if(decision.source === 'override' && parseInt(decision.id, 10) > 0){
+    return { id: parseInt(decision.id, 10), via: 'override', note: '', decision: decision };
+  }
   var gradeSource = decision.source === 'explicit_grade' || decision.source === 'grade' || decision.source === 'default' || decision.source === 'parts';
   if(gradeSource && list.length && typeof pickValid === 'function'){
     return { id: pickValid(grade, partsRepair, list), via: 'category_grade', decision: decision };
@@ -538,6 +649,10 @@ module.exports = {
   XRT_EBAY_ACCOUNT: XRT_EBAY_ACCOUNT,
   LOOKUP_MAX: LOOKUP_MAX,
   classifyNotes: classifyNotes,
+  conditionChoiceLabel: conditionChoiceLabel,
+  textIndicatesParts: textIndicatesParts,
+  conditionHowText: conditionHowText,
+  conditionConflictWarning: conditionConflictWarning,
   resolveCondition: resolveCondition,
   hasUntestedWording: hasUntestedWording,
   stripUntested: stripUntested,
