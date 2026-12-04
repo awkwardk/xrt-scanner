@@ -384,10 +384,12 @@ section('eBay AddItem 10-SCENARIO BUILDER (functional)');
       var t = (xml.match(/<Title>([\s\S]*?)<\/Title>/) || [])[1] || '';
       var cid = (xml.match(/<ConditionID>(\d+)<\/ConditionID>/) || [])[1];
       var want = r.listing.parts_repair ? '7000' : ({A:'1000',B:'3000',C:'3000',D:'7000'}[r.meta.grade]);
+      var wantReturn = (want === '7000' || r.meta.grade === 'D') ? '272360861015' : '272360797015';
       var vals = (xml.match(/<Value>([\s\S]*?)<\/Value>/g) || []).map(function(v){ return v.replace(/<\/?Value>/g,''); });
       var good = /<AddItemRequest[\s\S]*<\/AddItemRequest>$/.test(xml)
         && t.length <= 80
         && cid === want
+        && xml.indexOf('<ReturnProfileID>' + wantReturn + '</ReturnProfileID>') >= 0
         && xml.indexOf('<CategoryID>' + r.listing.category_id) >= 0
         && (pics.length ? xml.indexOf('<PictureDetails>') >= 0 : xml.indexOf('<PictureDetails>') < 0)
         && vals.every(function(v){ return v.length <= 65; })
@@ -400,6 +402,84 @@ section('eBay AddItem 10-SCENARIO BUILDER (functional)');
     test('AddItem 10-scenario builder eval', false);
     console.log('    ERROR:', e.message);
   }
+})();
+
+section('RETURN POLICY FOLLOWS CONDITION 7000');
+(function(){
+  var policy = require('./xrt-condition');
+  test('named return profile ids', policy.RETURN_PROFILE_NO_RETURNS === '272360861015' && policy.RETURN_PROFILE_30_DAY === '272360797015');
+  test('7000 with grade B means no returns', policy.returnProfileIdFor(7000, 'B') === policy.RETURN_PROFILE_NO_RETURNS && policy.returnPolicyLabel(7000, 'B') === 'No returns (As Is)');
+  test('grade D means no returns even when the condition is Used', policy.returnProfileIdFor(3000, 'D') === policy.RETURN_PROFILE_NO_RETURNS && policy.returnPolicyLabel(5000, 'D') === 'No returns (As Is)');
+  test('Used and New mean 30-day returns', policy.returnProfileIdFor(3000, 'B') === policy.RETURN_PROFILE_30_DAY && policy.returnProfileIdFor(1000, 'A') === policy.RETURN_PROFILE_30_DAY && policy.returnPolicyLabel(1000, 'A') === 'Free 30 day returns' && policy.returnPolicyLabel(3000, 'C') === 'Free 30 day returns');
+  function extractFn(name){
+    var s = content.indexOf('function ' + name + '(');
+    if(s < 0) return '';
+    var d = 0, seen = false, e = -1;
+    for(var i = s; i < content.length; i++){ var c = content[i]; if(c === '{'){ d++; seen = true; } else if(c === '}'){ d--; if(seen && d === 0){ e = i + 1; break; } } }
+    return content.slice(s, e);
+  }
+  try {
+    var code = '';
+    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
+    var fns = {};
+    eval(code + '\nfns.buildAddItemXml = buildAddItemXml;');
+    var buildAddItemXml = fns.buildAddItemXml;
+    var pol = {fulfillment_id:'F1', payment_id:'P1', return_id:'R1', shipping_map:{}};
+    function item(grade, cond, opts){
+      opts = opts || {};
+      return {
+        sku: 'ret-' + grade + '-' + (cond || 'map'),
+        grade: grade,
+        meta: { grade: grade },
+        listing: {
+          title: 'Return policy item',
+          description_html: '<p>See photos.</p>',
+          suggested_price: 40,
+          category_id: 177,
+          condition_id: opts.stored,
+          custom_sku: 'ret',
+          listed_weight: 16,
+          listed_weight_unit: 'oz',
+          parts_repair: !!opts.parts,
+          item_specifics: { Brand: 'Acme' }
+        }
+      };
+    }
+    function profileOf(xml){ return (xml.match(/<ReturnProfileID>(\d+)<\/ReturnProfileID>/) || [])[1] || ''; }
+    function condOf(xml){ return (xml.match(/<ConditionID>(\d+)<\/ConditionID>/) || [])[1] || ''; }
+    var quiet = console.log; console.log = function(){};
+    var partsB = buildAddItemXml(item('B', 7000, { stored: 7000 }), { policies: pol, categoryId: 177 });
+    var gradeD = buildAddItemXml(item('D', 3000), { policies: pol, categoryId: 177, conditionId: 3000 });
+    var used = buildAddItemXml(item('B', 3000), { policies: pol, categoryId: 177, conditionId: 3000 });
+    var fresh = buildAddItemXml(item('A', 1000), { policies: pol, categoryId: 177, conditionId: 1000 });
+    var override = buildAddItemXml(item('B', 3000, { stored: 3000 }), { policies: pol, categoryId: 177, conditionId: 7000 });
+    var legacyParts = buildAddItemXml(item('B', 7000, { stored: 7000 }), { categoryId: 177 });
+    var legacyUsed = buildAddItemXml(item('B', 3000), { categoryId: 177, conditionId: 3000 });
+    console.log = quiet;
+    test('AddItem XML: 7000 with grade B uses the no-returns profile', condOf(partsB) === '7000' && profileOf(partsB) === policy.RETURN_PROFILE_NO_RETURNS);
+    test('AddItem XML: grade D uses the no-returns profile', condOf(gradeD) === '3000' && profileOf(gradeD) === policy.RETURN_PROFILE_NO_RETURNS);
+    test('AddItem XML: Used and New use the 30-day profile', condOf(used) === '3000' && profileOf(used) === policy.RETURN_PROFILE_30_DAY && condOf(fresh) === '1000' && profileOf(fresh) === policy.RETURN_PROFILE_30_DAY);
+    test('an override to 7000 follows the no-returns profile', condOf(override) === '7000' && profileOf(override) === policy.RETURN_PROFILE_NO_RETURNS && item('B', 3000, { stored: 3000 }).listing.condition_id === 3000);
+    test('legacy ReturnPolicy is ReturnsNotAccepted for 7000 and for other conditions', legacyParts.indexOf('<ReturnProfileID>') < 0 && legacyUsed.indexOf('<ReturnProfileID>') < 0 && legacyParts.indexOf('<ReturnsAcceptedOption>ReturnsNotAccepted</ReturnsAcceptedOption>') > 0 && legacyUsed.indexOf('<ReturnsAcceptedOption>ReturnsNotAccepted</ReturnsAcceptedOption>') > 0);
+    test('the listing card shows the return policy next to the condition', (function(){
+      var box = extractFn('conditionSubmitHtml');
+      var condAt = box.indexOf('eBay condition:');
+      var retAt = box.indexOf('id="returns_');
+      return condAt > 0 && retAt > condAt && box.indexOf('returnPolicyLabel(id, grade)') > 0
+        && box.indexOf('overflow-wrap:anywhere') > 0
+        && has('returnProfileIdFor(condId, gradeVal)')
+        && has('condition_returns');
+    })());
+    var pubBox = {};
+    eval('var conditionPolicy = require("./xrt-condition");\n' + extractFn('resolvePublishCondition') + '\npubBox.pub = resolvePublishCondition;');
+    var overriddenRec = { meta: { grade: 'B', grade_explicit: true }, listing: { title: 'Widget', condition_id: 3000 }, condition_override: { id: 7000 } };
+    var overriddenPick = pubBox.pub(overriddenRec, ['1000', '1500', '3000']);
+    test('resolvePublishCondition submits an override of 7000', overriddenPick.id === 7000 && overriddenPick.via === 'override');
+  } catch(e){
+    test('return policy AddItem eval', false);
+    console.log('    ERROR:', e.message);
+  }
+  test('List, Schedule, revise, and the refresh poster share buildAddItemXml', exFn('createEbayListing').indexOf('buildAddItemXml(record, opts)') > 0 && exFn('postRefreshItem').indexOf('buildAddItemXml(record, opts)') > 0 && exFn('createEbayListing').indexOf('reviseItemId') > 0 && has('function scheduleEbay('));
 })();
 
 section('findCompletedItems CATEGORY PIPELINE (functional)');
@@ -2713,6 +2793,11 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
   var fixedXml = fix.reviseXml('ReviseFixedPriceItem', sealedPlan.itemId, nearRow.proposed);
   test('the revise changes condition, title, and description only', /<ReviseItemRequest\b/.test(xml) && /<ItemID>800741233759<\/ItemID>/.test(xml) && /<ConditionID>1000<\/ConditionID>/.test(xml) && /<Title>/.test(xml) && xml.indexOf('ConditionDescription') < 0 && /<Description>/.test(xml) && xml.indexOf('<StartPrice') < 0 && xml.indexOf('<Quantity') < 0 && xml.indexOf('Picture') < 0 && xml.indexOf('BestOffer') < 0 && xml.indexOf('ItemSpecifics') < 0 && xml.indexOf('Shipping') < 0 && /<ReviseFixedPriceItemRequest\b/.test(fixedXml) && fixedXml.indexOf('ConditionDescription') < 0 && fixedXml.indexOf('<StartPrice') < 0);
   test('New other still sends the condition note', fix.reviseXml('ReviseItem', openPlan.itemId, open.proposed).indexOf('<ConditionDescription>') > 0);
+  var toParts = fix.reviseXml('ReviseFixedPriceItem', '55', { conditionId: '7000', title: 'Switch For Parts', conditionDescription: 'For parts.', description: '<p>For parts.</p>' }, { conditionId: '3000' });
+  var untouched = fix.reviseXml('ReviseItem', sealedPlan.itemId, nearRow.proposed, nearRow.current);
+  test('the condition-fix revise path includes the no-returns profile when the condition becomes 7000', /<ReviseFixedPriceItemRequest\b/.test(toParts) && /<ConditionID>7000<\/ConditionID>/.test(toParts) && toParts.indexOf('<SellerProfiles><SellerReturnProfile><ReturnProfileID>' + policy.RETURN_PROFILE_NO_RETURNS + '</ReturnProfileID></SellerReturnProfile></SellerProfiles>') > 0);
+  test('a revise that does not move to or from 7000 leaves the return profile out', untouched.indexOf('ReturnProfileID') < 0 && untouched.indexOf('SellerProfiles') < 0);
+  test('approved condition fixes pass the live condition into the revise', exFn('sendRevise').indexOf('reviseXml(call, row.itemId, row.proposed, row.current)') > 0);
 
   var titles = {
     '1832': 'Paul Mitchell Express Ion Unclipped 1" Bubble Rod Attachment New Old Stock',
@@ -2742,6 +2827,8 @@ section('SEALED LISTING FIX — preview, approval, SKU prefix');
     description: '<p>There are some minor tears in the plastic. Has not been tested for functionality.</p><h3>Specifications</h3><ul><li>Blade: 1005 3-hole blade</li></ul>'
   }), { validConditions: ['1000', '3000', '7000'] });
   test('1943 keeps the tears in the description and does not send a New condition note', /minor tears in the plastic/.test(row1943.proposed.description) && /3-hole blade/.test(row1943.proposed.description) && row1943.proposed.conditionId === '1000' && row1943.proposed.conditionDescription === '' && fix.reviseXml('ReviseItem', '800883691805', row1943.proposed).indexOf('ConditionDescription') < 0 && !/3-hole/.test(row1943.proposed.conditionDescription));
+  var fromParts = fix.reviseXml('ReviseItem', '800883691805', row1943.proposed, row1943.current);
+  test('the condition-fix revise path includes the 30-day profile when the condition leaves 7000', row1943.current.conditionId === '7000' && fromParts.indexOf('<ConditionID>1000</ConditionID>') > 0 && fromParts.indexOf('<ReturnProfileID>' + policy.RETURN_PROFILE_30_DAY + '</ReturnProfileID>') > 0 && fromParts.indexOf(policy.RETURN_PROFILE_NO_RETURNS) < 0);
 
   var row1902 = fix.buildPreview(fix.planByItemId('800832099776'), live({
     itemId: '800832099776', sku: '1902-A1', title: 'Widget', conditionDescription: 'Inner parts are still in their sealed bags.',

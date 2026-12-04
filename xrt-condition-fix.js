@@ -652,8 +652,24 @@ function summarize(items){
   return { readOnly: true, wrote: false, count: (items || []).length, ready: ready, skipped: skipped, items: items || [] };
 }
 
-// Revise XML that changes only condition, title, condition description, and description.
-function reviseXml(callName, itemId, proposed){
+function conditionDigits(value){
+  var n = parseInt(value, 10);
+  return n > 0 ? String(n) : '';
+}
+// When the live condition moves to or from 7000, the revise also sets the
+// matching return profile. Other condition changes leave returns alone.
+function returnProfileXml(proposed, live){
+  var nextId = conditionDigits(proposed && proposed.conditionId);
+  var prevRaw = live && (live.conditionId != null && live.conditionId !== '' ? live.conditionId : live.condition_id);
+  var prevId = conditionDigits(prevRaw);
+  if(nextId !== '7000' && prevId !== '7000') return '';
+  if(nextId === prevId) return '';
+  var profileId = condition.returnProfileIdFor(nextId, '');
+  return '<SellerProfiles><SellerReturnProfile><ReturnProfileID>' + xmlEscape(profileId) + '</ReturnProfileID></SellerReturnProfile></SellerProfiles>';
+}
+// Revise XML that changes only condition, title, condition description, description,
+// and the return profile when the condition moves to or from 7000.
+function reviseXml(callName, itemId, proposed, live){
   var call = callName === 'ReviseFixedPriceItem' ? 'ReviseFixedPriceItem' : 'ReviseItem';
   proposed = proposed || {};
   var id = String(itemId || '').replace(/\D/g, '');
@@ -664,6 +680,7 @@ function reviseXml(callName, itemId, proposed){
     + '<Description><![CDATA[' + cdataSafe(proposed.description || '') + ']]></Description>'
     + '<ConditionID>' + xmlEscape(proposed.conditionId) + '</ConditionID>'
     + (String(proposed.conditionId) === '1000' ? '' : ('<ConditionDescription>' + xmlEscape(proposed.conditionDescription || '') + '</ConditionDescription>'))
+    + returnProfileXml(proposed, live)
     + '</Item></' + call + 'Request>';
 }
 
