@@ -1077,7 +1077,7 @@ test('no leftover webkitSpeechRecognition dictation code', !has('function voiceC
     var script = (html.match(/<script>([\s\S]*?)<\/script>/) || [])[1];
 
     var els = {};
-    function stub(id){ return { id:id, value:'', textContent:'', innerHTML:'', className:'', disabled:false, style:{}, classList:{add:function(){},remove:function(){},toggle:function(){}}, appendChild:function(){}, addEventListener:function(){}, focus:function(){} }; }
+    function stub(id){ return { id:id, value:'', textContent:'', innerHTML:'', className:'', disabled:false, style:{}, classList:{add:function(){},remove:function(){},toggle:function(){},contains:function(){ return false; }}, setAttribute:function(){}, appendChild:function(){}, addEventListener:function(){}, focus:function(){}, closest:function(){ return null; }, getBoundingClientRect:function(){ return { top:0, bottom:0, height:0 }; } }; }
     ['vTranscript','vShelf','vThumbs','vErr','vMicStatus','vMicBtn','vSubmitBtn'].forEach(function(id){ els[id] = stub(id); });
     var timers = [];
     var stoppedTracks = 0;
@@ -2791,6 +2791,13 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   test('publish refuses a defaulted condition before it can rewrite the record', has('conditionPolicy.publishBlockReasons(record)') && has('Cannot list — fix these first:') && has("Pick an eBay condition before submitting.") && has('Pick a grade before submitting.') && has('the category is still the generic Other Consumer Electronics fallback'));
   test('voice intake sends the tapped condition', has('condition_id:voiceConditionId') && has("id='vCond1000'") && has("id='vCond1500'") && has("id='vCond3000'") && has("id='vCond7000'"));
   test('voice blockers stay with Create Listing', has("id='vBlockList'") && has('function voiceSubmitTap()') && has('function voiceGoToBlock(') && has("onclick='voiceSubmitTap()'"));
+  test('voice blockers go photos, condition, weight, box, then description', (function(){
+    var fn = exFn('voiceBlockers');
+    var at = ['photos', 'cond', 'weight', 'box', 'desc'].map(function(k){ return fn.indexOf("key:'" + k + "'"); });
+    return at[0] >= 0 && at[0] < at[1] && at[1] < at[2] && at[2] < at[3] && at[3] < at[4] && fn.indexOf('things missing') < 0;
+  })());
+  test('the blocker bar collapses to a short summary', has("id=\\\"vBlockSum\\\"") && has('things missing') && has('function voiceToggleBlocks()') && has('function voiceScrollTo('));
+  test('classic condition screen is labeled Condition', has('topbar-brand\\">Condition</div>') && !has('topbar-brand\\">Grade</div>'));
   test('classic New Item offers the same four conditions', has('id=\\"ebay1000\\"') && has('id=\\"ebay1500\\"') && has('id=\\"ebay3000\\"') && has('id=\\"ebay7000\\"') && has('function selectEbayCondition(id)') && has('condition_id:currentItem.condition_id') && !has('eBay: Used.</div>'));
   var gradeC = { listing: { title: 'Widget', condition_box: 'Works. Heavy wear.', condition_id: 5000 }, meta: { grade: 'C', grade_explicit: true, notes: 'works, heavy wear' } };
   test('grade C saves Used 3000, not 5000', cond.applyRecord(gradeC).id === 3000 && gradeC.listing.condition_id === 3000 && gradeC.condition_id === 3000);
@@ -3663,6 +3670,134 @@ section('EBAY DAILY LIMIT');
   });
   test('ebay usage is a read-only backup route', access.isPublicPath('GET', '/api/ops/ebay-usage') && has("'/api/ops/ebay-usage'") && has("pathOnly === '/api/ops/ebay-usage'") && has('GetApiAccessRules') && has('function ensureRoom(') && has('usageCheck') && has('daily limit is used up. Try again after 12:00 AM Pacific.') && usage.LIMIT_TEXT === "eBay's daily limit is used up. Try again after 12:00 AM Pacific.");
   usage.resetForTests();
+})();
+
+section('RETURN POLICY ONLY');
+(function(){
+  var returns = require('./xrt-return-policy');
+  var access = require('./xrt-access');
+  var NO_RETURNS = '272360861015';
+  var THIRTY = '272360797015';
+  var policies = [
+    { returnPolicyId: NO_RETURNS, name: 'AS IS No Returns' },
+    { returnPolicyId: THIRTY, name: 'Free 30 Day Returns' }
+  ];
+  function itemXml(over){
+    over = over || {};
+    return '<GetItemResponse><Ack>Success</Ack><Item>'
+      + '<ItemID>' + (over.itemId || '800741233759') + '</ItemID>'
+      + '<SKU>' + (over.sku || '1830-G5') + '</SKU>'
+      + '<Title>HP Toner Sealed</Title>'
+      + '<Description>Factory sealed.</Description>'
+      + '<ConditionID>1000</ConditionID>'
+      + '<Seller><UserID>' + (over.seller || 'xtremeco-recytech') + '</UserID></Seller>'
+      + '<SellingStatus><BidCount>' + (over.bids == null ? 0 : over.bids) + '</BidCount><ListingStatus>' + (over.status || 'Active') + '</ListingStatus></SellingStatus>'
+      + '<SellerProfiles>'
+      + '<SellerShippingProfile><ShippingProfileID>' + (over.ship || '111') + '</ShippingProfileID></SellerShippingProfile>'
+      + '<SellerReturnProfile><ReturnProfileID>' + (over.returnId || THIRTY) + '</ReturnProfileID><ReturnProfileName>' + (over.returnName || 'Free 30 Day Returns') + '</ReturnProfileName></SellerReturnProfile>'
+      + '<SellerPaymentProfile><PaymentProfileID>' + (over.pay || '222') + '</PaymentProfileID></SellerPaymentProfile>'
+      + '</SellerProfiles></Item></GetItemResponse>';
+  }
+  function harness(body, opts){
+    opts = opts || {};
+    var calls = [];
+    returns.setReturnPolicy(body, {
+      getItem: function(xml, cb){
+        calls.push({ kind: 'get', xml: xml });
+        if(opts.getErr){ cb(opts.getErr); return; }
+        cb(null, opts.xml || itemXml(opts.item));
+      },
+      listPolicies: function(cb){
+        calls.push({ kind: 'policies' });
+        if(opts.policyErr){ cb(opts.policyErr); return; }
+        cb(null, opts.policies || policies);
+      },
+      revise: function(xml, call, cb){
+        calls.push({ kind: 'revise', call: call, xml: xml });
+        if(opts.revise){ opts.revise(xml, call, cb); return; }
+        cb(null, 200, '<ReviseItemResponse><Ack>Success</Ack></ReviseItemResponse>');
+      }
+    }, function(err, result){
+      opts.done(err, result, calls);
+    });
+  }
+  function noRevise(calls){ return !calls.some(function(c){ return c.kind === 'revise'; }); }
+  function returnsOnly(xml){
+    return returns.xmlIsReturnsOnly(xml)
+      && xml.indexOf('<ReturnProfileID>' + NO_RETURNS + '</ReturnProfileID>') > 0
+      && xml.indexOf('<ShippingProfileID>111</ShippingProfileID>') > 0
+      && xml.indexOf('<PaymentProfileID>222</PaymentProfileID>') > 0
+      && xml.indexOf('<Title>') < 0
+      && xml.indexOf('Description') < 0
+      && xml.indexOf('ConditionID') < 0
+      && xml.indexOf('StartPrice') < 0
+      && xml.indexOf('<Quantity>') < 0;
+  }
+  test('the route is admin-only and not a backup-token route', access.isAdminOnly('POST', '/api/admin/set-return-policy') && !access.isAdminOnly('POST', '/api/admin/set-return-policy/extra') && !access.isPublicPath('POST', '/api/admin/set-return-policy') && !access.isPublicPath('GET', '/api/admin/set-return-policy'));
+  var routeFn = exFn('setListingReturnPolicy');
+  test('the handler uses the trading token helpers and does not open its own eBay socket', routeFn.indexOf("ebayTradingCall('GetItem'") > 0 && routeFn.indexOf('ebayTradingCall(callName') > 0 && routeFn.indexOf('/sell/account/v1/return_policy?marketplace_id=EBAY_US') > 0 && routeFn.indexOf('https.request') < 0 && routeFn.indexOf('<Title>') < 0 && has("pathOnly === '/api/admin/set-return-policy'") && has('setListingReturnPolicy(body'));
+  test('setting the return policy is not wired through the backup token', routeFn.indexOf('buddyAuth') < 0 && routeFn.indexOf('backupToken') < 0 && !access.isPublicPath('POST', '/api/admin/set-return-policy'));
+  test('the return-policy module does not call eBay itself', (function(){
+    var src = require('fs').readFileSync('xrt-return-policy.js', 'utf8');
+    return src.indexOf('https') < 0 && src.indexOf('ebay.com') < 0 && src.indexOf('api.ebay') < 0;
+  })());
+  harness({ sku: '1830-G5', returnPolicyId: NO_RETURNS }, { done: function(err, result, calls){
+    test('a dry run is the default and returns before and after without a write', !err && result.ok === true && result.dryRun === true && result.wrote === false && result.sku === '1830-G5' && result.itemId === '800741233759' && result.before.returnPolicyId === THIRTY && result.before.listingStatus === 'Active' && result.before.seller === 'xtremeco-recytech' && result.before.bidCount === 0 && result.after.returnPolicyId === NO_RETURNS && result.after.returnPolicyName === 'AS IS No Returns' && calls.filter(function(c){ return c.kind === 'get' || c.kind === 'policies'; }).length === 2 && noRevise(calls) && calls[0].xml.indexOf('<GetItemRequest') > 0 && calls[0].xml.indexOf('<SKU>1830-G5</SKU>') > 0);
+  }});
+  harness({ sku: '1830-G5', returnPolicyId: NO_RETURNS, dryRun: true }, { done: function(err, result, calls){
+    test('dryRun true also writes nothing', !err && result.dryRun === true && result.wrote === false && noRevise(calls));
+  }});
+  harness({ itemId: '800741233759', returnPolicyId: NO_RETURNS, dryRun: false }, { done: function(err, result, calls){
+    var revise = calls.filter(function(c){ return c.kind === 'revise'; });
+    test('dryRun false sends only the return profile on ReviseItem', !err && result.ok === true && result.wrote === true && result.dryRun === false && result.call === 'ReviseItem' && revise.length === 1 && revise[0].call === 'ReviseItem' && returnsOnly(revise[0].xml) && /<ReviseItemRequest\b/.test(revise[0].xml) && calls[0].xml.indexOf('<ItemID>800741233759</ItemID>') > 0);
+  }});
+  harness({ sku: '1830-G5', returnPolicyId: NO_RETURNS, dryRun: false }, {
+    revise: function(xml, call, cb){
+      if(call === 'ReviseItem') cb(null, 200, '<Ack>Failure</Ack><Errors><ErrorCode>21919067</ErrorCode><LongMessage>Please use ReviseFixedPriceItem for a fixed price listing.</LongMessage></Errors>');
+      else cb(null, 200, '<Ack>Success</Ack>');
+    },
+    done: function(err, result, calls){
+      var revise = calls.filter(function(c){ return c.kind === 'revise'; });
+      test('a fixed-price listing retries with the same return-only body', !err && result.ok === true && result.wrote === true && result.call === 'ReviseFixedPriceItem' && revise.length === 2 && revise[1].call === 'ReviseFixedPriceItem' && returnsOnly(revise[0].xml) && returnsOnly(revise[1].xml) && /<ReviseFixedPriceItemRequest\b/.test(revise[1].xml));
+    }
+  });
+  harness({ sku: '3099-B1', returnPolicyId: NO_RETURNS, dryRun: false }, { done: function(err, result, calls){
+    test('3099-B1 is refused before any eBay call', !err && result.ok === false && result.wrote === false && /3099-B1/.test(result.error) && calls.length === 0);
+  }});
+  harness({ sku: '3100-B1', returnPolicyId: NO_RETURNS, dryRun: false }, { done: function(err, result, calls){
+    test('3100-B1 is refused before any eBay call', !err && result.ok === false && result.wrote === false && /3100-B1/.test(result.error) && calls.length === 0);
+  }});
+  harness({ itemId: '800000000001', returnPolicyId: NO_RETURNS, dryRun: false }, { item: { sku: '3099-B1', itemId: '800000000001' }, done: function(err, result, calls){
+    test('a protected SKU found on the listing is not revised', !err && result.ok === false && result.wrote === false && result.sku === '3099-B1' && /left alone/.test(result.error) && noRevise(calls) && !calls.some(function(c){ return c.kind === 'policies'; }));
+  }});
+  harness({ sku: '1830-G5', returnPolicyId: NO_RETURNS, dryRun: false }, { item: { status: 'Completed' }, done: function(err, result, calls){
+    test('a listing that is not active is not revised', !err && result.ok === false && result.wrote === false && /not active/.test(result.error) && noRevise(calls));
+  }});
+  harness({ sku: '1830-G5', returnPolicyId: NO_RETURNS, dryRun: false }, { item: { seller: 'someone-else' }, done: function(err, result, calls){
+    test('another seller is not revised', !err && result.ok === false && result.wrote === false && /XRT eBay account/.test(result.error) && result.before.seller === 'someone-else' && noRevise(calls));
+  }});
+  harness({ sku: '1830-G5', returnPolicyId: NO_RETURNS, dryRun: false }, { item: { bids: 2 }, done: function(err, result, calls){
+    test('a listing with bids is not revised', !err && result.ok === false && result.wrote === false && /bids/.test(result.error) && result.before.bidCount === 2 && noRevise(calls));
+  }});
+  harness({ sku: '1830-G5', returnPolicyId: '999', dryRun: false }, { done: function(err, result, calls){
+    test('a policy that is not on the account is not applied', !err && result.ok === false && result.wrote === false && /not on this eBay account/.test(result.error) && noRevise(calls) && calls.some(function(c){ return c.kind === 'policies'; }));
+  }});
+  harness({ sku: '1830-G5', returnPolicyId: THIRTY, dryRun: false }, { done: function(err, result, calls){
+    test('a listing already on that policy is not revised', !err && result.ok === false && result.wrote === false && /already on that return policy/.test(result.error) && result.before.returnPolicyId === THIRTY && result.after.returnPolicyId === THIRTY && noRevise(calls));
+  }});
+  harness({ sku: '1830-G5', returnPolicyId: NO_RETURNS, dryRun: false }, {
+    revise: function(xml, call, cb){ cb(null, 200, '<Ack>Failure</Ack><Errors><LongMessage>Return profile rejected.</LongMessage></Errors>'); },
+    done: function(err, result, calls){
+      test('a rejected revise is not reported as written', !err && result.ok === false && result.wrote === false && /Return profile rejected/.test(result.error) && calls.filter(function(c){ return c.kind === 'revise'; }).length === 1);
+    }
+  });
+  harness({}, { done: function(err, result, calls){
+    test('a request with no listing is refused before eBay', !err && result.ok === false && result.wrote === false && result.dryRun === true && /sku or an itemId/.test(result.error) && calls.length === 0);
+  }});
+  harness({ sku: '1830-G5', dryRun: false }, { done: function(err, result, calls){
+    test('a missing policy id does not write', !err && result.ok === false && /returnPolicyId/.test(result.error) && calls.length === 0);
+  }});
+  test('a string false does not count as a write', returns.readRequest({ sku: '1', returnPolicyId: '5', dryRun: 'false' }).dryRun === true && returns.readRequest({ sku: '1', itemId: '800741233759', returnPolicyId: '5', dryRun: false }).dryRun === false);
 })();
 
 section('SYNTAX CHECK');
