@@ -1496,6 +1496,21 @@ test('Box: badge prefers selected_box (/api/listings page)', has('var autoBox = 
 
     // Too large for every stock box -> null, caller falls back to calculateShippingTier's box.
     test('(box) nothing fits -> null, never throws', B(500, { item_length: 40, item_width: 30, item_height: 30 }) === null);
+
+    var fitCode = 'var selectBestBox = box.pick;\n' + ex('boxVolumeOf') + '\n' + ex('tierBoxForOz') + '\n' + ex('boxFitWarning') + '\n' + ex('applyMeasuredBox') + '\n' + ex('listingPhotosFromIntake') + '\n' + ex('intakeBlockReason') + '\nbox.warn = boxFitWarning; box.apply = applyMeasuredBox; box.block = intakeBlockReason; box.shots = listingPhotosFromIntake;';
+    eval(fitCode);
+    var light = box.warn({ lbs: 2, oz: 0 });
+    test('a 2 lb item with no size would have shipped in the 15x12x10 weight-band box', light.ok === false && light.box === '15x12x10' && /15x12x10/.test(light.warning));
+    var sized = box.warn({ lbs: 2, oz: 0, length: 6, width: 4, height: 2 });
+    test('the same 2 lb item with a size gets the smallest box that fits', sized.ok === true && sized.box === '12x8x6' && sized.warning === '');
+    var tooBig = box.warn({ lbs: 2, oz: 0, length: 6, width: 4, height: 2, box: '15x12x10' });
+    test('typing the big box when a smaller one fits is flagged', tooBig.ok === false && /12x8x6/.test(tooBig.warning));
+    var tier = { rawLbs: 2, rawOz: 0, finalLbs: 3, finalOz: 0, boxSize: '15x12x10' };
+    var applied = box.apply(tier, { length: 6, width: 4, height: 2 });
+    test('a measured size replaces the weight-band box on the tier', applied && tier.boxSize === '12x8x6' && tier.measured_box === true);
+    test('the scale shot does not count toward the 5 listing photos', box.shots(6) === 5 && box.shots(5) === 4);
+    test('intake blocks short photos, a missing weight, and the big default box', /5 photos/.test(box.block({ photos: 5, lbs: 2 })) && /weight/.test(box.block({ photos: 6 })) && /15x12x10/.test(box.block({ photos: 6, lbs: 2 })) && box.block({ photos: 6, lbs: 2, length: 6, width: 4, height: 2 }) === '' && box.block({ photos: 6, lbs: 2, boxConfirmed: true }) === '');
+    test('intake checks and the on-phone photo look are wired', has('function photoLook(canvas){') && has('Retake it now, while the item is in front of you.') && has('v.item_length = spokenSize.length') && has('meta.intake_weight'));
   } catch(e){
     test('selectBestBox functional eval', false);
     console.log('    ERROR:', e.message);
