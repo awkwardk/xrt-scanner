@@ -885,7 +885,7 @@ test('prompt separates 2-pack and a couple from quantity', has('2-pack') && has(
 test('lot price fields are in the JSON schema', has('"lot_comp_median":0') && has('"unit_median_price":0'));
 test('review page shows the lot price note', has('Price note:') && has('listing.price_note'));
 test('buildCassiniTitle helper',       has('function buildCassiniTitle('));
-test('voice grade->condition map',     has('var map = { A:1000, B:3000, C:5000, D:7000 };'));
+test('voice grade->condition map',     has('var map = { A:1000, B:3000, C:3000, D:7000 };'));
 test('voice parts/repair rule',        has("if(out.grade === 'D') out.parts_repair = true;") && has("return 'For Parts or Repair';"));
 test('voice reuses shipping tier',     has('tier = calculateShippingTier(p.weight_lbs || 0, p.weight_oz || 0, sku)'));
 test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPolicyId)'));
@@ -938,7 +938,7 @@ test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPoli
 
     test('(voice) condition A=1000',       C('A', false) === 1000);
     test('(voice) condition B=3000',       C('B', false) === 3000);
-    test('(voice) condition C=5000',       C('C', false) === 5000);
+    test('(voice) condition C=3000',       C('C', false) === 3000);
     test('(voice) condition D=7000',       C('D', false) === 7000);
     test('(voice) parts forces 7000',      C('B', true) === 7000);
 
@@ -2692,7 +2692,7 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   chosenNos.meta.grade = 'C';
   chosenNos.meta.grade_explicit = true;
   chosenNos.meta.notes = 'factory sealed, box has wear';
-  test('an explicit used grade wins over NOS, and untested wording still comes out', cond.applyRecord(chosenNos).id === 5000 && !cond.hasUntestedWording(blob(chosenNos.listing)) && /\bSealed\b/.test(chosenNos.listing.title));
+  test('an explicit used grade wins over NOS, and untested wording still comes out', cond.applyRecord(chosenNos).id === 3000 && chosenNos.listing.condition_id === 3000 && !cond.hasUntestedWording(blob(chosenNos.listing)) && /\bSealed\b/.test(chosenNos.listing.title));
 
   test('unopened is New and unsealed is New other', cond.resolveCondition({ notes: 'unopened' }).id === 1000 && cond.resolveCondition({ notes: 'unsealed' }).id === 1500);
   test('box damage is kept and does not downgrade a sealed item', (function(){
@@ -2790,6 +2790,23 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   test('the generic category blocks until someone confirms it', /generic/.test(cond.genericCategoryBlock({ ebay_category_id: 183446 })) && cond.genericCategoryBlock({ ebay_category_id: 183446, category_confirmed: true }) === '' && cond.genericCategoryBlock({ ebay_category_id: 14981 }) === '' && /not set yet/.test(cond.categoryNotice({ listing: {} })));
   test('publish refuses a defaulted condition before it can rewrite the record', has('conditionPolicy.publishBlockReasons(record)') && has('Cannot list — fix these first:') && has("Pick an eBay condition before submitting.") && has('Pick a grade before submitting.') && has('the category is still the generic Other Consumer Electronics fallback'));
   test('voice intake sends the tapped condition', has('condition_id:voiceConditionId') && has("id='vCond1000'") && has("id='vCond1500'") && has("id='vCond3000'") && has("id='vCond7000'"));
+  test('voice blockers stay with Create Listing', has("id='vBlockList'") && has('function voiceSubmitTap()') && has('function voiceGoToBlock(') && has("onclick='voiceSubmitTap()'"));
+  test('classic New Item offers the same four conditions', has('id=\\"ebay1000\\"') && has('id=\\"ebay1500\\"') && has('id=\\"ebay3000\\"') && has('id=\\"ebay7000\\"') && has('function selectEbayCondition(id)') && has('condition_id:currentItem.condition_id') && !has('eBay: Used.</div>'));
+  var gradeC = { listing: { title: 'Widget', condition_box: 'Works. Heavy wear.', condition_id: 5000 }, meta: { grade: 'C', grade_explicit: true, notes: 'works, heavy wear' } };
+  test('grade C saves Used 3000, not 5000', cond.applyRecord(gradeC).id === 3000 && gradeC.listing.condition_id === 3000 && gradeC.condition_id === 3000);
+  var oddOverride = { listing: { title: 'Widget', condition_id: 5000 }, meta: { grade: 'C', grade_explicit: true, notes: '' }, condition_override: { id: 5000 } };
+  test('a saved 5000 is rewritten to Used 3000', cond.applyRecord(oddOverride).id === 3000 && oddOverride.listing.condition_id === 3000 && oddOverride.condition_override.id === 3000);
+  test('nothing outside the four conditions can be stored', [1000, 1500, 3000, 7000].every(function(id){ return cond.kendallConditionId(id) === id; }) && cond.kendallConditionId(5000) === 3000 && cond.kendallConditionId(4000) === 3000 && cond.kendallConditionId(6000) === 3000 && cond.kendallConditionId(2500) === 3000 && cond.kendallConditionId(2000) === 3000 && cond.kendallConditionId(1750) === 1500 && cond.kendallConditionId(9999) === 0 && cond.parseIntakeCondition(5000) === 0 && cond.parseIntakeCondition(2500) === 0 && cond.parseIntakeCondition(1500) === 1500);
+  var stamped5000 = { listing: { title: 'Widget' }, meta: {} };
+  cond.stampChosenCondition(stamped5000, 5000, 'test');
+  test('stamping 5000 stores Used 3000', stamped5000.listing.condition_id === 3000 && stamped5000.condition_override.id === 3000);
+  var published5000 = cond.publishConditionId({ id: 5000, source: 'explicit_grade' }, ['5000', '6000'], 'C', false, function(){ return 5000; });
+  test('publish never sends 5000 even when the category list prefers it', published5000.id === 3000);
+  var catPick = (new Function(exFn('conditionIdForCategory') + '\n' + exFn('pickValidCondition') + '\nreturn { cat: conditionIdForCategory, pick: pickValidCondition };'))();
+  test('grade C stays 3000 when the category only advertises 5000', catPick.cat('C', '14981', false, ['5000', '6000']) === 3000 && catPick.pick('C', false, ['5000']) === 3000 && catPick.cat('A', null, false, ['5000']) === 1000 && catPick.cat('D', null, true, ['5000', '3000']) === 7000);
+  var openBox = { listing: { title: 'Sealed Widget', condition_id: 1000 }, meta: { grade: 'A', grade_explicit: true, notes: 'factory sealed', intake_condition_id: 1500 } };
+  cond.applyRecord(openBox);
+  test('an explicit Open box choice is 1500', cond.stampChosenCondition(openBox, 1500, 'processor').listing.condition_id === 1500);
 })();
 
 section('SEALED LISTING FIX — preview, approval, SKU prefix');
