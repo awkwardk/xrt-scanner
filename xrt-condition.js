@@ -17,6 +17,9 @@ var CONDITION_NAMES = {
   5000: 'Used',
   7000: 'For parts or not working'
 };
+// Seller business policies. 7000 and grade D are always AS IS, no returns.
+var RETURN_PROFILE_NO_RETURNS = '272360861015';
+var RETURN_PROFILE_30_DAY = '272360797015';
 var LOW_VALUE_WORDS = {
   used: 1, good: 1, fair: 1, the: 1, a: 1, an: 1, and: 1, with: 1, for: 1,
   item: 1, electronics: 1, unit: 1, see: 1, photos: 1, w: 1
@@ -46,6 +49,14 @@ function gradeConditionId(grade, partsRepair){
   return GRADE_CONDITION[g] || null;
 }
 
+function returnProfileIdFor(condId, grade){
+  var id = parseInt(condId, 10);
+  if(id === 7000 || String(grade || '').toUpperCase() === 'D') return RETURN_PROFILE_NO_RETURNS;
+  return RETURN_PROFILE_30_DAY;
+}
+function returnPolicyLabel(condId, grade){
+  return returnProfileIdFor(condId, grade) === RETURN_PROFILE_NO_RETURNS ? 'No returns (As Is)' : 'Free 30 day returns';
+}
 function conditionName(id){
   return CONDITION_NAMES[id] || ('Condition ' + id);
 }
@@ -648,6 +659,10 @@ function runReadOnlyLookup(queries, options, callback){
 module.exports = {
   XRT_EBAY_ACCOUNT: XRT_EBAY_ACCOUNT,
   LOOKUP_MAX: LOOKUP_MAX,
+  RETURN_PROFILE_NO_RETURNS: RETURN_PROFILE_NO_RETURNS,
+  RETURN_PROFILE_30_DAY: RETURN_PROFILE_30_DAY,
+  returnProfileIdFor: returnProfileIdFor,
+  returnPolicyLabel: returnPolicyLabel,
   classifyNotes: classifyNotes,
   conditionChoiceLabel: conditionChoiceLabel,
   textIndicatesParts: textIndicatesParts,

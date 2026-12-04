@@ -2224,7 +2224,7 @@ function applyApprovedConditionFixes(body, callback){
   }, { hold: true });
   function sendRevise(token, row, triedFixed, done){
     var call = triedFixed ? 'ReviseFixedPriceItem' : 'ReviseItem';
-    var xml = conditionFix.reviseXml(call, row.itemId, row.proposed);
+    var xml = conditionFix.reviseXml(call, row.itemId, row.proposed, row.current);
     ebayTradingCall(call, xml, token, function(callErr, status, resp){
       var ack = (String(resp || '').match(/<Ack>([^<]*)<\/Ack>/) || [])[1] || '';
       var ok = !callErr && (ack === 'Success' || ack === 'Warning');
@@ -9579,10 +9579,14 @@ function buildAddItemXml(record, opts){
     : '';
   // Business policies (SellerProfiles) when available — required when the seller has
   // opted into business policies (error 21919456). Otherwise use legacy shipping/return.
-  // FIX 2: return policy by grade — Grade D = AS IS No Returns, all others = Free 30 Day Returns
+  // The profile follows the ConditionID this request submits (condId), which is also
+  // what an override arrives as. 7000 and grade D use RETURN_PROFILE_NO_RETURNS
+  // (272360861015, AS IS No Returns). Every other condition uses RETURN_PROFILE_30_DAY
+  // (272360797015, Free 30 Day Returns). List, Schedule, duplicate-SKU revise, and
+  // the refresh poster all build their XML here.
   var gradeVal = String(record.grade || listing.grade || meta.grade || '').toUpperCase();
-  var returnId = (gradeVal === 'D') ? '272360861015' : '272360797015';
-  console.log('[EBAY] SKU ' + sku + ' grade ' + (gradeVal || '?') + ' → return policy ' + returnId);
+  var returnId = require('./xrt-condition').returnProfileIdFor(condId, gradeVal);
+  console.log('[EBAY] SKU ' + sku + ' condition ' + condId + ' grade ' + (gradeVal || '?') + ' → return policy ' + returnId);
   var policies = opts.policies;
   var shippingBlock;
   if(policies && policies.fulfillment_id && policies.payment_id && policies.return_id){
@@ -9610,6 +9614,8 @@ function buildAddItemXml(record, opts){
       + '</ShippingServiceOptions>'
       + '</ShippingDetails>'
       + '<ShipToLocations>US</ShipToLocations>'
+      // Legacy accounts with no business policies. 7000 (and grade D) stay
+      // ReturnsNotAccepted. Other conditions keep that same option.
       + '<ReturnPolicy><ReturnsAcceptedOption>ReturnsNotAccepted</ReturnsAcceptedOption></ReturnPolicy>';
   }
   // Revise an existing listing (duplicate-SKU recovery) vs. create a new one
@@ -10751,6 +10757,37 @@ function renderListingBadges(sku, listing){
   return '<div style="padding:8px 16px;background:#fff;border-bottom:1px solid #eee;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">' + checkerBadge + conflictBadge + specBadge + '</div>' + gateBar + cpan + span;
 }
 
+// Condition id buildAddItemXml will submit: the publish decision (same value List
+// passes as opts.conditionId), then a stored condition id, then the grade map.
+function listingSubmittedConditionId(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var grade = record.grade || listing.grade || meta.grade || '';
+  var valid = record.ebay_valid_conditions || [];
+  var forced = null;
+  try {
+    var picked = resolvePublishCondition(record, valid);
+    if(picked && parseInt(picked.id, 10) > 0) forced = parseInt(picked.id, 10);
+  } catch(e){}
+  var storedCond = parseInt(listing.condition_id || record.condition_id || meta.condition_id, 10);
+  if(!(storedCond > 0)) storedCond = null;
+  var mapped = null;
+  try {
+    mapped = conditionIdForCategory(grade, listing.category_id || record.ebay_category_id, !!(listing.parts_repair || record.partsRepair), valid);
+  } catch(e2){ mapped = null; }
+  return forced || storedCond || mapped || 3000;
+}
+function listingReturnPolicyHtml(record, skuStr){
+  record = record || {};
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var grade = record.grade || listing.grade || meta.grade || '';
+  var label = conditionPolicy.returnPolicyLabel(listingSubmittedConditionId(record), grade);
+  var id = String(skuStr == null ? '' : skuStr).replace(/[^A-Za-z0-9_-]/g, '');
+  return '<div id="returns_' + id + '" style="display:block;width:100%;max-width:100%;box-sizing:border-box;font-size:16px;line-height:1.45;margin:0 0 12px;overflow-wrap:anywhere;word-break:break-word;">Returns: ' + label + '</div>';
+}
+
 // ── DUAL PIPELINE (ADDITIVE): render a shared header + two pipeline cards for one SKU ──
 // Gemini card (teal/blue accent) and Sonnet card (purple accent) side by side, each with a
 // checker badge/report, per-pipeline title/price editing, Regenerate, and List on eBay. The
@@ -10903,7 +10940,8 @@ function buildDualCardHtml(r, i, colors, ebayStat){
         + '<span onclick="cancelRegenPipe(\'' + skuStr + '\',\'' + pl + '\')" style="color:#1565c0;font-size:13px;cursor:pointer;text-decoration:underline;">Cancel</span>'
         + '<span id="regmsg_' + pl + '_' + skuStr + '" style="font-weight:bold;font-size:12.5px;"></span>'
         + '</div></div>'
-        + '<div style="font-size:12px;color:#555;"><b>Condition:</b> ' + esc(cond) + '</div>'
+        + '<div style="font-size:16px;line-height:1.45;color:#555;overflow-wrap:anywhere;word-break:break-word;"><b>Condition:</b> ' + esc(cond) + '</div>'
+        + listingReturnPolicyHtml(r, pl + '_' + skuStr)
         + '<textarea id="t_' + pl + '_' + skuStr + '" style="display:none;">' + esc(title) + '</textarea>'
         + '<textarea id="c_' + pl + '_' + skuStr + '" style="display:none;">' + esc(cond) + '</textarea>'
         + '<textarea id="h_' + pl + '_' + skuStr + '" style="display:none;">' + esc(desc) + '</textarea>'
@@ -11212,6 +11250,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
         +'</div>'
       +'</div>'
       +'<textarea id="t_'+skuStr+'" style="display:none;">'+rawTitle+'</textarea>'
+      +listingReturnPolicyHtml(r, skuStr)
       +'<details style="margin-bottom:12px;border:1px solid #ddd;border-radius:6px;background:#fafafa;">'
         +'<summary style="cursor:pointer;padding:8px 12px;font-size:12.5px;font-weight:bold;color:#444;">Description &amp; Condition</summary>'
         +'<div style="padding:2px 12px 12px;">'
