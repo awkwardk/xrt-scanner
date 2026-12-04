@@ -3145,7 +3145,18 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   test('a named photo check can say whether pictures are hosted on eBay', hostPlan[0].pictures.kind === 'private-app-url' && hostPlan[0].pictures.count === 2 && hostPlan[0].pictures.hosted === 0 && ops.classifyEbayPictures('<PictureDetails><PictureURL>https://i.ebayimg.com/images/g/abc/s-l1600.jpg</PictureURL></PictureDetails>').kind === 'ebay-hosted');
   var photoPage = content.slice(content.indexOf("pathOnly === '/photo-check'"), content.indexOf("pathOnly === '/ship-check'"));
   test('the photo page is sent immediately and the phone check uses the login', photoPage.indexOf('photoCheckPageHtml') > 0 && photoPage.indexOf('pullPhotoCheck') < 0 && photoPage.indexOf('planNamedPhotoRepair') < 0 && has("pathOnly === '/api/photo-check'") && !access.isPublicPath('GET', '/api/photo-check') && access.isPublicPath('GET', '/api/ops/photo-check'));
-  test('the report request asks for a gzipped TSV', ops.reportTaskBody(Date.parse('2026-12-03T12:00:00Z')).reportFormat === 'TSV_GZIP');
+  var reportBody = ops.reportTaskBody(Date.parse('2026-12-03T12:00:00Z'));
+  test('the report request asks for a gzipped TSV', reportBody.reportFormat === 'TSV_GZIP');
+  test('the report asks for CPS and CPC metrics and the listing title', reportBody.metricKeys.indexOf('ad_fees') >= 0 && reportBody.metricKeys.indexOf('sale_amount') >= 0 && reportBody.metricKeys.indexOf('cpc_ad_fees_listingsite_currency') >= 0 && reportBody.metricKeys.indexOf('cpc_sale_amount_listingsite_currency') >= 0 && reportBody.fundingModels.indexOf('COST_PER_SALE') >= 0 && reportBody.fundingModels.indexOf('COST_PER_CLICK') >= 0 && JSON.stringify(reportBody.dimensions).indexOf('listing_title') >= 0 && reportBody.metricKeys.indexOf('ad_rate') < 0);
+  var cpcText = '"listing_id"\t"Listing Title"\t"cpc_ad_fees_listingsite_currency"\t"cpc_sale_amount_listingsite_currency"\n"2002"\t"Switch"\t"$266.59"\t"USD 10.00"\n';
+  var cpcRows = ops.parseReportTsv(cpcText);
+  test('CPC columns and dollar amounts are read', cpcRows.length === 1 && cpcRows[0].itemId === '2002' && cpcRows[0].title === 'Switch' && cpcRows[0].ad_fees === 266.59 && cpcRows[0].attributed_sales === 10 && cpcRows[0].ad_rate == null && cpcRows.headers.join(',').indexOf('cpc_ad_fees_listingsite_currency') >= 0);
+  var cpcAdvice = ops.suggestAdChanges(cpcRows);
+  test('a missing ad rate is not treated as zero', cpcAdvice[0].current_rate == null && cpcAdvice[0].suggested_rate == null && cpcAdvice[0].text.indexOf('Check the rate in Seller Hub.') >= 0 && cpcAdvice[0].text.indexOf('0%') < 0 && cpcAdvice[0].apply === false);
+  var zeroAdvice = ops.suggestAdChanges([{ itemId: '1', title: 'A', ad_fees: 0, attributed_sales: 0, ad_rate: null }, { itemId: '2', title: 'B', ad_fees: '$0.00', attributed_sales: '0', ad_rate: '' }]);
+  test('all-zero rows say the numbers did not come through', zeroAdvice.length === 2 && zeroAdvice[0].text === 'The numbers did not come through from eBay' && zeroAdvice[1].text.indexOf('No change suggested') < 0);
+  var knownRate = ops.suggestAdChanges([{ itemId: '9', title: 'Lamp', ad_fees: 40, attributed_sales: 100, ad_rate: 10 }]);
+  test('a known rate can still be lowered', knownRate[0].current_rate === 10 && knownRate[0].suggested_rate === 8 && knownRate[0].text.indexOf('8%') >= 0);
   var gz = zlib.gzipSync(Buffer.from('listing_id\ttitle\tad_fees\tsale_amount\n1001\tMonitor\t1\t4\n'));
   test('a gzipped report is unpacked before it is read', ops.decodeReportBody(gz).indexOf('listing_id') === 0 && ops.parseReportTsv(ops.decodeReportBody(gz))[0].itemId === '1001');
   function promoClient(mode){
@@ -3207,6 +3218,34 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   });
   var page = ops.promotedPageHtml({ pending: true, note: 'eBay is still preparing the report.' }, 'staff', '');
   test('the refresh button shows progress and a failure', page.indexOf('id="promoBtn"') > 0 && page.indexOf('Asking eBay for the report...') > 0 && page.indexOf('Could not reach the server. Try again.') > 0 && page.indexOf('eBay did not start a report.') > 0 && page.indexOf('btn.disabled=true') > 0);
+  var stamped = ops.promotedPageHtml({
+    reportAt: '2026-12-03T23:34:55.000Z',
+    dateFrom: '2026-11-26T23:34:55.000Z',
+    dateTo: '2026-12-03T23:34:55.000Z',
+    numbersMissing: true,
+    suggestions: [{ title: 'Switch', text: 'The numbers did not come through from eBay', ad_fees: 0, attributed_sales: 0 }]
+  }, 'staff', '');
+  test('the promoted page names the report time in Pacific time', stamped.indexOf('Report from Dec 3, 2026, 3:34 PM PT') > 0 && stamped.indexOf('Nov 26, 2026 through Dec 3, 2026') > 0 && stamped.indexOf('The numbers did not come through from eBay') > 0 && stamped.indexOf('No change suggested') < 0);
+  var building = ops.promotedPageHtml({
+    pending: true,
+    previous: true,
+    reportAt: '2026-12-03T23:34:55.000Z',
+    suggestions: [{ title: 'Old lamp', text: 'Check the rate in Seller Hub.', ad_fees: 1, attributed_sales: 2 }]
+  }, 'staff', '');
+  test('a report still building labels the previous rows', building.indexOf('eBay is still preparing the report') > 0 && building.indexOf('previous report') > 0 && building.indexOf('Report from Dec 3, 2026, 3:34 PM PT') > 0 && building.indexOf('Old lamp') > 0);
+  var promoLogs = [];
+  var promoLog = console.log;
+  console.log = function(){
+    promoLogs.push(Array.prototype.slice.call(arguments).join(' '));
+    promoLog.apply(console, arguments);
+  };
+  try {
+    ops.pullPromoted(promoClient('gzip'), null, now, function(){});
+    ops.pullPromoted({ rest: function(spec, done){ done(new Error('socket down')); } }, null, now, function(){});
+  } finally {
+    console.log = promoLog;
+  }
+  test('promoted refresh logs the task, the headers, the row count, and errors', promoLogs.some(function(line){ return line.indexOf('[PROMOTED] refresh start') === 0; }) && promoLogs.some(function(line){ return line.indexOf('[PROMOTED] task NEW status SUCCESS') >= 0; }) && promoLogs.some(function(line){ return line.indexOf('[PROMOTED] rows 1 headers') >= 0 && line.indexOf('ad_fees') >= 0; }) && promoLogs.some(function(line){ return line.indexOf('[PROMOTED] error socket down') >= 0; }));
   var promoRoute = content.slice(content.indexOf("pathOnly === '/promoted'"), content.indexOf("pathOnly === '/api/promoted/refresh'") + 900);
   test('the page and the button use the saved report task', promoRoute.indexOf('create: false') > 0 && promoRoute.indexOf('pullPromoted(client, savedPromo') > 0 && promoRoute.indexOf('pullPromoted(client, promo,') > 0 && promoRoute.indexOf('pullPromoted(client, null') < 0 && promoRoute.indexOf('eBay did not start a report.') > 0);
 })();

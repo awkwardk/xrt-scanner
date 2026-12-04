@@ -442,15 +442,30 @@ function ordersSince(orders, since){
 function reportTaskBody(now){
   var end = new Date(now || Date.now());
   var start = new Date(end.getTime() - 7 * 86400000);
+  // LISTING_PERFORMANCE_REPORT does not include the ad rate. CPS metrics are
+  // ad_fees and sale_amount. Priority (CPC) campaigns use the cpc_* columns.
+  // listing_title is an annotation on listing_id, not a metric.
   return {
     reportType: 'LISTING_PERFORMANCE_REPORT',
     marketplaceId: 'EBAY_US',
     dateFrom: start.toISOString(),
     dateTo: end.toISOString(),
-    dimensions: [{ dimensionKey: 'listing_id' }, { dimensionKey: 'campaign_id' }],
-    metricKeys: ['impressions', 'clicks', 'ad_fees', 'sales', 'sale_amount'],
+    fundingModels: ['COST_PER_SALE', 'COST_PER_CLICK'],
+    dimensions: [
+      { dimensionKey: 'listing_id', annotationKeys: ['listing_title'] },
+      { dimensionKey: 'campaign_id' }
+    ],
+    metricKeys: [
+      'impressions', 'clicks', 'ad_fees', 'sales', 'sale_amount', 'ctr', 'avg_cost_per_sale',
+      'cpc_impressions', 'cpc_clicks', 'cpc_ctr', 'cpc_attributed_sales',
+      'cpc_ad_fees_listingsite_currency', 'cpc_ad_fees_payout_currency',
+      'cpc_sale_amount_listingsite_currency', 'cpc_sale_amount_payout_currency'
+    ],
     reportFormat: 'TSV_GZIP'
   };
+}
+function promotedLog(msg){
+  console.log('[PROMOTED] ' + msg);
 }
 function decodeReportBody(body){
   var buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body == null ? '' : body), 'utf8');
@@ -466,44 +481,125 @@ function promotedTaskFresh(saved, now){
   var age = (now || Date.now()) - at;
   return age >= 0 && age <= 2 * 60 * 60 * 1000;
 }
+function unquoteField(raw){
+  var s = String(raw == null ? '' : raw).trim();
+  if(s.charCodeAt(0) === 0xfeff) s = s.slice(1);
+  if(s.length >= 2 && s.charAt(0) === '"' && s.charAt(s.length - 1) === '"'){
+    s = s.slice(1, -1).replace(/""/g, '"');
+  }
+  return s.trim();
+}
+function headerKey(raw){
+  return unquoteField(raw).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+}
+function reportAmount(raw){
+  if(raw == null) return null;
+  var s = unquoteField(raw);
+  if(!s || s === '--' || /^n\/?a$/i.test(s)) return null;
+  var neg = /^\(.*\)$/.test(s);
+  s = s.replace(/[()]/g, '').replace(/[$£€¥]/g, '').replace(/,/g, '').replace(/[a-zA-Z]/g, '').trim();
+  if(!s || s === '-' || s === '.' || s === '-.' || s === '+') return null;
+  var n = parseFloat(s);
+  if(!isFinite(n)) return null;
+  return neg ? -Math.abs(n) : n;
+}
+function sumReportAmounts(row, names){
+  var any = false;
+  var sum = 0;
+  names.forEach(function(name){
+    if(!row || row[name] == null || row[name] === '') return;
+    var n = reportAmount(row[name]);
+    if(n == null) return;
+    any = true;
+    sum += n;
+  });
+  return any ? sum : null;
+}
 function parseReportTsv(text){
   var lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(function(line){ return line.trim(); });
-  if(lines.length < 2) return [];
-  var heads = lines[0].split('\t').map(function(h){ return h.trim().toLowerCase().replace(/\s+/g, '_'); });
+  var rows = [];
+  if(lines.length < 1){ rows.headers = []; return rows; }
+  var heads = lines[0].split('\t').map(headerKey);
+  if(lines.length < 2){ rows.headers = heads; return rows; }
   function pick(row, names){
-    for(var i = 0; i < names.length; i++){ if(row[names[i]] != null && row[names[i]] !== '') return row[names[i]]; }
+    for(var i = 0; i < names.length; i++){
+      if(row[names[i]] != null && row[names[i]] !== '') return row[names[i]];
+    }
     return '';
   }
-  return lines.slice(1).map(function(line){
+  lines.slice(1).forEach(function(line){
     var cols = line.split('\t');
     var row = {};
-    heads.forEach(function(h, i){ row[h] = cols[i] || ''; });
-    return {
+    heads.forEach(function(h, i){ if(h) row[h] = unquoteField(cols[i] || ''); });
+    var rateRaw = pick(row, ['ad_rate']);
+    var rate = rateRaw === '' ? null : reportAmount(rateRaw);
+    var parsed = {
       itemId: pick(row, ['listing_id', 'item_id', 'listingid']),
       title: pick(row, ['listing_title', 'title', 'campaign_name']),
-      ad_fees: pick(row, ['ad_fees', 'spend', 'ad_fee']) || 0,
-      attributed_sales: pick(row, ['sale_amount', 'sales', 'attributed_sales']) || 0,
-      clicks: pick(row, ['clicks']) || 0,
-      impressions: pick(row, ['impressions']) || 0,
-      ad_rate: pick(row, ['ad_rate', 'avg_cost_per_sale']) || 0
+      ad_fees: sumReportAmounts(row, ['cpc_ad_fees_listingsite_currency', 'cpc_ad_fees_payout_currency', 'ad_fees', 'ad_fee', 'spend']),
+      attributed_sales: sumReportAmounts(row, ['cpc_sale_amount_listingsite_currency', 'cpc_sale_amount_payout_currency', 'sale_amount', 'attributed_sales']),
+      clicks: sumReportAmounts(row, ['cpc_clicks', 'clicks']),
+      impressions: sumReportAmounts(row, ['cpc_impressions', 'impressions']),
+      ad_rate: rate
     };
-  }).filter(function(row){ return row.itemId || row.title; });
+    if(parsed.itemId || parsed.title) rows.push(parsed);
+  });
+  rows.headers = heads;
+  return rows;
 }
+function amountOrNull(value){
+  if(value == null || value === '') return null;
+  if(typeof value === 'number') return isFinite(value) ? value : null;
+  return reportAmount(value);
+}
+function knownRate(row){
+  if(!row || row.ad_rate == null || row.ad_rate === '') return { known: false, rate: null };
+  var n = typeof row.ad_rate === 'number' ? row.ad_rate : reportAmount(row.ad_rate);
+  if(n == null || !isFinite(n)) return { known: false, rate: null };
+  return { known: true, rate: Math.abs(n) };
+}
+var PROMOTED_NUMBERS_MISSING = 'The numbers did not come through from eBay';
 function suggestAdChanges(rows){
-  return (rows || []).map(function(row){
-    var spend = Math.abs(moneyValue(row.ad_fees));
-    var sales = Math.abs(moneyValue(row.attributed_sales));
-    var rate = Math.abs(parseFloat(row.ad_rate) || 0);
-    var next = rate;
-    var text = 'No change suggested. Leave the rate as it is in Seller Hub.';
-    if(sales <= 0 && spend >= 5){
-      next = 0;
-      text = 'This promoted item spent $' + moneyText(spend) + ' and has not sold. Consider pausing it in Seller Hub.';
-    } else if(sales > 0 && spend / sales >= 0.3){
-      next = rate > 2 ? Math.round((rate - 2) * 10) / 10 : rate;
-      text = 'Ad fees are high next to the sales they brought. A rate to try yourself in Seller Hub: ' + next + '%.';
-    } else if(sales > 0 && spend / sales < 0.1){
-      text = 'This one is paying for itself. No change suggested.';
+  var list = rows || [];
+  var anyMoney = false;
+  list.forEach(function(row){
+    var fee = amountOrNull(row && row.ad_fees);
+    var sales = amountOrNull(row && row.attributed_sales);
+    if((fee != null && fee !== 0) || (sales != null && sales !== 0)) anyMoney = true;
+  });
+  var blank = list.length > 0 && !anyMoney;
+  return list.map(function(row){
+    row = row || {};
+    var fee = amountOrNull(row.ad_fees);
+    var sale = amountOrNull(row.attributed_sales);
+    var spend = Math.abs(fee == null ? 0 : fee);
+    var sales = Math.abs(sale == null ? 0 : sale);
+    var rateInfo = knownRate(row);
+    var rate = rateInfo.known ? rateInfo.rate : null;
+    var next = null;
+    var text = 'Check the rate in Seller Hub.';
+    if(blank){
+      text = PROMOTED_NUMBERS_MISSING;
+    } else if(!rateInfo.known){
+      if(sales <= 0 && spend >= 5){
+        text = 'This promoted item spent $' + moneyText(spend) + ' and has not sold. Consider pausing it in Seller Hub. Check the rate in Seller Hub.';
+      } else if(sales > 0 && spend / sales >= 0.3){
+        text = 'Ad fees are high next to the sales they brought. Check the rate in Seller Hub.';
+      } else if(sales > 0 && spend / sales < 0.1){
+        text = 'This one is paying for itself. Check the rate in Seller Hub.';
+      }
+    } else {
+      next = rate;
+      text = 'No change suggested. Leave the rate as it is in Seller Hub.';
+      if(sales <= 0 && spend >= 5){
+        next = 0;
+        text = 'This promoted item spent $' + moneyText(spend) + ' and has not sold. Consider pausing it in Seller Hub.';
+      } else if(sales > 0 && spend / sales >= 0.3){
+        next = rate > 2 ? Math.round((rate - 2) * 10) / 10 : rate;
+        text = 'Ad fees are high next to the sales they brought. A rate to try yourself in Seller Hub: ' + next + '%.';
+      } else if(sales > 0 && spend / sales < 0.1){
+        text = 'This one is paying for itself. No change suggested.';
+      }
     }
     return {
       itemId: row.itemId || '',
@@ -518,6 +614,29 @@ function suggestAdChanges(rows){
       apply: false
     };
   });
+}
+function pacificParts(iso){
+  var d = new Date(iso || '');
+  if(isNaN(d.getTime())) return null;
+  var bag = {};
+  new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    month: 'short', day: 'numeric', year: 'numeric',
+    hour: 'numeric', minute: '2-digit', hour12: true
+  }).formatToParts(d).forEach(function(part){
+    if(part.type !== 'literal') bag[part.type] = part.value;
+  });
+  return bag;
+}
+function promotedReportWhen(iso){
+  var p = pacificParts(iso);
+  if(!p) return '';
+  return p.month + ' ' + p.day + ', ' + p.year + ', ' + p.hour + ':' + p.minute + ' ' + p.dayPeriod + ' PT';
+}
+function promotedReportDay(iso){
+  var p = pacificParts(iso);
+  if(!p) return '';
+  return p.month + ' ' + p.day + ', ' + p.year;
 }
 
 function needsReconnect(status, body){
@@ -991,28 +1110,43 @@ function pullPayoutWeek(client, anchor, environment, cb){
 function pullPromoted(client, saved, now, opts, cb){
   if(typeof opts === 'function'){ cb = opts; opts = {}; }
   opts = opts || {};
+  var startedLog = false;
+  function markStart(){
+    if(startedLog) return;
+    startedLog = true;
+    promotedLog('refresh start');
+  }
   function download(href, taskId){
     var path = href;
     try {
       if(/^https?:\/\//i.test(href)){
         var u = new URL(href);
-        if(!/ebay\.com$/i.test(u.hostname) && !/\.ebay\.com$/i.test(u.hostname)){ cb(new Error('Unexpected report link')); return; }
+        if(!/ebay\.com$/i.test(u.hostname) && !/\.ebay\.com$/i.test(u.hostname)){ promotedLog('error unexpected report link'); cb(new Error('Unexpected report link')); return; }
         path = u.pathname + u.search;
       }
     } catch(e){ cb(e); return; }
     client.rest({ host: 'api.ebay.com', method: 'GET', path: path, raw: true }, function(err, status, body){
-      if(err){ cb(err); return; }
+      if(err){ promotedLog('error ' + (err.message || err)); cb(err); return; }
       var text = decodeReportBody(body);
-      var suggestions = suggestAdChanges(parseReportTsv(text));
-      cb(null, { pending: false, failed: false, started: true, taskId: taskId, suggestions: suggestions, apply: false });
+      var parsed = parseReportTsv(text);
+      var suggestions = suggestAdChanges(parsed);
+      var missing = suggestions.length > 0 && suggestions.every(function(row){ return row.text === PROMOTED_NUMBERS_MISSING; });
+      promotedLog('rows ' + parsed.length + ' headers ' + (parsed.headers || []).join(','));
+      cb(null, {
+        pending: false, failed: false, started: true, taskId: taskId, suggestions: suggestions, apply: false,
+        numbersMissing: missing, note: missing ? PROMOTED_NUMBERS_MISSING : ''
+      });
     });
   }
   function readTask(taskId){
+    markStart();
     client.rest({ host: 'api.ebay.com', method: 'GET', path: '/sell/marketing/v1/ad_report_task/' + encodeURIComponent(taskId) }, function(err, status, json){
-      if(err){ cb(err); return; }
+      if(err){ promotedLog('error ' + (err.message || err)); cb(err); return; }
       if(needsReconnect(status, json)){ cb(null, { reconnect: true, suggestions: [], pending: false, started: false }); return; }
       var state = String((json && (json.reportTaskStatus || json.status)) || '').toUpperCase();
+      promotedLog('task ' + taskId + ' status ' + (state || 'none'));
       if(state === 'FAILED' || state === 'ERROR' || state === 'EXPIRED'){
+        promotedLog('error report status ' + state);
         cb(null, { pending: false, failed: true, started: true, taskId: taskId, suggestions: [], note: 'eBay could not finish the report. Tap Refresh to ask again.' });
         return;
       }
@@ -1023,12 +1157,13 @@ function pullPromoted(client, saved, now, opts, cb){
     });
   }
   function createTask(){
+    markStart();
     client.rest({ host: 'api.ebay.com', method: 'POST', path: '/sell/marketing/v1/ad_report_task', body: reportTaskBody(now) }, function(err, status, json, headers){
-      if(err){ cb(err); return; }
+      if(err){ promotedLog('error ' + (err.message || err)); cb(err); return; }
       if(needsReconnect(status, json)){ cb(null, { reconnect: true, suggestions: [], pending: false, started: false }); return; }
       var loc = headers && (headers.location || headers.Location);
       var taskId = (json && (json.reportTaskId || json.report_task_id)) || ((String(loc || '').match(/ad_report_task\/([^/?#]+)/) || [])[1] || '');
-      if(!taskId){ cb(null, { pending: false, failed: false, started: false, suggestions: [], note: 'eBay did not start a report.' }); return; }
+      if(!taskId){ promotedLog('error eBay did not start a report'); cb(null, { pending: false, failed: false, started: false, suggestions: [], note: 'eBay did not start a report.' }); return; }
       readTask(decodeURIComponent(taskId));
     });
   }
@@ -1189,16 +1324,25 @@ function payoutsPageHtml(result, role, note){
 }
 function promotedPageHtml(state, role, note){
   state = state || {};
+  var whenIso = state.reportAt || (!state.pending ? state.at : '') || '';
+  var when = promotedReportWhen(whenIso);
+  var fromDay = promotedReportDay(state.dateFrom);
+  var toDay = promotedReportDay(state.dateTo);
   var rows = (state.suggestions || []).map(function(row){
     return '<li style="margin-bottom:10px;"><strong>' + htmlEscape(row.title || row.itemId) + '</strong><br>' + htmlEscape(row.text)
       + '<br>Ad fees $' + moneyText(row.ad_fees) + ' · sales $' + moneyText(row.attributed_sales) + ' · not applied</li>';
   }).join('');
+  var missing = state.numbersMissing || (state.note && String(state.note).indexOf(PROMOTED_NUMBERS_MISSING) >= 0);
   var refresh = '<p><button type="button" id="promoBtn" onclick="refreshPromoted()" style="padding:12px 16px;">Refresh the report</button> <span id="promoMsg"></span></p>'
-    + (state.note ? ('<p>' + htmlEscape(state.note) + '</p>') : '')
+    + (state.note && String(state.note).indexOf(PROMOTED_NUMBERS_MISSING) < 0 ? ('<p>' + htmlEscape(state.note) + '</p>') : '')
     + '<script>function refreshPromoted(){var btn=document.getElementById("promoBtn");var msg=document.getElementById("promoMsg");if(btn)btn.disabled=true;if(msg)msg.textContent="Asking eBay for the report...";fetch("/api/promoted/refresh",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){location.reload();return;}if(msg)msg.textContent=(d&&(d.error||d.note))||"eBay did not start a report.";if(btn)btn.disabled=false;}).catch(function(){if(msg)msg.textContent="Could not reach the server. Try again.";if(btn)btn.disabled=false;});}</script>';
   return pageShell('Promoted listings', role, '<h1>Promoted listings</h1>' + noteBox(note)
     + '<p>Suggestions only. Nothing here changes an ad rate. Kendall changes rates in Seller Hub if he agrees.</p>'
+    + (when ? ('<p id="promoWhen" style="overflow-wrap:anywhere;">Report from ' + htmlEscape(when) + '</p>') : '')
+    + (fromDay && toDay ? ('<p id="promoWindow" style="overflow-wrap:anywhere;">' + htmlEscape(fromDay) + ' through ' + htmlEscape(toDay) + ' (7 days).</p>') : '')
     + (state.pending ? '<p>eBay is still preparing the report. Check again in a few minutes.</p>' : '')
+    + (state.previous && rows ? '<p>These rows are the previous report.</p>' : '')
+    + (missing ? ('<p id="promoNumbers">' + htmlEscape(PROMOTED_NUMBERS_MISSING) + '</p>') : '')
     + refresh + '<ul>' + (rows || '<li>No report yet.</li>') + '</ul>');
 }
 

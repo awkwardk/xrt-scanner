@@ -46,6 +46,24 @@ function seed(dataDir) {
   };
   record.listing.audit.fingerprint = auditFingerprint(record);
   fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(record, null, 2));
+  fs.writeFileSync(path.join(dataDir, 'promoted-report.json'), JSON.stringify({
+    at: '2026-12-03T23:34:55.000Z',
+    reportAt: '2026-12-03T23:34:55.000Z',
+    dateFrom: '2026-11-26T23:34:55.000Z',
+    dateTo: '2026-12-03T23:34:55.000Z',
+    pending: false,
+    previous: false,
+    suggestions: [{
+      itemId: '1001',
+      title: 'Test Widget',
+      ad_fees: 12.5,
+      attributed_sales: 40,
+      current_rate: null,
+      suggested_rate: null,
+      text: 'Check the rate in Seller Hub.',
+      apply: false
+    }]
+  }, null, 2));
   return dataDir;
 }
 
