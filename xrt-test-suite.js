@@ -3250,6 +3250,141 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   test('the page and the button use the saved report task', promoRoute.indexOf('create: false') > 0 && promoRoute.indexOf('pullPromoted(client, savedPromo') > 0 && promoRoute.indexOf('pullPromoted(client, promo,') > 0 && promoRoute.indexOf('pullPromoted(client, null') < 0 && promoRoute.indexOf('eBay did not start a report.') > 0);
 })();
 
+section('EBAY DAILY LIMIT');
+(function(){
+  var usage = require('./xrt-trading-usage');
+  var ops = require('./xrt-seller-ops');
+  var access = require('./xrt-access');
+  usage.resetForTests();
+  var noon = usage.nextPacificMidnight('2026-12-03T20:00:00.000Z');
+  var almost = usage.nextPacificMidnight('2026-12-04T07:59:59.000Z');
+  var exactly = usage.nextPacificMidnight('2026-12-04T08:00:00.000Z');
+  var summer = usage.nextPacificMidnight('2026-07-03T18:00:00.000Z');
+  test('reset time is the next Pacific midnight', noon.toISOString() === '2026-12-04T08:00:00.000Z' && almost.toISOString() === '2026-12-04T08:00:00.000Z' && exactly.toISOString() === '2026-12-05T08:00:00.000Z' && summer.toISOString() === '2026-07-04T07:00:00.000Z' && usage.pacificDay(noon) === '2026-12-04');
+  var limit518 = usage.limitFromXml('<GetItemResponse><Ack>Failure</Ack><Errors><ShortMessage>Call usage limit has been reached.</ShortMessage><ErrorCode>518</ErrorCode></Errors></GetItemResponse>', '2026-12-03T20:00:00.000Z');
+  var limitNew = usage.limitFromXml('<Errors><ErrorCode>21919300</ErrorCode><ShortMessage>Usage limit</ShortMessage></Errors>', '2026-12-03T20:00:00.000Z');
+  test('518 and 21919300 become a usage limit error with the reset time', usage.isUsageLimit(limit518) && limit518.name === 'UsageLimitError' && limit518.code === '518' && limit518.resetAt === '2026-12-04T08:00:00.000Z' && limit518.message === "eBay's daily limit is used up. Try again after 12:00 AM Pacific." && limitNew.code === '21919300' && usage.isUsageLimit(limitNew) && !usage.limitFromXml('<Ack>Success</Ack>'));
+  var logs = [];
+  var realLog = console.log;
+  console.log = function(){ logs.push(Array.prototype.slice.call(arguments).join(' ')); };
+  try {
+    usage.noteCall('GetItem', '2026-12-04T07:00:00.000Z');
+    usage.noteCall('ReviseItem', '2026-12-04T07:30:00.000Z');
+    var beforeRoll = usage.countForDay('2026-12-04T07:30:00.000Z');
+    usage.noteCall('AddItem', '2026-12-04T08:30:00.000Z');
+    var afterRoll = usage.countForDay('2026-12-04T08:30:00.000Z');
+    test('the daily count is Pacific and each call is logged', beforeRoll === 2 && afterRoll === 1 && usage.pacificDay('2026-12-04T07:30:00.000Z') === '2026-12-03' && usage.pacificDay('2026-12-04T08:30:00.000Z') === '2026-12-04' && logs.some(function(line){ return line.indexOf('[TRADING] GetItem') === 0; }) && logs.some(function(line){ return line.indexOf('[TRADING] ReviseItem') === 0; }) && logs.some(function(line){ return line.indexOf('[TRADING] AddItem') === 0; }));
+  } finally {
+    console.log = realLog;
+    usage.resetForTests();
+  }
+  var fetches = 0;
+  var rulesXml = '<GetApiAccessRulesResponse><Ack>Success</Ack>'
+    + '<ApiAccessRule><CallName>ApplicationAggregate</CallName><DailyHardLimit>5000</DailyHardLimit><DailyUsage>4900</DailyUsage></ApiAccessRule>'
+    + '<ApiAccessRule><CallName>ReviseItem</CallName><DailyHardLimit>3000</DailyHardLimit><DailyUsage>2998</DailyUsage></ApiAccessRule>'
+    + '<ApiAccessRule><CallName>AddItem</CallName><DailyHardLimit>1000</DailyHardLimit><DailyUsage>10</DailyUsage></ApiAccessRule>'
+    + '</GetApiAccessRulesResponse>';
+  var now = Date.parse('2026-12-03T20:00:00.000Z');
+  usage.readRules(function(done){ fetches++; done(null, rulesXml); }, now, function(err, rules){
+    test('rules are cached for about five minutes', !err && rules.calls.ApplicationAggregate.remaining === 100 && fetches === 1);
+    usage.readRules(function(done){ fetches++; done(null, rulesXml); }, now + 60 * 1000, function(err2, again){
+      test('a fresh rules read is not repeated inside five minutes', !err2 && again.calls.ReviseItem.remaining === 2 && fetches === 1);
+      usage.readRules(function(done){ fetches++; done(new Error('rules down')); }, now + 6 * 60 * 1000, function(err3, kept){
+        test('a failed rules read does not block the job', !!err3 && usage.allowJob(null, { aggregate: 50 }).ok === true && usage.allowJob(null, { aggregate: 50 }).skipped === true && usage.allowJob(rules, { aggregate: 40, add: 5 }).ok === true && usage.allowJob(rules, { aggregate: 200 }).ok === false && usage.allowJob(rules, { revise: 3 }).error === 'Not enough eBay calls left for this. Try again after 12:00 AM Pacific.');
+      });
+    });
+  });
+  var state = null;
+  var first = ops.claimPhotoScan(state, 'job-1');
+  state = first.job;
+  var second = ops.claimPhotoScan(state, 'job-2');
+  state.status = 'done';
+  var third = ops.claimPhotoScan(state, 'job-3');
+  test('only one photo scan runs at a time', first.started === true && second.started === false && second.job.id === 'job-1' && third.started === true && third.job.id === 'job-3');
+  var scopeNow = Date.parse('2026-12-03T20:00:00.000Z');
+  var scoped = ops.selectPhotoScope([
+    { sku: '3101', itemId: '1', startTime: '2026-11-25T00:00:00.000Z' },
+    { sku: '3102', itemId: '2', startTime: '2026-01-01T00:00:00.000Z' },
+    { sku: '3125-C2', itemId: '3', startTime: '2020-01-01T00:00:00.000Z' }
+  ], { days: 14, skus: ['3125-C2'] }, scopeNow).map(function(item){ return item.sku; }).sort().join(',');
+  var allScoped = ops.selectPhotoScope([
+    { sku: '3102', itemId: '2', startTime: '2026-01-01T00:00:00.000Z' }
+  ], { all: true, days: 14 }, scopeNow);
+  test('the default photo check is 14 days plus named SKUs', scoped === '3101,3125-C2' && allScoped.length === 1 && allScoped[0].sku === '3102');
+  var seen = [];
+  var limitClient = { trading: function(name, xml, cb){
+    seen.push(name + ':' + ((String(xml).match(/<ItemID>([^<]*)<\/ItemID>/) || [])[1] || ''));
+    if(name === 'GetMyeBaySelling'){
+      cb(null, 200, '<GetMyeBaySellingResponse><Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult>'
+        + '<Item><ItemID>11</ItemID><SKU>3092</SKU><Title>Empty</Title><StartTime>2026-12-01T00:00:00.000Z</StartTime></Item>'
+        + '<Item><ItemID>99</ItemID><SKU>3125-C2</SKU><Title>Missed</Title><StartTime>2026-12-01T00:00:00.000Z</StartTime></Item>'
+        + '<Item><ItemID>22</ItemID><SKU>3093</SKU><Title>Later</Title><StartTime>2026-12-01T00:00:00.000Z</StartTime></Item>'
+        + '</ActiveList></GetMyeBaySellingResponse>');
+      return;
+    }
+    if(String(xml).indexOf('>11<') >= 0){
+      cb(usage.UsageLimitError('518', '2026-12-04T08:00:00.000Z'), 200, '<Errors><ErrorCode>518</ErrorCode><ShortMessage>Call usage limit has been reached.</ShortMessage></Errors>');
+      return;
+    }
+    cb(null, 200, '<GetItemResponse><Ack>Success</Ack><Item><ItemID>x</ItemID><PictureDetails><PictureURL>https://i.ebayimg.com/images/g/abc/s-l1600.jpg</PictureURL></PictureDetails></Item></GetItemResponse>');
+  }};
+  ops.pullPhotoCheck(limitClient, function(err, result){
+    var getItems = seen.filter(function(line){ return line.indexOf('GetItem:') === 0; });
+    var repairable = (result.flagged || []).filter(function(row){ return row.reason !== 'could not check' && !row.couldNotCheck; });
+    test('a 518 stops the photo check and the next SKU is not read', !err && result.usageLimit === true && getItems.length === 1 && getItems[0] === 'GetItem:11' && repairable.length === 0 && result.unchecked.length === 3 && result.unchecked[0].sku === '3092' && result.unchecked[1].notTried === true && result.unchecked[2].sku === '3093');
+  }, { all: true });
+  var readSeen = [];
+  var readClient = { trading: function(name, xml, cb){
+    readSeen.push(name + ':' + ((String(xml).match(/<ItemID>([^<]*)<\/ItemID>/) || [])[1] || ''));
+    if(name === 'GetMyeBaySelling'){
+      cb(null, 200, '<GetMyeBaySellingResponse><Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult>'
+        + '<Item><ItemID>11</ItemID><SKU>3092</SKU><Title>Known</Title><PictureDetails><PictureURL>https://i.ebayimg.com/images/g/abc/s-l1600.jpg</PictureURL></PictureDetails></Item>'
+        + '<Item><ItemID>12</ItemID><SKU>3093</SKU><Title>Broken</Title></Item>'
+        + '<Item><ItemID>13</ItemID><SKU>3125-C2</SKU><Title>Empty body</Title></Item>'
+        + '</ActiveList></GetMyeBaySellingResponse>');
+      return;
+    }
+    if(String(xml).indexOf('>12<') >= 0){ cb(new Error('GetItem failed')); return; }
+    if(String(xml).indexOf('>13<') >= 0){ cb(null, 200, ''); return; }
+    cb(null, 200, '<GetItemResponse><Ack>Failure</Ack><Errors><ShortMessage>No</ShortMessage></Errors></GetItemResponse>');
+  }};
+  ops.pullPhotoCheck(readClient, function(err, result){
+    var described = ops.describePhotoFlags((result.flagged || []).concat(result.unchecked || []), function(){ return { photosOnDisk: 4, itemId: '1' }; });
+    test('a picture already on the selling response skips GetItem', !err && readSeen.indexOf('GetItem:11') < 0 && readSeen.indexOf('GetItem:12') >= 0);
+    test('could not check is left out of the repair count', ops.photoRepairCount(described) === 0 && described.every(function(row){ return row.wouldRevisePictures === false && row.couldNotCheck === true; }) && result.unchecked.some(function(row){ return row.sku === '3125-C2' && row.reason === 'could not check'; }) && !(result.flagged || []).some(function(row){ return row.sku === '3125-C2'; }));
+  }, { all: true });
+  var tried = [];
+  ops.runPhotoRepairBatch([
+    { sku: '3092', itemId: '11', wouldRevisePictures: true },
+    { sku: '3125-C2', itemId: '22', wouldRevisePictures: true }
+  ], {
+    stems: function(){ return ['photo_1']; },
+    upload: function(sku, stem, cb){
+      tried.push('upload:' + sku);
+      cb(null, 'https://i.ebayimg.com/images/g/abc/s-l1600.jpg');
+    },
+    revise: function(itemId, urls, cb){
+      tried.push('revise:' + itemId);
+      if(itemId === '11') cb(usage.UsageLimitError('518', '2026-12-04T08:00:00.000Z'), 200, '<Errors><ErrorCode>518</ErrorCode></Errors>');
+      else cb(null, 200, '<Ack>Success</Ack>');
+    }
+  }, function(err, out){
+    test('a 518 aborts the repair and the second SKU is never tried', !err && out.usageLimit === true && tried.join(',') === 'upload:3092,revise:11' && out.results[0].sku === '3092' && out.results[0].revised === false && out.results[1].sku === '3125-C2' && out.results[1].notTried === true && out.results[1].skip === 'not tried' && out.error === "eBay's daily limit is used up. Try again after 12:00 AM Pacific.");
+  });
+  var offerCalls = [];
+  ops.runBestOfferSync([
+    { itemId: '1', price: 20, categoryId: '1', listingType: 'FixedPriceItem' },
+    { itemId: '2', price: 20, categoryId: '1', listingType: 'FixedPriceItem' }
+  ], ops.defaultSettings({}), { trading: function(name, xml, cb){
+    offerCalls.push(String(xml).indexOf('>1<') >= 0 ? '1' : '2');
+    cb(usage.UsageLimitError('518', '2026-12-04T08:00:00.000Z'), 200, '<Errors><ErrorCode>518</ErrorCode></Errors>');
+  }}, function(err, result){
+    test('auto-accept stops after the usage limit', !err && result.usageLimit === true && offerCalls.join(',') === '1' && result.skipped.some(function(row){ return row.itemId === '2' && row.notTried === true; }));
+  });
+  test('ebay usage is a read-only backup route', access.isPublicPath('GET', '/api/ops/ebay-usage') && has("'/api/ops/ebay-usage'") && has("pathOnly === '/api/ops/ebay-usage'") && has('GetApiAccessRules') && has('function ensureRoom(') && has('usageCheck') && has('daily limit is used up. Try again after 12:00 AM Pacific.') && usage.LIMIT_TEXT === "eBay's daily limit is used up. Try again after 12:00 AM Pacific.");
+  usage.resetForTests();
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});
