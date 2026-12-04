@@ -6,6 +6,7 @@
 // Snapshot restore is the disk exception: it reads one pre-clear tar and writes
 // only the SKU folders named by the caller. It does not overwrite photo files
 // that are already on disk. Nothing here revises a live listing by itself.
+var tradingUsage = require('./xrt-trading-usage');
 
 var MARKDOWN_PERCENTS = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80];
 
@@ -772,6 +773,7 @@ function pictureRepairAfterUploads(uploads){
 }
 function photoRepairStatusText(result){
   result = result || {};
+  if(result.usageLimit) return tradingUsage.LIMIT_TEXT;
   var rows = result.results || [];
   var replaced = rows.filter(function(row){ return row && row.revised === true; });
   var failed = rows.some(function(row){ return row && (row.error || (row.revised !== true && !row.skip)); });
@@ -936,7 +938,7 @@ function parseActiveXml(xml){
     var itemId = tag(block, 'ItemID');
     if(!itemId) return;
     var qty = tag(block, 'QuantityAvailable') || tag(block, 'Quantity') || '0';
-    items.push({
+    var row = {
       itemId: itemId,
       title: tag(block, 'Title'),
       sku: tag(block, 'SKU'),
@@ -946,7 +948,12 @@ function parseActiveXml(xml){
       startTime: tag(block, 'StartTime'),
       categoryId: tag(block, 'CategoryID'),
       listingType: tag(block, 'ListingType') || 'FixedPriceItem'
-    });
+    };
+    if(/<PictureDetails[\s/>]|<PictureURL>/i.test(block)){
+      row.pictures = classifyEbayPictures(block);
+      row.picturesKnown = true;
+    }
+    items.push(row);
   });
   return { ok: true, items: items, page: page, pages: pages };
 }
@@ -989,6 +996,16 @@ function runBestOfferSync(items, settings, client, cb, onProgress){
     }
     var xml = reviseAutoAcceptXml(item.itemId, quote.amount, item.listingType);
     client.trading(reviseCallName(item.listingType), xml, function(err, status, body){
+      var limit = tradingUsage.asLimit(err, body);
+      if(limit){
+        skipped.push({ itemId: item.itemId, kind: 'limit', reason: tradingUsage.LIMIT_TEXT });
+        while(i < items.length){
+          var left = items[i++];
+          skipped.push({ itemId: left.itemId, kind: 'limit', reason: 'not tried', notTried: true });
+        }
+        cb(null, { updated: updated, skipped: skipped, unsupported: unsupported, usageLimit: true, error: tradingUsage.LIMIT_TEXT });
+        return;
+      }
       var row;
       if(err){
         row = { itemId: item.itemId, kind: 'other', reason: err.message || 'network' };
@@ -1528,6 +1545,13 @@ module.exports = {
   photoCheckItemXml: photoCheckItemXml,
   parsePhotoItemXml: parsePhotoItemXml,
   pullPhotoCheck: pullPhotoCheck,
+  selectPhotoScope: selectPhotoScope,
+  photoReadOutcome: photoReadOutcome,
+  claimPhotoScan: claimPhotoScan,
+  photoJobView: photoJobView,
+  notTriedRows: notTriedRows,
+  runPhotoRepairBatch: runPhotoRepairBatch,
+  photoRepairCount: photoRepairCount,
   planPictureRepair: planPictureRepair,
   hostedPictureFromXml: hostedPictureFromXml,
   revisePicturesOutcome: revisePicturesOutcome,
@@ -1641,46 +1665,306 @@ function parsePhotoItemXml(xml){
     pictures: classifyEbayPictures(text)
   };
 }
-function pullPhotoCheck(client, cb){
+function skuKeyList(sku){
+  var s = String(sku || '').trim();
+  if(!s) return [];
+  return [s.toLowerCase(), s.split('-')[0].toLowerCase()];
+}
+function selectPhotoScope(items, opts, now){
+  items = items || [];
+  opts = opts || {};
+  if(opts.all) return items.slice();
+  var hasDays = opts.days != null && opts.days !== '' && Number(opts.days) > 0;
+  var named = opts.skus || [];
+  if(!hasDays && !named.length) return items.slice();
+  var days = hasDays ? Number(opts.days) : 14;
+  var cutoff = (now || Date.now()) - days * 24 * 60 * 60 * 1000;
+  var want = {};
+  named.forEach(function(sku){
+    skuKeyList(sku).forEach(function(key){ if(key) want[key] = true; });
+  });
+  return items.filter(function(item){
+    var keys = skuKeyList(item && item.sku);
+    for(var n = 0; n < keys.length; n++){ if(want[keys[n]]) return true; }
+    if(!hasDays) return false;
+    var start = Date.parse((item && item.startTime) || '');
+    return !!(start && start >= cutoff);
+  });
+}
+function uncheckedPhotoRow(item, notTried){
+  return {
+    itemId: String((item && item.itemId) || ''),
+    sku: (item && item.sku) || '',
+    title: (item && item.title) || '',
+    reason: 'could not check',
+    couldNotCheck: true,
+    pictures: 'unread',
+    notTried: !!notTried
+  };
+}
+function photoReadOutcome(err, xml){
+  var limit = tradingUsage.asLimit(err, xml);
+  if(limit) return { couldNotCheck: true, usageLimit: true, reason: 'could not check' };
+  if(err) return { couldNotCheck: true, reason: 'could not check' };
+  var text = String(xml || '').trim();
+  if(!text || !/<Item[\s>]/i.test(text)) return { couldNotCheck: true, reason: 'could not check' };
+  var parsed = parsePhotoItemXml(text);
+  if(!parsed.ok) return { couldNotCheck: true, reason: 'could not check' };
+  return { couldNotCheck: false, parsed: parsed };
+}
+function pullPhotoCheck(client, cb, opts){
+  opts = opts || {};
   pullActiveListings(client, function(err, items){
-    if(err){ cb(err); return; }
-    var flagged = [];
-    var i = 0;
-    function next(){
-      if(i >= (items || []).length){
-        cb(null, { readOnly: true, wrote: false, checked: (items || []).length, flagged: flagged });
+    if(err){
+      if(tradingUsage.isUsageLimit(err)){
+        cb(null, { readOnly: true, wrote: false, dryRun: true, checked: 0, flagged: [], unchecked: [], error: tradingUsage.LIMIT_TEXT, usageLimit: true });
         return;
       }
-      var item = items[i++];
-      client.trading('GetItem', photoCheckItemXml(item.itemId), function(e2, status, xml){
-        if(e2){
-          flagged.push({ itemId: String(item.itemId || ''), sku: item.sku || '', title: item.title || '', reason: 'could not read pictures', pictures: 'unread' });
+      cb(err);
+      return;
+    }
+    var chosen = selectPhotoScope(items, opts, opts.now || Date.now());
+    var flagged = [];
+    var unchecked = [];
+    function progress(done){
+      if(typeof opts.onProgress !== 'function') return;
+      try {
+        opts.onProgress({ done: done, total: chosen.length, flagged: flagged.slice(), unchecked: unchecked.slice() });
+      } catch(e){}
+    }
+    function finish(stopped){
+      cb(null, {
+        readOnly: true,
+        wrote: false,
+        dryRun: true,
+        checked: chosen.length,
+        flagged: flagged,
+        unchecked: unchecked,
+        error: stopped ? tradingUsage.LIMIT_TEXT : '',
+        usageLimit: !!stopped
+      });
+    }
+    function begin(block){
+      if(block){
+        chosen.forEach(function(item){ unchecked.push(uncheckedPhotoRow(item, true)); });
+        progress(0);
+        cb(null, { readOnly: true, wrote: false, dryRun: true, checked: 0, flagged: [], unchecked: unchecked, error: block, stopped: true });
+        return;
+      }
+      var i = 0;
+      function next(){
+        if(i >= chosen.length){ finish(false); return; }
+        var item = chosen[i++];
+        var done = i;
+        console.log('[PHOTO] check ' + done + '/' + chosen.length + ' ' + (item.sku || item.itemId || ''));
+        if(item.picturesKnown){
+          var knownReason = photoFlagReason(item.pictures);
+          if(knownReason){
+            flagged.push({
+              itemId: String(item.itemId || ''),
+              sku: item.sku || '',
+              title: item.title || '',
+              reason: knownReason,
+              pictures: item.pictures.kind,
+              count: item.pictures.count
+            });
+          }
+          progress(done);
           next();
           return;
         }
-        var parsed = parsePhotoItemXml(xml || '');
-        var reason = photoFlagReason(parsed.pictures);
-        if(reason){
-          flagged.push({
-            itemId: parsed.itemId || String(item.itemId || ''),
-            sku: parsed.sku || item.sku || '',
-            title: parsed.title || item.title || '',
-            reason: reason,
-            pictures: parsed.pictures.kind,
-            count: parsed.pictures.count
-          });
+        client.trading('GetItem', photoCheckItemXml(item.itemId), function(e2, status, xml){
+          var outcome = photoReadOutcome(e2, xml);
+          if(outcome.couldNotCheck){
+            unchecked.push(uncheckedPhotoRow(item, false));
+            progress(done);
+            if(outcome.usageLimit){
+              while(i < chosen.length) unchecked.push(uncheckedPhotoRow(chosen[i++], true));
+              progress(chosen.length);
+              finish(true);
+              return;
+            }
+            next();
+            return;
+          }
+          var parsed = outcome.parsed;
+          var reason = photoFlagReason(parsed.pictures);
+          if(reason){
+            flagged.push({
+              itemId: parsed.itemId || String(item.itemId || ''),
+              sku: parsed.sku || item.sku || '',
+              title: parsed.title || item.title || '',
+              reason: reason,
+              pictures: parsed.pictures.kind,
+              count: parsed.pictures.count
+            });
+          }
+          progress(done);
+          next();
+        });
+      }
+      progress(0);
+      next();
+    }
+    var need = chosen.filter(function(item){ return !item.picturesKnown; }).length;
+    if(need > 0 && typeof opts.room === 'function'){
+      opts.room(need, function(block){ begin(block || ''); });
+      return;
+    }
+    begin('');
+  });
+}
+function claimPhotoScan(state, id){
+  if(state && (state.status === 'running' || state.status === 'starting')){
+    return { started: false, job: state };
+  }
+  return {
+    started: true,
+    job: {
+      id: String(id || ('photo-' + Date.now())),
+      status: 'running',
+      done: 0,
+      total: 0,
+      checked: 0,
+      flagged: [],
+      unchecked: [],
+      error: '',
+      usageLimit: false,
+      readOnly: true,
+      wrote: false,
+      dryRun: true
+    }
+  };
+}
+function photoJobView(job){
+  job = job || {};
+  var done = job.done || 0;
+  var total = job.total || 0;
+  return {
+    jobId: job.id || '',
+    status: job.status || 'idle',
+    done: done,
+    total: total,
+    progress: done + '/' + total,
+    readOnly: true,
+    wrote: false,
+    dryRun: true,
+    checked: job.checked || 0,
+    flagged: job.flagged || [],
+    unchecked: job.unchecked || [],
+    error: job.error || '',
+    usageLimit: !!job.usageLimit
+  };
+}
+function notTriedRows(rows){
+  return (rows || []).map(function(row){
+    var sku = typeof row === 'string' ? row : (row && row.sku);
+    return {
+      sku: String(sku || ''),
+      itemId: (row && row.itemId) || '',
+      revised: false,
+      uploaded: 0,
+      notTried: true,
+      skip: 'not tried',
+      changes: 'none'
+    };
+  });
+}
+function runPhotoRepairBatch(plan, io, cb){
+  plan = plan || [];
+  io = io || {};
+  var results = [];
+  var i = 0;
+  function finish(usageLimit){
+    cb(null, { results: results, usageLimit: !!usageLimit, error: usageLimit ? tradingUsage.LIMIT_TEXT : '' });
+  }
+  function stop(){
+    while(i < plan.length) results.push(notTriedRows([plan[i++]])[0]);
+    finish(true);
+  }
+  function next(){
+    if(i >= plan.length){ finish(false); return; }
+    var row = plan[i++];
+    if(!row || !row.wouldRevisePictures){
+      results.push({
+        sku: String((row && row.sku) || ''),
+        itemId: (row && row.itemId) || '',
+        revised: false,
+        uploaded: 0,
+        skip: (row && row.skip) || 'not changed',
+        changes: 'none'
+      });
+      next();
+      return;
+    }
+    var stems = (typeof io.stems === 'function' ? io.stems(row.sku) : []) || [];
+    var uploads = [];
+    var p = 0;
+    function uploadNext(){
+      if(!stems.length){
+        uploads.push({ ok: false, url: '', error: 'No photo files on disk for this SKU.' });
+        finishSku();
+        return;
+      }
+      if(p >= stems.length){ finishSku(); return; }
+      var stem = stems[p++];
+      io.upload(row.sku, stem, function(upErr, url){
+        if(tradingUsage.asLimit(upErr)){
+          results.push({ sku: String(row.sku || ''), itemId: row.itemId || '', revised: false, uploaded: uploads.length, error: tradingUsage.LIMIT_TEXT, usageLimit: true, changes: 'none' });
+          stop();
+          return;
         }
+        var hosted = url && /ebayimg\.com/i.test(String(url)) && String(url).indexOf('/api/photo/') < 0;
+        if(upErr || !hosted){
+          uploads.push({ ok: false, url: '', error: (upErr && upErr.message) || 'Photo upload did not return an eBay URL' });
+          finishSku();
+          return;
+        }
+        uploads.push({ ok: true, url: url, error: '' });
+        uploadNext();
+      });
+    }
+    function finishSku(){
+      var decision = pictureRepairAfterUploads(uploads);
+      if(!decision.revise){
+        results.push({ sku: String(row.sku || ''), itemId: row.itemId || '', revised: false, uploaded: 0, error: decision.error, changes: 'none' });
+        next();
+        return;
+      }
+      io.revise(row.itemId, decision.urls, function(revErr, status, body){
+        if(tradingUsage.asLimit(revErr, body)){
+          results.push({ sku: String(row.sku || ''), itemId: row.itemId || '', revised: false, uploaded: decision.urls.length, error: tradingUsage.LIMIT_TEXT, usageLimit: true, changes: 'none' });
+          stop();
+          return;
+        }
+        var outcome = revErr ? { ok: false, error: revErr.message } : revisePicturesOutcome(status, body);
+        results.push({
+          sku: String(row.sku || ''),
+          itemId: row.itemId || '',
+          uploaded: decision.urls.length,
+          revised: !!outcome.ok,
+          changes: 'pictures only',
+          error: outcome.ok ? '' : (outcome.error || 'Pictures were not replaced')
+        });
         next();
       });
     }
-    next();
-  });
+    uploadNext();
+  }
+  next();
+}
+function photoRepairCount(rows){
+  return (rows || []).filter(function(row){
+    return !!(row && row.wouldRevisePictures && row.sku && !row.couldNotCheck && row.reason !== 'could not check');
+  }).length;
 }
 function planPictureRepair(rows){
   return (rows || []).map(function(row){
     row = row || {};
     var skip = '';
+    var unread = !!(row.couldNotCheck || row.reason === 'could not check' || row.pictures === 'unread' || (row.pictures && row.pictures.kind === 'unread'));
     if(pictureRepairExcluded(row.sku, row.record || row)) skip = '3099-B1 and 3100-B1 are left alone.';
+    else if(unread) skip = 'Could not check this listing.';
     else if(row.sold || /completed|ended/i.test(String(row.listingStatus || ''))) skip = 'Sold or ended listings are not changed.';
     else if(!(row.photosOnDisk > 0)) skip = 'No photo files on disk for this SKU.';
     else if(!row.itemId) skip = 'No eBay item id is stored, so the live listing was not changed.';
@@ -1692,7 +1976,8 @@ function planPictureRepair(rows){
       skip: skip,
       wouldRevisePictures: !skip,
       changes: skip ? 'none' : 'pictures only',
-      pictures: row.pictures || null
+      pictures: row.pictures || null,
+      couldNotCheck: unread
     };
   });
 }
@@ -1707,7 +1992,10 @@ function describePhotoFlags(flagged, lookup){
       title: row.title || '',
       listingStatus: extra.sold ? 'Completed' : (extra.listingStatus || 'Active'),
       sold: !!extra.sold,
-      photosOnDisk: extra.photosOnDisk || 0
+      photosOnDisk: extra.photosOnDisk || 0,
+      couldNotCheck: !!(row.couldNotCheck || row.reason === 'could not check' || row.pictures === 'unread'),
+      pictures: (row.pictures && typeof row.pictures === 'object') ? row.pictures : (row.pictures === 'unread' ? { kind: 'unread' } : null),
+      reason: row.reason || ''
     }])[0];
     return {
       sku: planned.sku,
@@ -1718,37 +2006,67 @@ function describePhotoFlags(flagged, lookup){
       photosOnDisk: planned.photosOnDisk,
       skip: planned.skip,
       wouldRevisePictures: planned.wouldRevisePictures,
-      changes: planned.changes
+      changes: planned.changes,
+      couldNotCheck: !!planned.couldNotCheck
     };
   });
 }
 function photoRepairClientScript(){
   return [
+    'function photoLine(row){',
+    'var photos=row.photosOnDisk||0;',
+    'if(row.couldNotCheck||row.reason==="could not check")return "SKU "+(row.sku||"?")+" — could not check.";',
+    'var change=row.wouldRevisePictures?("Would replace pictures only ("+photos+" photos on disk)."):(row.skip||"Left unchanged.");',
+    'return "SKU "+(row.sku||"?")+" — "+photos+" photos on disk. "+(row.reason||"")+". "+change;',
+    '}',
+    'function showPhotoCheck(d){',
+    'var btn=document.getElementById("photoCheckBtn");',
+    'var msg=document.getElementById("photoCheckMsg");',
+    'var list=document.getElementById("photoCheckList");',
+    'd=d||{};',
+    'if(d.jobId&&(d.status==="running"||d.status==="starting")){',
+    'if(btn)btn.disabled=true;',
+    'if(msg)msg.textContent="Checking "+(d.done||0)+" of "+(d.total||0)+".";',
+    'setTimeout(function(){fetch("/api/photo-check?job="+encodeURIComponent(d.jobId)).then(function(r){return r.json();}).then(showPhotoCheck).catch(function(){if(btn)btn.disabled=false;if(msg)msg.textContent="Could not reach the server. Try again.";});},1200);',
+    'return;',
+    '}',
+    'if(btn)btn.disabled=false;',
+    'if(list)list.innerHTML="";',
+    'if(d.error&&!d.usageLimit&&!(d.flagged&&d.flagged.length)&&!(d.unchecked&&d.unchecked.length)){if(msg)msg.textContent=d.error;return;}',
+    'var rows=d.flagged||[];',
+    'var missed=d.unchecked||[];',
+    'var fix=[];',
+    'rows.forEach(function(row){',
+    'if(row.wouldRevisePictures&&row.sku&&!row.couldNotCheck&&row.reason!=="could not check")fix.push(String(row.sku));',
+    '});',
+    'if(d.usageLimit){if(msg)msg.textContent="eBay\'s daily limit is used up. Try again after 12:00 AM Pacific.";}',
+    'else if(d.error&&!fix.length){if(msg)msg.textContent=d.error;}',
+    'else if(!rows.length&&!missed.length){if(msg)msg.textContent=(d.checked||0)+" listings checked. None need photos.";}',
+    'else if(!fix.length&&missed.length){if(msg)msg.textContent=missed.length+" listing"+(missed.length===1?"":"s")+" could not be checked.";}',
+    'else if(msg){msg.textContent=fix.length+" listing"+(fix.length===1?"":"s")+" need photos."+(missed.length?(" "+missed.length+" could not be checked."):"");}',
+    'function add(text){if(!list)return;var li=document.createElement("li");li.style.margin="0 0 10px";li.textContent=text;list.appendChild(li);}',
+    'rows.forEach(function(row){add(photoLine(row));});',
+    'missed.forEach(function(row){add(photoLine(row));});',
+    'var box=document.getElementById("photoRepairBox");',
+    'var rb=document.getElementById("photoRepairBtn");',
+    'if(fix.length&&box&&rb){box.style.display="block";rb.textContent="Put photos back on eBay ("+fix.length+" listing"+(fix.length===1?"":"s")+")";rb.onclick=function(){repairPhotos(fix);};}',
+    'else if(box){box.style.display="none";}',
+    '}',
     'document.getElementById("photoCheckBtn").onclick=function(){',
     'var btn=document.getElementById("photoCheckBtn");',
     'var msg=document.getElementById("photoCheckMsg");',
-    'btn.disabled=true;msg.textContent="Checking listings...";',
-    'fetch("/api/photo-check").then(function(r){return r.json();}).then(function(d){',
-    'btn.disabled=false;',
-    'var list=document.getElementById("photoCheckList");list.innerHTML="";',
-    'if(!d||d.error){msg.textContent=(d&&d.error)||"Could not check listings.";return;}',
-    'var rows=d.flagged||[];',
-    'if(!rows.length){msg.textContent=(d.checked||0)+" listings checked. None need photos.";return;}',
-    'msg.textContent=rows.length+" listing"+(rows.length===1?"":"s")+" need photos.";',
-    'var fix=[];',
-    'rows.forEach(function(row){',
-    'var li=document.createElement("li");li.style.margin="0 0 10px";',
-    'var photos=row.photosOnDisk||0;',
-    'var change=row.wouldRevisePictures?("Would replace pictures only ("+photos+" photos on disk)."):(row.skip||"Left unchanged.");',
-    'li.textContent="SKU "+(row.sku||"?")+" — "+photos+" photos on disk. "+(row.reason||"")+". "+change;',
-    'list.appendChild(li);',
-    'if(row.wouldRevisePictures&&row.sku)fix.push(String(row.sku));',
-    '});',
-    'var box=document.getElementById("photoRepairBox");',
-    'var rb=document.getElementById("photoRepairBtn");',
-    'if(fix.length){box.style.display="block";rb.textContent="Put photos back on eBay ("+fix.length+" listing"+(fix.length===1?"":"s")+")";rb.onclick=function(){repairPhotos(fix);};}',
-    'else{box.style.display="none";}',
-    '}).catch(function(){btn.disabled=false;msg.textContent="Could not reach the server. Try again.";});',
+    'var all=document.getElementById("photoCheckAll");',
+    'var extraEl=document.getElementById("photoExtraSkus");',
+    'var extra=extraEl?(extraEl.value||"").trim():"";',
+    'if(all&&all.checked){',
+    'if(!confirm("This checks every active listing. It uses a lot of eBay\'s daily allowance. Continue?"))return;',
+    '}',
+    'btn.disabled=true;if(msg)msg.textContent="Checking listings...";',
+    'var req;',
+    'if(all&&all.checked){req=fetch("/api/photo-check?all=1"+(extra?("&skus="+encodeURIComponent(extra)):""));}',
+    'else if(extra){req=fetch("/api/photo-check?skus="+encodeURIComponent(extra));}',
+    'else{req=fetch("/api/photo-check");}',
+    'req.then(function(r){return r.json();}).then(showPhotoCheck).catch(function(){btn.disabled=false;if(msg)msg.textContent="Could not reach the server. Try again.";});',
     '};',
     'function repairPhotos(skus){',
     'var pin=(document.getElementById("photoPin")||{}).value||"";',
@@ -1760,13 +2078,16 @@ function photoRepairClientScript(){
     'btn.disabled=false;d=d||{};',
     'var rows=d.results||[];',
     'var replaced=rows.filter(function(row){return row&&row.revised===true;});',
-    'var failed=rows.some(function(row){return row&&(row.error||(row.revised!==true&&!row.skip));});',
-    'if(d.success===true&&!failed&&replaced.length){msg.textContent="Finished. Pictures replaced on "+replaced.length+" listing"+(replaced.length===1?"":"s")+".";}',
+    'var failed=rows.some(function(row){return row&&!row.notTried&&(row.error||(row.revised!==true&&!row.skip));});',
+    'if(d.usageLimit){msg.textContent="eBay\'s daily limit is used up. Try again after 12:00 AM Pacific.";}',
+    'else if(d.stopped&&d.error){msg.textContent=d.error;}',
+    'else if(d.success===true&&!failed&&replaced.length){msg.textContent="Finished. Pictures replaced on "+replaced.length+" listing"+(replaced.length===1?"":"s")+".";}',
     'else{msg.textContent=rows.length?"Photos were not changed.":((d&&d.error)||"Photos were not changed.");}',
     'var out=document.getElementById("photoRepairList");out.innerHTML="";',
     'rows.forEach(function(row){',
     'var li=document.createElement("li");li.style.margin="0 0 8px";',
-    'li.textContent="SKU "+(row.sku||"?")+": "+(row.error||row.skip||(row.revised?("pictures replaced ("+(row.uploaded||0)+" uploaded)"):"not changed"));',
+    'var line=row.notTried?"not tried":(row.error||row.skip||(row.revised?("pictures replaced ("+(row.uploaded||0)+" uploaded)"):"not changed"));',
+    'li.textContent="SKU "+(row.sku||"?")+": "+line;',
     'out.appendChild(li);',
     '});',
     '}).catch(function(){btn.disabled=false;msg.textContent="Could not reach the server. Try again.";});',
@@ -1777,6 +2098,9 @@ function photoRepairPanelHtml(){
   var button = 'display:block;width:100%;max-width:420px;box-sizing:border-box;margin:8px 0;padding:14px 16px;font-size:17px;font-weight:bold;color:#fff;border:none;border-radius:8px;';
   return '<div id="photoRepair">'
     + '<button type="button" id="photoCheckBtn" style="' + button + 'background:#1565c0;">Check listing photos</button>'
+    + '<label style="display:block;margin:8px 0;font-size:16px;max-width:420px;"><input id="photoCheckAll" type="checkbox" style="width:18px;height:18px;vertical-align:middle;"> Check all listings</label>'
+    + '<label for="photoExtraSkus" style="display:block;margin:8px 0;font-size:16px;max-width:420px;">Also these SKUs</label>'
+    + '<input id="photoExtraSkus" type="text" inputmode="text" autocomplete="off" placeholder="3125-C2" style="display:block;width:100%;max-width:420px;box-sizing:border-box;padding:12px;font-size:16px;margin:0 0 8px;">'
     + '<p id="photoCheckMsg" style="font-weight:bold;"></p>'
     + '<ul id="photoCheckList" style="padding-left:18px;"></ul>'
     + '<div id="photoRepairBox" style="display:none;">'
@@ -1789,7 +2113,7 @@ function photoRepairPanelHtml(){
 function photoCheckPageHtml(result, role){
   result = result || {};
   return pageShell('Missing photos', role, '<h1>Missing photos</h1>'
-    + '<p>Tap the button. It only reads. A listing is shown when it has no pictures, or when a picture link is not on eBay. Putting photos back needs Kendall\'s PIN and changes the pictures only.</p>'
+    + '<p>This checks listings from the last 14 days. It only reads. A listing is shown when it has no eBay pictures. If a listing could not be checked, it is not counted. Putting photos back needs Kendall\'s PIN and changes the pictures only.</p>'
     + (result.error ? noteBox(result.error) : '')
     + photoRepairPanelHtml());
 }
