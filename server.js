@@ -3274,7 +3274,10 @@ function conditionSubmitHtml(record, skuStr){
   var id = view.id;
   var decision = view.decision || {};
   var label = conditionPolicy.conditionChoiceLabel(id);
-  var grade = String((record.meta && record.meta.grade) || '').toUpperCase();
+  var listingGrade = (record && record.listing) || {};
+  var metaGrade = (record && record.meta) || {};
+  var grade = String((record && (record.grade || listingGrade.grade || metaGrade.grade)) || '').toUpperCase();
+  var returnsLabel = conditionPolicy.returnPolicyLabel(id, grade);
   var how = conditionPolicy.conditionHowText(decision, record);
   var warning = conditionPolicy.conditionConflictWarning(record, id);
   var options = conditionOptionIds(record).map(function(cid){
@@ -3282,6 +3285,7 @@ function conditionSubmitHtml(record, skuStr){
   }).join('');
   return '<div style="margin:0 0 12px;padding:10px 12px;background:#f7f7f7;border:1px solid #e0e0e0;border-radius:8px;max-width:100%;">'
     + '<div id="condlabel_' + skuStr + '" style="font-size:16px;line-height:1.45;overflow-wrap:anywhere;">eBay condition: ' + escHtml(label) + '</div>'
+    + '<div id="returns_' + skuStr + '" style="font-size:16px;line-height:1.45;margin-top:4px;overflow-wrap:anywhere;word-break:break-word;">Returns: ' + escHtml(returnsLabel) + '</div>'
     + '<div style="font-size:16px;line-height:1.45;margin-top:4px;">Grade ' + escHtml(grade || 'not set') + '.</div>'
     + '<div id="condhow_' + skuStr + '" style="font-size:16px;line-height:1.45;margin-top:4px;overflow-wrap:anywhere;">' + escHtml(how) + '</div>'
     + '<label for="condsel_' + skuStr + '" style="display:block;font-size:16px;font-weight:bold;margin-top:8px;">Change condition</label>'
@@ -5639,7 +5643,8 @@ const server = http.createServer(function(req, res) {
         catch(e){ sendJSON(res,500,{success:false, error:'Write failed'}); return; }
         if(parsed.quantity !== undefined) console.log('[LISTING] SKU', pSku, '- updated quantity to', pRec.quantity);
         var condView = conditionSubmitView(pRec);
-        var resp = {success:true, quantity: pRec.quantity, suggested_price: (pRec.listing && pRec.listing.suggested_price), photo_order: pRec.outputPhotos, item_specifics: (pRec.listing && pRec.listing.item_specifics), missing_specifics: pRec.missing_specifics, needs_specifics_review: pRec.needs_specifics_review, title: (pRec.listing && pRec.listing.title), condition_box: (pRec.listing && pRec.listing.condition_box), description_html: (pRec.listing && pRec.listing.description_html), ebay_category_id: pRec.ebay_category_id, ebay_category_name: pRec.ebay_category_name, category_confirmed: pRec.category_confirmed, box_dimensions: (pRec.listing && pRec.listing.box_dimensions), condition_id: condView.id, condition_label: conditionPolicy.conditionChoiceLabel(condView.id), condition_how: conditionPolicy.conditionHowText(condView.decision || {}, pRec), condition_warning: conditionPolicy.conditionConflictWarning(pRec, condView.id)};
+        var returnsGrade = pRec.grade || (pRec.listing && pRec.listing.grade) || (pRec.meta && pRec.meta.grade) || '';
+        var resp = {success:true, quantity: pRec.quantity, suggested_price: (pRec.listing && pRec.listing.suggested_price), photo_order: pRec.outputPhotos, item_specifics: (pRec.listing && pRec.listing.item_specifics), missing_specifics: pRec.missing_specifics, needs_specifics_review: pRec.needs_specifics_review, title: (pRec.listing && pRec.listing.title), condition_box: (pRec.listing && pRec.listing.condition_box), description_html: (pRec.listing && pRec.listing.description_html), ebay_category_id: pRec.ebay_category_id, ebay_category_name: pRec.ebay_category_name, category_confirmed: pRec.category_confirmed, box_dimensions: (pRec.listing && pRec.listing.box_dimensions), condition_id: condView.id, condition_label: conditionPolicy.conditionChoiceLabel(condView.id), condition_how: conditionPolicy.conditionHowText(condView.decision || {}, pRec), condition_warning: conditionPolicy.conditionConflictWarning(pRec, condView.id), condition_returns: conditionPolicy.returnPolicyLabel(condView.id, returnsGrade)};
         if(extra){ Object.keys(extra).forEach(function(k){ resp[k] = extra[k]; }); }
         sendJSON(res, 200, resp);
         if(priceTouched) schedulePriceRevise(pRec);
@@ -10757,37 +10762,6 @@ function renderListingBadges(sku, listing){
   return '<div style="padding:8px 16px;background:#fff;border-bottom:1px solid #eee;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">' + checkerBadge + conflictBadge + specBadge + '</div>' + gateBar + cpan + span;
 }
 
-// Condition id buildAddItemXml will submit: the publish decision (same value List
-// passes as opts.conditionId), then a stored condition id, then the grade map.
-function listingSubmittedConditionId(record){
-  record = record || {};
-  var listing = record.listing || {};
-  var meta = record.meta || {};
-  var grade = record.grade || listing.grade || meta.grade || '';
-  var valid = record.ebay_valid_conditions || [];
-  var forced = null;
-  try {
-    var picked = resolvePublishCondition(record, valid);
-    if(picked && parseInt(picked.id, 10) > 0) forced = parseInt(picked.id, 10);
-  } catch(e){}
-  var storedCond = parseInt(listing.condition_id || record.condition_id || meta.condition_id, 10);
-  if(!(storedCond > 0)) storedCond = null;
-  var mapped = null;
-  try {
-    mapped = conditionIdForCategory(grade, listing.category_id || record.ebay_category_id, !!(listing.parts_repair || record.partsRepair), valid);
-  } catch(e2){ mapped = null; }
-  return forced || storedCond || mapped || 3000;
-}
-function listingReturnPolicyHtml(record, skuStr){
-  record = record || {};
-  var listing = record.listing || {};
-  var meta = record.meta || {};
-  var grade = record.grade || listing.grade || meta.grade || '';
-  var label = conditionPolicy.returnPolicyLabel(listingSubmittedConditionId(record), grade);
-  var id = String(skuStr == null ? '' : skuStr).replace(/[^A-Za-z0-9_-]/g, '');
-  return '<div id="returns_' + id + '" style="display:block;width:100%;max-width:100%;box-sizing:border-box;font-size:16px;line-height:1.45;margin:0 0 12px;overflow-wrap:anywhere;word-break:break-word;">Returns: ' + label + '</div>';
-}
-
 // ── DUAL PIPELINE (ADDITIVE): render a shared header + two pipeline cards for one SKU ──
 // Gemini card (teal/blue accent) and Sonnet card (purple accent) side by side, each with a
 // checker badge/report, per-pipeline title/price editing, Regenerate, and List on eBay. The
@@ -10941,7 +10915,6 @@ function buildDualCardHtml(r, i, colors, ebayStat){
         + '<span id="regmsg_' + pl + '_' + skuStr + '" style="font-weight:bold;font-size:12.5px;"></span>'
         + '</div></div>'
         + '<div style="font-size:16px;line-height:1.45;color:#555;overflow-wrap:anywhere;word-break:break-word;"><b>Condition:</b> ' + esc(cond) + '</div>'
-        + listingReturnPolicyHtml(r, pl + '_' + skuStr)
         + '<textarea id="t_' + pl + '_' + skuStr + '" style="display:none;">' + esc(title) + '</textarea>'
         + '<textarea id="c_' + pl + '_' + skuStr + '" style="display:none;">' + esc(cond) + '</textarea>'
         + '<textarea id="h_' + pl + '_' + skuStr + '" style="display:none;">' + esc(desc) + '</textarea>'
@@ -11250,7 +11223,6 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
         +'</div>'
       +'</div>'
       +'<textarea id="t_'+skuStr+'" style="display:none;">'+rawTitle+'</textarea>'
-      +listingReturnPolicyHtml(r, skuStr)
       +'<details style="margin-bottom:12px;border:1px solid #ddd;border-radius:6px;background:#fafafa;">'
         +'<summary style="cursor:pointer;padding:8px 12px;font-size:12.5px;font-weight:bold;color:#444;">Description &amp; Condition</summary>'
         +'<div style="padding:2px 12px 12px;">'
@@ -11305,7 +11277,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function archiveListing(sku){if(!confirm("Archive SKU "+sku+"? The folder moves to the archive on disk."))return;fetch("/api/listings/"+sku+"/archive",{method:"POST"}).then(function(r){return r.json();}).then(function(d){if(d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert((d&&d.error)||"Archive failed");}}).catch(function(){alert("Network error");});}'
     +'function deleteListingFiles(sku){var typed=prompt("Type DELETE to remove SKU "+sku+" photos and the listing record from disk.");if(typed!=="DELETE")return;fetch("/api/listings/"+sku+"/delete-files",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:"DELETE"})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert((d&&d.error)||"Delete failed");}}).catch(function(){alert("Network error");});}'
     +'function saveCondition(sku){var ta=document.getElementById("c_"+sku);var msg=document.getElementById("cmsg_"+sku);if(!ta)return;if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({condition_box:ta.value})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";setTimeout(function(){msg.textContent="";},1500);}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
-    +'function saveConditionChoice(sku){var sel=document.getElementById("condsel_"+sku);var msg=document.getElementById("condmsg_"+sku);var warn=document.getElementById("condwarn_"+sku);var id=sel?parseInt(sel.value,10):0;if(!id){return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({condition_id:id})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved";}var lab=document.getElementById("condlabel_"+sku);if(lab&&d.condition_label)lab.textContent="eBay condition: "+d.condition_label;var how=document.getElementById("condhow_"+sku);if(how&&d.condition_how)how.textContent=d.condition_how;if(warn){if(d.condition_warning){warn.style.display="";warn.textContent=d.condition_warning;}else{warn.style.display="none";warn.textContent="";}}}else if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"Save failed";}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
+    +'function saveConditionChoice(sku){var sel=document.getElementById("condsel_"+sku);var msg=document.getElementById("condmsg_"+sku);var warn=document.getElementById("condwarn_"+sku);var id=sel?parseInt(sel.value,10):0;if(!id){return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({condition_id:id})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved";}var lab=document.getElementById("condlabel_"+sku);if(lab&&d.condition_label)lab.textContent="eBay condition: "+d.condition_label;var ret=document.getElementById("returns_"+sku);if(ret&&d.condition_returns)ret.textContent="Returns: "+d.condition_returns;var how=document.getElementById("condhow_"+sku);if(how&&d.condition_how)how.textContent=d.condition_how;if(warn){if(d.condition_warning){warn.style.display="";warn.textContent=d.condition_warning;}else{warn.style.display="none";warn.textContent="";}}}else if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"Save failed";}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function saveDescription(sku){var ta=document.getElementById("h_"+sku);var msg=document.getElementById("hmsg_"+sku);if(!ta)return;if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({description_html:ta.innerHTML})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";setTimeout(function(){msg.textContent="";},1500);}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function updateBulkCount(){var all=Array.prototype.slice.call(document.querySelectorAll(".bulkSel"));var sel=all.filter(function(b){return b.checked;});var btn=document.getElementById("listSelectedBtn");if(btn){btn.textContent="List Selected ("+sel.length+")";btn.disabled=sel.length===0;btn.style.opacity=sel.length===0?"0.5":"1";btn.style.cursor=sel.length===0?"not-allowed":"pointer";}var sbtn=document.getElementById("scheduleSelectedBtn");if(sbtn){sbtn.textContent="Schedule Selected ("+sel.length+")";sbtn.disabled=sel.length===0;sbtn.style.opacity=sel.length===0?"0.5":"1";sbtn.style.cursor=sel.length===0?"not-allowed":"pointer";}var sa=document.getElementById("selectAll");if(sa){sa.checked=all.length>0&&sel.length===all.length;}}'
     +'function toggleSelectAll(cb){var all=Array.prototype.slice.call(document.querySelectorAll(".bulkSel"));all.forEach(function(b){b.checked=cb.checked;});updateBulkCount();}'

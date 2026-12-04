@@ -462,16 +462,19 @@ section('RETURN POLICY FOLLOWS CONDITION 7000');
     test('an override to 7000 follows the no-returns profile', condOf(override) === '7000' && profileOf(override) === policy.RETURN_PROFILE_NO_RETURNS && item('B', 3000, { stored: 3000 }).listing.condition_id === 3000);
     test('legacy ReturnPolicy is ReturnsNotAccepted for 7000 and for other conditions', legacyParts.indexOf('<ReturnProfileID>') < 0 && legacyUsed.indexOf('<ReturnProfileID>') < 0 && legacyParts.indexOf('<ReturnsAcceptedOption>ReturnsNotAccepted</ReturnsAcceptedOption>') > 0 && legacyUsed.indexOf('<ReturnsAcceptedOption>ReturnsNotAccepted</ReturnsAcceptedOption>') > 0);
     test('the listing card shows the return policy next to the condition', (function(){
-      var card = extractFn('generateListingsPage');
-      var helper = extractFn('listingReturnPolicyHtml');
-      var at = card.indexOf('listingReturnPolicyHtml(r, skuStr)');
-      var condAt = card.indexOf('Condition Description');
-      var dual = extractFn('buildDualCardHtml');
-      var condLine = dual.indexOf('<b>Condition:</b>');
-      return at > 0 && condAt > at && helper.indexOf('id="returns_') > 0 && helper.indexOf('returnPolicyLabel') > 0
-        && condLine > 0 && dual.indexOf('listingReturnPolicyHtml(r, pl', condLine) > condLine
-        && has('returnProfileIdFor(condId, gradeVal)');
+      var box = extractFn('conditionSubmitHtml');
+      var condAt = box.indexOf('eBay condition:');
+      var retAt = box.indexOf('id="returns_');
+      return condAt > 0 && retAt > condAt && box.indexOf('returnPolicyLabel(id, grade)') > 0
+        && box.indexOf('overflow-wrap:anywhere') > 0
+        && has('returnProfileIdFor(condId, gradeVal)')
+        && has('condition_returns');
     })());
+    var pubBox = {};
+    eval('var conditionPolicy = require("./xrt-condition");\n' + extractFn('resolvePublishCondition') + '\npubBox.pub = resolvePublishCondition;');
+    var overriddenRec = { meta: { grade: 'B', grade_explicit: true }, listing: { title: 'Widget', condition_id: 3000 }, condition_override: { id: 7000 } };
+    var overriddenPick = pubBox.pub(overriddenRec, ['1000', '1500', '3000']);
+    test('resolvePublishCondition submits an override of 7000', overriddenPick.id === 7000 && overriddenPick.via === 'override');
   } catch(e){
     test('return policy AddItem eval', false);
     console.log('    ERROR:', e.message);
