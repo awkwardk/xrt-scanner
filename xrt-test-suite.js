@@ -1420,11 +1420,11 @@ test('button re-enabled on both failure paths', (function(){
 })();
 
 section('VOICE DIMENSIONS — stock box catalog & selectBestBox (presence)');
-test('POLY_MAILER_SPEC matches spec',   has("var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 12, width: 8, height: 4, added_weight_oz: 3 };"));
+test('POLY_MAILER_SPEC matches spec',   has("var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 13, width: 10, height: 2, added_weight_oz: 3 };"));
 test('STOCK_BOXES catalog matches spec', has('{ l: 12, w: 8,  h: 6  },') && has('{ l: 12, w: 10, h: 8  },') && has('{ l: 15, w: 12, h: 10 },') && has('{ l: 16, w: 12, h: 12 },') && has('{ l: 17, w: 11, h: 12 },') && has('{ l: 18, w: 18, h: 16 },') && has('{ l: 20, w: 16, h: 15 },') && has('{ l: 22, w: 13, h: 15 },') && has('{ l: 24, w: 18, h: 18 },') && has('{ l: 24, w: 20, h: 20 },') && has('{ l: 26, w: 16, h: 15 }'));
 test('selectBestBox exists',            has('function selectBestBox(rawWeightOz, itemDims){'));
 test('under-12oz returns Poly Mailer',  has('if(rawWeightOz > 0 && rawWeightOz < 12) return POLY_MAILER_SPEC;'));
-test('1in per face up to 15lb, 2in per face above (both faces, so double it)', has('var bufferPerFace = rawWeightOz <= 240 ? 1 : 2;') && has('var bufferTotal = bufferPerFace * 2;'));
+test('1 inch per face at 6 lb or less, 2 inches per face over that', has('var BOX_PAD_LIGHT_MAX_OZ = 96;') && has('var bufferPerFace = rawWeightOz <= BOX_PAD_LIGHT_MAX_OZ ? 1 : 2;') && has('var bufferTotal = bufferPerFace * 2;'));
 test('padded dims sorted so L >= W',    has('if(padded.w > padded.l){ var t = padded.l; padded.l = padded.w; padded.w = t; }'));
 test('fit check tests both orientations', has('return (box.l >= padded.l && box.w >= padded.w) || (box.w >= padded.l && box.l >= padded.w);'));
 test('smallest fitting box chosen by volume', has('fitting.sort(function(a, b){ return (a.l * a.w * a.h) - (b.l * b.w * b.h); });'));
@@ -1463,7 +1463,7 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     console.log = _log;
     var B = box.pick;
 
-    test('(box) under 12oz -> Poly Mailer regardless of dims', JSON.stringify(B(8, { item_length: 20, item_width: 20, item_height: 20 })) === JSON.stringify({ box_name: 'Poly Mailer', length: 12, width: 8, height: 4, added_weight_oz: 3 }));
+    test('(box) under 12oz -> Poly Mailer regardless of dims', JSON.stringify(B(8, { item_length: 20, item_width: 20, item_height: 20 })) === JSON.stringify({ box_name: 'Poly Mailer', length: 13, width: 10, height: 2, added_weight_oz: 3 }));
     test('(box) exactly 12oz is NOT poly mailer (boundary is exclusive)', B(12, null) === null);
     test('(box) no dims spoken -> null (caller falls back)', B(50, null) === null && B(50, { item_length: 0, item_width: 0, item_height: 0 }) === null);
 
@@ -1474,16 +1474,16 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     test('(box) 12x8x6 exact-fit chosen with no cut-down',         exact && exact.box_name === '12x8x6');
     test('(box) small-box tare is +8oz',                            exact && exact.added_weight_oz === 8);
 
-    // Weight 150oz (96<150<=240 -> tare +32 oz). 1 inch per face: item 18x9x8 pads to 20x11x10.
-    // Smallest stock box is 22x13x15, cut down to 22x13x10.
+    // Weight 150oz is over 6 lb, so 2 inches per face. Item 18x9x8 pads to 22x13x12.
+    // Smallest stock box is 22x13x15, cut down to 22x13x12.
     var cut = B(150, { item_length: 18, item_width: 9, item_height: 8 });
-    test('(box) height cut-down matches the spec worked example', cut && cut.box_name === '22x13x10 (from 22x13x15)' && cut.length === 22 && cut.width === 13 && cut.height === 10);
+    test('(box) height cut-down matches the spec worked example', cut && cut.box_name === '22x13x12 (from 22x13x15)' && cut.length === 22 && cut.width === 13 && cut.height === 12);
     test('(box) medium-box tare is +32oz',                        cut && cut.added_weight_oz === 32);
 
-    // Heavy item (> 240oz -> 2in per face, +4in total per dimension, +48oz tare). item 18x14x8 ->
-    // padded 22x18x12 -> 24x18x18 is the smallest that fits -> cut to 24x18x12.
+    // Over 6 lb uses 2 inches per face. A heavy 18x14x8 pads to 22x18x12.
+    // 24x18x18 is the smallest stock box that fits, cut to 24x18x12.
     var heavy = B(300, { item_length: 18, item_width: 14, item_height: 8 });
-    test('(box) >15lb uses 2in-per-face (4in total) buffer', heavy && heavy.length === 24 && heavy.width === 18 && heavy.height === 12);
+    test('(box) over 6 lb uses 2in per face', heavy && heavy.length === 24 && heavy.width === 18 && heavy.height === 12);
     test('(box) heavy cut-down box name',  heavy && heavy.box_name === '24x18x12 (from 24x18x18)');
     test('(box) heavy tare is +48oz',      heavy && heavy.added_weight_oz === 48);
 
@@ -1494,6 +1494,16 @@ test('Box badge shows the package publish sends', has('function effectivePackage
 
     // Too large for every stock box -> null, caller falls back to calculateShippingTier's box.
     test('(box) nothing fits -> null, never throws', B(500, { item_length: 40, item_width: 30, item_height: 30 }) === null);
+
+    // 4 lb is 6 lb or less: 1 inch per face, so 10x10x7 needs 12x12x9.
+    // The smallest stock box that holds that is 15x12x10, cut to 15x12x9.
+    var fourLb = B(4 * 16, { item_length: 10, item_width: 10, item_height: 7 });
+    test('10x10x7 at 4 lb needs 12x12x9 and takes the smallest stock box', fourLb && fourLb.box_name === '15x12x9 (from 15x12x10)' && fourLb.length === 15 && fourLb.width === 12 && fourLb.height === 9);
+    // 8 lb is over 6 lb: 2 inches per face, so 10x10x7 needs 14x14x11.
+    var eightLb = B(8 * 16, { item_length: 10, item_width: 10, item_height: 7 });
+    test('10x10x7 at 8 lb needs 14x14x11', eightLb && eightLb.length === 20 && eightLb.width === 16 && eightLb.height === 11 && eightLb.box_name === '20x16x11 (from 20x16x15)');
+    var boseLb = B(4.4 * 16, { item_length: 10, item_width: 10, item_height: 7 });
+    test('10x10x7 at 4.4 lb picks the same 15x12x9 box', boseLb && boseLb.box_name === '15x12x9 (from 15x12x10)');
 
     var fitCode = 'var selectBestBox = box.pick;\n' + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('boxVolumeOf') + '\n' + ex('tierBoxForOz') + '\n' + ex('boxFitWarning') + '\n' + ex('applyMeasuredBox') + '\n' + ex('listingPhotosFromIntake') + '\n' + ex('intakeBlockReason') + '\nbox.warn = boxFitWarning; box.apply = applyMeasuredBox; box.block = intakeBlockReason; box.shots = listingPhotosFromIntake;';
     eval(fitCode);
@@ -1688,19 +1698,19 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
 
     // ── Same Zebra printer, but the seller SPOKE dimensions that trigger a height cut-down —
     // proves package_height/box_dimensions/selected_box and the real AddItem XML all use the
-    // CUT-DOWN height (12), never the stock box height (15), end to end. 6-sided padding: item
-    // 18x9x8 with 1 inch per face pads to 20x11x10, landing on stock box 22x13x15 -> cut to 22x13x10.
+    // CUT-DOWN height (12), never the stock box height (15), end to end. Over 6 lb,
+    // 2 inches per face: item 18x9x8 pads to 22x13x12, stock box 22x13x15 cut to 22x13x12.
     var zTierCut = box.tier(9, 6, 604); // 150oz total
     var zVisionCut = { item_name: 'Zebra P4T Direct Thermal Label Printer', brand: 'Zebra', model: 'P4T', category: 'Label Printers', includes: 'AC power adapter', condition_notes: 'light scuffing on case', item_length: 18, item_width: 9, item_height: 8 };
     var zRecordCut = box.assemble('604', 'A3', 4, 'zebra p forty printer 18 by 9 by 8 grade B powers on prints test label', zPvHints, { lbs: 9, oz: 6 }, 4, false, zTierCut, zVisionCut, zAiData);
     zRecordCut.listing.category_id = 175677; zRecordCut.listing.primary_category_id = 175677;
     var zXmlCut = box.buildXml(zRecordCut, { categoryId: zRecordCut.listing.category_id, pictureUrls: simulatePictureUrls(zRecordCut), conditionId: null, policies: null });
 
-    test('(zebra cut-down) package_height is the cut-down height, not stock', zRecordCut.listing.package_height === 10);
+    test('(zebra cut-down) package_height is the cut-down height, not stock', zRecordCut.listing.package_height === 12);
     test('(zebra cut-down) package_length/width match the stock box footprint', zRecordCut.listing.package_length === 22 && zRecordCut.listing.package_width === 13);
-    test('(zebra cut-down) selected_box leads with cut-down dims',   zRecordCut.listing.selected_box === '22x13x10 (from 22x13x15)');
-    test('(zebra cut-down) box_dimensions is the clean cut-down triple', zRecordCut.listing.box_dimensions === '22x13x10');
-    test('(zebra cut-down) AddItem XML PackageDepth uses cut-down 10, never stock 15', zXmlCut.indexOf('<PackageDepth unit="inches">10</PackageDepth>') >= 0 && zXmlCut.indexOf('<PackageDepth unit="inches">15</PackageDepth>') < 0);
+    test('(zebra cut-down) selected_box leads with cut-down dims',   zRecordCut.listing.selected_box === '22x13x12 (from 22x13x15)');
+    test('(zebra cut-down) box_dimensions is the clean cut-down triple', zRecordCut.listing.box_dimensions === '22x13x12');
+    test('(zebra cut-down) AddItem XML PackageDepth uses cut-down 12, never stock 15', zXmlCut.indexOf('<PackageDepth unit="inches">12</PackageDepth>') >= 0 && zXmlCut.indexOf('<PackageDepth unit="inches">15</PackageDepth>') < 0);
     test('(zebra cut-down) AddItem XML PackageLength/Width match footprint', zXmlCut.indexOf('<PackageLength unit="inches">22</PackageLength>') >= 0 && zXmlCut.indexOf('<PackageWidth unit="inches">13</PackageWidth>') >= 0);
 
     // ── Nintendo Switch OLED console — saved=6 photos, photo_6 is the scale photo ──
@@ -3859,7 +3869,7 @@ section('PACKAGE AUDIT AND SAVED BOX');
     test('box text is read with X, spaces, a times sign, and a stock note', upper.ok && upper.boxSize === '20x16x11' && spaced.boxSize === '20x16x11' && times.boxSize === '20x16x11' && noted.boxSize === '20x16x11');
     test('a box that cannot be read is rejected', bad.ok === false && /15x12x10/.test(bad.error));
     var bose = box.pick(62.6, { item_length: 10, item_width: 10, item_height: 7 });
-    test('a 10x10x7 item fits 15x12x10, not 20x16x11', bose && bose.box_name === '15x12x9 (from 15x12x10)' && bose.length === 15 && bose.width === 12 && bose.height === 9);
+    test('a 10x10x7 item near 4 lb fits 15x12x9, not 20x16x11', bose && bose.box_name === '15x12x9 (from 15x12x10)' && bose.length === 15 && bose.width === 12 && bose.height === 9);
     var stale = {
       sku: 3142,
       listing: { selected_box: '20x16x11 (from 20x16x15)', box_dimensions: '20x16x11', shipping_policy: 'GA 6lbs or less' },

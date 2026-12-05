@@ -674,9 +674,9 @@ function shippingPolicyName(id){
 // STOCK_BOXES is the only list used to pick a box when the item's size is known.
 // STANDARD_GA_BOXES / STANDARD_FEDEX_BOXES above stay as the no-size weight-band fallback
 // inside calcShipping(). Edit STOCK_BOXES when the stocked sizes change.
-// selectBestBox() adds about an inch of padding on each face (two inches above 15 lb)
-// and picks the smallest box in this list that fits, then cuts the height down.
-var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 12, width: 8, height: 4, added_weight_oz: 3 };
+// selectBestBox() pads 1 inch per face at BOX_PAD_LIGHT_MAX_OZ (6 lb) or less,
+// and 2 inches per face above that, then picks the smallest box in this list.
+var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 13, width: 10, height: 2, added_weight_oz: 3 };
 var STOCK_BOXES = [
   { l: 12, w: 8,  h: 6  },
   { l: 12, w: 10, h: 8  },
@@ -704,10 +704,10 @@ function selectBestBox(rawWeightOz, itemDims){
   var iH = itemDims && parseFloat(itemDims.item_height);
   if(!(iL > 0) || !(iW > 0) || !(iH > 0)) return null; // nothing spoken — caller falls back
 
-  // Padding on each face. A box has two faces on a side, so this is added twice
-  // per dimension. 1 inch per face up to 15 lb, 2 inches per face above that.
-  // The old 2-inch-per-face pad turned a 10x10x7 item into a 20x16x11 box.
-  var bufferPerFace = rawWeightOz <= 240 ? 1 : 2;
+  // One threshold. 6 lb or less gets 1 inch per face. Anything over 6 lb gets 2.
+  // A box has two faces on a side, so the inches are added twice per dimension.
+  var BOX_PAD_LIGHT_MAX_OZ = 96;
+  var bufferPerFace = rawWeightOz <= BOX_PAD_LIGHT_MAX_OZ ? 1 : 2;
   var bufferTotal = bufferPerFace * 2;
   var padded = { l: iL + bufferTotal, w: iW + bufferTotal, h: iH + bufferTotal };
   if(padded.w > padded.l){ var t = padded.l; padded.l = padded.w; padded.w = t; } // sort so L >= W
