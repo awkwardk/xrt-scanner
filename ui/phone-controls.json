@@ -10,7 +10,7 @@
     { "path": "/profit-checks", "name": "Profit checks", "text": ["Profit checks", "Save hours", "Last 30 days", "Last calendar month"] },
     { "path": "/payouts", "name": "Payouts", "text": ["Payouts", "Show"] },
     { "path": "/ship-check", "name": "Shipping check", "text": ["Shipping check", "Check eBay now"] },
-    { "path": "/package-audit", "name": "Package audit", "text": ["Package audit", "Download CSV", "Read only"] },
+    { "path": "/package-audit", "name": "Package audit", "text": ["Package audit", "Start audit", "Download CSV", "Read only"] },
     { "path": "/stale-stock", "name": "Stale stock", "text": ["Stale stock", "Refresh from eBay", "Download CSV"] }
   ],
   "controls": [

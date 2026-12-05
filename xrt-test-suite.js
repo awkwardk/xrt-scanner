@@ -3933,16 +3933,26 @@ section('PACKAGE AUDIT AND SAVED BOX');
     }
     cb(new Error('write refused'));
   } };
-  ops.pullPackageAudit(client, { pauseMs: 0, records: {}, appPackage: function(){ return { box: '15x12x10', length: 15, width: 12, height: 10, weightLb: 4.5, weightLbs: 4, weightOz: 8, scaleLbs: 3, scaleOz: 14 }; } }, function(err, report){
-    test('the audit only reads GetMyeBaySelling and GetItem', !err && report.readOnly === true && report.wrote === false && report.count === 1 && report.items[0].sku === '3142-E4' && report.items[0].packageType === 'PackageThickEnvelope' && report.items[0].flags.indexOf('differs') >= 0 && names.GetMyeBaySelling && names.GetItem && !names.ReviseItem && !names.AddItem && !names.EndItem && calls.indexOf('ReviseFixedPriceItem') < 0);
+  var progress = [];
+  ops.pullPackageAudit(client, { pauseMs: 0, records: {}, onProgress: function(p){ progress.push(p.done + '/' + p.total); }, appPackage: function(){ return { box: '15x12x10', length: 15, width: 12, height: 10, weightLb: 4.5, weightLbs: 4, weightOz: 8, scaleLbs: 3, scaleOz: 14 }; } }, function(err, report){
+    test('the audit only reads GetMyeBaySelling and GetItem', !err && report.readOnly === true && report.wrote === false && report.count === 1 && report.items[0].sku === '3142-E4' && report.items[0].packageType === 'PackageThickEnvelope' && report.items[0].flags.indexOf('differs') >= 0 && names.GetMyeBaySelling && names.GetItem && !names.ReviseItem && !names.AddItem && !names.EndItem && calls.indexOf('ReviseFixedPriceItem') < 0 && progress.join(',') === '0/1,1/1');
   });
   var blocked = { trading: function(name, xml, cb){ cb(new Error('This check only reads')); } };
   ops.pullPackageAudit(blocked, { pauseMs: 0 }, function(err){
     test('a write call is refused by the read-only guard', !!err);
   });
-  var page = ops.packageAuditPageHtml('admin');
-  var auditRoute = content.slice(content.indexOf("pathOnly === '/api/ops/package-audit'"), content.indexOf("pathOnly === '/api/ops/package-audit'") + 700);
-  test('package audit is an admin read with a CSV download', access.isPublicPath('GET', '/api/ops/package-audit') && !access.isPublicPath('GET', '/package-audit') && access.isAdminOnly('GET', '/package-audit') && access.isAdminOnly('GET', '/package-audit.csv') && page.indexOf('Download CSV') > 0 && page.indexOf('/package-audit.csv') > 0 && page.indexOf('Read only') > 0 && auditRoute.indexOf("req.method !== 'GET'") > 0 && auditRoute.indexOf('This check only reads.') > 0 && auditRoute.indexOf('sendPackageAudit') > 0 && auditRoute.indexOf('ReviseItem') < 0 && content.indexOf('ops.pullPackageAudit') > 0);
+  var first = ops.packageAuditJobStart({ running: false, result: null }, 1000);
+  var second = ops.packageAuditJobStart(first.job, 2000);
+  var moved = ops.packageAuditJobProgress(second.job, 12, 430);
+  var finished = ops.packageAuditJobFinish(moved, { items: [{ sku: '1' }], count: 1, flagged: 0 }, 3000);
+  var runningView = ops.packageAuditJobView(first.job);
+  var doneView = ops.packageAuditJobView(finished);
+  var kept = ops.packageAuditJobFinish({ running: true, id: '9', result: finished.result }, { items: [], error: 'eBay is not connected' }, 4000);
+  test('one audit runs at a time and the finished result keeps its time', first.body.started === true && first.body.status === 'running' && second.body.started === false && second.body.id === '1000' && runningView.status === 'running' && runningView.done === 12 && runningView.total === 430 && !runningView.items && doneView.status === 'finished' && doneView.finishedAt === '1970-01-01T00:00:03.000Z' && doneView.count === 1 && kept.result.items.length === 1 && kept.result.lastError === 'eBay is not connected');
+  var page = ops.packageAuditPageHtml('admin', doneView);
+  var auditRoute = content.slice(content.indexOf("pathOnly === '/api/ops/package-audit'"), content.indexOf("pathOnly === '/api/ops/package-audit'") + 900);
+  var starter = exFn('startPackageAudit');
+  test('package audit starts in the background and the page reads the saved result', access.isPublicPath('GET', '/api/ops/package-audit') && access.isPublicPath('POST', '/api/ops/package-audit') && !access.isPublicPath('GET', '/package-audit') && !access.isPublicPath('POST', '/api/package-audit') && access.isAdminOnly('GET', '/package-audit') && access.isAdminOnly('GET', '/package-audit.csv') && access.isAdminOnly('POST', '/api/package-audit') && access.isAdminOnly('GET', '/api/package-audit') && page.indexOf('Download CSV') > 0 && page.indexOf('Start audit') > 0 && page.indexOf('id="auditStatus"') > 0 && page.indexOf('Read only') > 0 && page.indexOf('Finished 1970-01-01 00:00:03') > 0 && auditRoute.indexOf("query.start === '1'") > 0 && auditRoute.indexOf('This check only reads.') > 0 && auditRoute.indexOf('startPackageAudit') > 0 && auditRoute.indexOf('ReviseItem') < 0 && has('package-audit.json') && starter.indexOf('pullPackageAudit') > 0 && starter.indexOf('ReviseItem') < 0 && starter.indexOf('AddItem') < 0 && starter.indexOf('EndItem') < 0);
   var dimsFn = content.slice(content.indexOf('function editDims(span)'), content.indexOf('function editDims(span)') + 2200);
   test('the box check mark is painted only after the server confirms the save', dimsFn.indexOf('Saving...') >= 0 && dimsFn.indexOf('Saving...') < dimsFn.indexOf('u2713') && dimsFn.indexOf('res.ok&&d.success') >= 0 && dimsFn.indexOf('res.ok&&d.success') < dimsFn.indexOf('u2713') && has('function enqueuePkg(sku,job)'));
 })();
