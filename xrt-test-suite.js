@@ -1421,14 +1421,14 @@ test('button re-enabled on both failure paths', (function(){
 
 section('VOICE DIMENSIONS — stock box catalog & selectBestBox (presence)');
 test('POLY_MAILER_SPEC matches spec',   has("var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 13, width: 10, height: 2, added_weight_oz: 3 };"));
-test('STOCK_BOXES catalog matches spec', has('{ l: 12, w: 8,  h: 6  },') && has('{ l: 12, w: 10, h: 8  },') && has('{ l: 15, w: 12, h: 10 },') && has('{ l: 16, w: 12, h: 12 },') && has('{ l: 17, w: 11, h: 12 },') && has('{ l: 18, w: 18, h: 16 },') && has('{ l: 20, w: 16, h: 15 },') && has('{ l: 22, w: 13, h: 15 },') && has('{ l: 24, w: 18, h: 18 },') && has('{ l: 24, w: 20, h: 20 },') && has('{ l: 26, w: 16, h: 15 }'));
+test('STOCK_BOXES catalog matches spec', has('{ l: 12, w: 8, h: 8 },') && has('{ l: 12, w: 10, h: 8 },') && !has('{ l: 12, w: 8, h: 6 }') && !has('{ l: 12, w: 8, h: 10 }') && has('{ l: 15, w: 12, h: 10 },') && has('{ l: 16, w: 12, h: 12 },') && has('{ l: 17, w: 11, h: 12 },') && has('{ l: 16, w: 16, h: 16 },') && has('{ l: 18, w: 18, h: 16 },') && has('{ l: 20, w: 16, h: 15 },') && has('{ l: 22, w: 13, h: 15 },') && has('{ l: 26, w: 16, h: 15 },') && has('{ l: 27, w: 15, h: 17 },') && has('{ l: 24, w: 18, h: 18 },') && has('{ l: 24, w: 20, h: 20 },') && has('{ l: 24, w: 18, h: 24 },') && has('{ l: 22, w: 22, h: 21.5 }') && has('Grainger #11R208') && has('Grainger #11R327') && has('Grainger #11A747') && has('Grainger; also Lowe\'s small'));
+test('old fallback sizes are not a second list', !has('22x13x8') && !has('24x18x12') && !has('24x18x14'));
 test('selectBestBox exists',            has('function selectBestBox(rawWeightOz, itemDims){'));
 test('under-12oz returns Poly Mailer',  has('if(rawWeightOz > 0 && rawWeightOz < 12) return POLY_MAILER_SPEC;'));
 test('1 inch per face at 6 lb or less, 2 inches per face over that', has('var BOX_PAD_LIGHT_MAX_OZ = 96;') && has('var bufferPerFace = rawWeightOz <= BOX_PAD_LIGHT_MAX_OZ ? 1 : 2;') && has('var bufferTotal = bufferPerFace * 2;'));
-test('padded dims sorted so L >= W',    has('if(padded.w > padded.l){ var t = padded.l; padded.l = padded.w; padded.w = t; }'));
-test('fit check tests both orientations', has('return (box.l >= padded.l && box.w >= padded.w) || (box.w >= padded.l && box.l >= padded.w);'));
-test('smallest fitting box chosen by volume', has('fitting.sort(function(a, b){ return (a.l * a.w * a.h) - (b.l * b.w * b.h); });'));
-test('height cut down to Math.ceil(padded.h)', has('var cutH = Math.ceil(padded.h);') && has('var wasCut = chosen.h > cutH;'));
+test('fit tries every orientation of the item', has('var orders = [[0,1,2],[1,0,2],[0,2,1],[2,0,1],[1,2,0],[2,1,0]];'));
+test('smallest package is the cut box, not the stock cube', has('var pkgVol = pkgL * pkgW * finalH;'));
+test('height cut down to Math.ceil of the side on the box height', has('var cutH = Math.ceil(ph);') && has('var wasCut = heightSide > cutH;'));
 test('tare weight tiers +8/+32/+48oz',  has('var addedOz = rawWeightOz <= 96 ? 8 : (rawWeightOz <= 240 ? 32 : 48);'));
 
 section('VOICE DIMENSIONS — Step 1 prompt parses spoken dimensions');
@@ -1467,11 +1467,11 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     test('(box) exactly 12oz is NOT poly mailer (boundary is exclusive)', B(12, null) === null);
     test('(box) no dims spoken -> null (caller falls back)', B(50, null) === null && B(50, { item_length: 0, item_width: 0, item_height: 0 }) === null);
 
-    // 8x6x4 at 1 inch per face pads to 10x8x6 and fits the 12x8x6 stock box with no cut-down.
+    // 8x6x4 at 1 inch per face pads to 10x8x6. The smallest stock box is 12x8x8, cut to 12x8x6.
     // Weight 50oz (<=96 -> tare +8).
     var exact = B(50, { item_length: 8, item_width: 6, item_height: 4 });
-    test('(box) 8x6x4 pads to the 12x8x6 stock box', exact && exact.length === 12 && exact.width === 8 && exact.height === 6);
-    test('(box) 12x8x6 exact-fit chosen with no cut-down',         exact && exact.box_name === '12x8x6');
+    test('(box) 8x6x4 pads to 12x8x8 cut to 12x8x6', exact && exact.length === 12 && exact.width === 8 && exact.height === 6);
+    test('(box) 12x8x8 is cut down instead of a 12x8x6 stock box', exact && exact.box_name === '12x8x6 (from 12x8x8)');
     test('(box) small-box tare is +8oz',                            exact && exact.added_weight_oz === 8);
 
     // Weight 150oz is over 6 lb, so 2 inches per face. Item 18x9x8 pads to 22x13x12.
@@ -1500,10 +1500,29 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     var fourLb = B(4 * 16, { item_length: 10, item_width: 10, item_height: 7 });
     test('10x10x7 at 4 lb needs 12x12x9 and takes the smallest stock box', fourLb && fourLb.box_name === '15x12x9 (from 15x12x10)' && fourLb.length === 15 && fourLb.width === 12 && fourLb.height === 9);
     // 8 lb is over 6 lb: 2 inches per face, so 10x10x7 needs 14x14x11.
+    // Turning the item lets 16x16x16 hold that, cut to 16x16x11.
     var eightLb = B(8 * 16, { item_length: 10, item_width: 10, item_height: 7 });
-    test('10x10x7 at 8 lb needs 14x14x11', eightLb && eightLb.length === 20 && eightLb.width === 16 && eightLb.height === 11 && eightLb.box_name === '20x16x11 (from 20x16x15)');
+    test('10x10x7 at 8 lb needs 14x14x11 and takes 16x16x16 cut to 16x16x11', eightLb && eightLb.length === 16 && eightLb.width === 16 && eightLb.height === 11 && eightLb.box_name === '16x16x11 (from 16x16x16)');
     var boseLb = B(4.4 * 16, { item_length: 10, item_width: 10, item_height: 7 });
     test('10x10x7 at 4.4 lb picks the same 15x12x9 box', boseLb && boseLb.box_name === '15x12x9 (from 15x12x10)');
+
+    // Confirmed short-notice sizes. 2 lb is 6 lb or less, so 1 inch per face.
+    // 10x6x4 pads to 12x8x6, so 12x8x8 is cut down to that height.
+    var smallExact = B(2 * 16, { item_length: 10, item_width: 6, item_height: 4 });
+    test('10x6x4 at 2 lb picks 12x8x8 cut to 12x8x6', smallExact && smallExact.box_name === '12x8x6 (from 12x8x8)' && smallExact.length === 12 && smallExact.width === 8 && smallExact.height === 6);
+    var cubeItem = B(2 * 16, { item_length: 14, item_width: 14, item_height: 11 });
+    test('14x14x11 at 2 lb picks 16x16x16 cut to 16x16x13', cubeItem && cubeItem.box_name === '16x16x13 (from 16x16x16)' && cubeItem.length === 16 && cubeItem.width === 16 && cubeItem.height === 13);
+    // The long side was spoken as the height. Turning it still lands on 12x8x8 cut to 12x8x6.
+    var turned = B(2 * 16, { item_length: 4, item_width: 6, item_height: 10 });
+    test('a 4x6x10 item is turned to fit 12x8x8 cut to 12x8x6', turned && turned.box_name === '12x8x6 (from 12x8x8)');
+    var cutSmall = B(2 * 16, { item_length: 6, item_width: 4, item_height: 2 });
+    test('6x4x2 at 2 lb picks 12x8x8 cut to 12x8x4', cutSmall && cutSmall.box_name === '12x8x4 (from 12x8x8)' && cutSmall.height === 4);
+    // 10 lb is over 6 lb, so 2 inches per face: 21x16x14 needs 25x20x18.
+    // No stock box holds that, so the pick stays null and the caller flags a manual box.
+    var tooBigItem = B(10 * 16, { item_length: 21, item_width: 16, item_height: 14 });
+    test('21x16x14 at 10 lb needs 25x20x18 and no stock box fits', tooBigItem === null);
+    var decimalBox = B(2 * 16, { item_length: 20, item_width: 20, item_height: 19 });
+    test('22x22x21.5 keeps the decimal in the stock label', decimalBox && decimalBox.box_name === '22x22x21 (from 22x22x21.5)' && decimalBox.height === 21);
 
     var fitCode = 'var selectBestBox = box.pick;\n' + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('boxVolumeOf') + '\n' + ex('tierBoxForOz') + '\n' + ex('boxFitWarning') + '\n' + ex('applyMeasuredBox') + '\n' + ex('listingPhotosFromIntake') + '\n' + ex('intakeBlockReason') + '\nbox.warn = boxFitWarning; box.apply = applyMeasuredBox; box.block = intakeBlockReason; box.shots = listingPhotosFromIntake;';
     eval(fitCode);
@@ -1539,10 +1558,10 @@ section('FEDEX ESTIMATE PADDING — over 6 lb is 1 lb higher; 6 lb and under, an
   try {
     var box = {};
     var code = 'var MIN_THRESHOLD = 30;\n'
+      + (content.match(/var STOCK_BOXES = \[[\s\S]*?\];/) || [''])[0] + '\n'
       + (content.match(/const STANDARD_GA_BOXES\s*=[\s\S]*?;/) || [''])[0] + '\n'
       + (content.match(/const STANDARD_FEDEX_BOXES\s*=[\s\S]*?;/) || [''])[0] + '\n'
       + (content.match(/var POLY_MAILER_SPEC = \{[\s\S]*?\};/) || [''])[0] + '\n'
-      + (content.match(/var STOCK_BOXES = \[[\s\S]*?\];/) || [''])[0] + '\n'
       + ex('_sorted3') + '\n' + ex('_fitsBox') + '\n' + ex('_pickBox') + '\n' + ex('_boxStr') + '\n'
       + ex('calcShipping') + '\n'
       + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n'
@@ -3867,6 +3886,8 @@ section('PACKAGE AUDIT AND SAVED BOX');
     var noted = box.parse('20x16x11 (from 20x16x15)');
     var bad = box.parse('big box');
     test('box text is read with X, spaces, a times sign, and a stock note', upper.ok && upper.boxSize === '20x16x11' && spaced.boxSize === '20x16x11' && times.boxSize === '20x16x11' && noted.boxSize === '20x16x11');
+    var half = box.parse('22x22x21.5');
+    test('a decimal box such as 22x22x21.5 is read', half.ok && half.height === 21.5 && half.boxSize === '22x22x21.5');
     test('a box that cannot be read is rejected', bad.ok === false && /15x12x10/.test(bad.error));
     var bose = box.pick(62.6, { item_length: 10, item_width: 10, item_height: 7 });
     test('a 10x10x7 item near 4 lb fits 15x12x9, not 20x16x11', bose && bose.box_name === '15x12x9 (from 15x12x10)' && bose.length === 15 && bose.width === 12 && bose.height === 9);

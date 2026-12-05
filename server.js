@@ -333,8 +333,28 @@ console.log('[STARTUP] eBay App ID found:', EBAY_APP_ID.length > 0, '| env:', EB
 console.log('[STARTUP] EBAY_APP_ID raw value:', JSON.stringify(EBAY_APP_ID));
 
 // ── SHIPPING & DIMENSIONS CALCULATOR (Feature 3) ──
-const STANDARD_GA_BOXES   = [[12,8,6],[12,10,8],[15,12,10],[22,13,8]];
-const STANDARD_FEDEX_BOXES= [[15,12,10],[22,13,15],[24,18,12]];
+// Inside dimensions, inches. This is the only box list. A weight-only estimate
+// uses the same sizes, so it cannot name a box that is not stocked.
+// Each comment is the store that sells that size on short notice.
+var STOCK_BOXES = [
+  { l: 12, w: 8, h: 8 },       // Grainger #11R208
+  { l: 12, w: 10, h: 8 },      // Grainger #11R327
+  { l: 15, w: 12, h: 10 },     // Walmart; also Lowe's and Home Depot extra-small
+  { l: 16, w: 12, h: 12 },     // Grainger; also Lowe's small
+  { l: 17, w: 11, h: 12 },     // Walmart small moving
+  { l: 16, w: 16, h: 16 },     // Grainger #11A747
+  { l: 18, w: 18, h: 16 },     // Lowe's medium
+  { l: 20, w: 16, h: 15 },     // Home Depot medium
+  { l: 22, w: 13, h: 15 },     // Walmart medium moving
+  { l: 26, w: 16, h: 15 },     // Home Depot large
+  { l: 27, w: 15, h: 17 },     // Walmart large moving
+  { l: 24, w: 18, h: 18 },     // Lowe's large
+  { l: 24, w: 20, h: 20 },     // Home Depot extra-large
+  { l: 24, w: 18, h: 24 },     // U-Haul extra-large
+  { l: 22, w: 22, h: 21.5 }    // Lowe's extra-large
+];
+const STANDARD_GA_BOXES = STOCK_BOXES.map(function(b){ return [b.l, b.w, b.h] });
+const STANDARD_FEDEX_BOXES = STANDARD_GA_BOXES;
 
 function parseWeightOz(w){
   if(w === null || w === undefined || w === '') return null;
@@ -398,7 +418,7 @@ function calcShipping(itemWeightOz, dims, opts){
   }
   var box1 = _pickBox(dims, 2, STANDARD_GA_BOXES);
   return {shipping_policy:'GA 6lbs or less', shipping_profile_id:'272423749015', listed_weight: w + 8, listed_weight_unit:'oz',
-    box_dimensions: box1 ? _boxStr(box1) : (dims ? _boxStr([dims.l+2,dims.w+2,dims.h+2]) : '12x8x6'), polymailer:false};
+    box_dimensions: box1 ? _boxStr(box1) : (dims ? _boxStr([dims.l+2,dims.w+2,dims.h+2]) : '12x8x8'), polymailer:false};
 }
 
 // Single source of truth for the weight -> eBay fulfillment (shipping) business policy
@@ -426,9 +446,9 @@ function calculateShippingTier(lbs, oz, sku){
   function packRound(combinedOz){ var cl = Math.floor(combinedOz / 16); var rem = combinedOz % 16; return rem > 0 ? { l: cl + 1, o: 0 } : { l: cl, o: 0 }; }
   var finalLbs, finalOz, boxSize, tier;
   if(totalOz <= 10){
-    tier = 1; finalLbs = 0; finalOz = 15; boxSize = '12x8x4';
+    tier = 1; finalLbs = 0; finalOz = 15; boxSize = '12x8x8';
   } else if(totalOz <= 15){
-    tier = 2; finalLbs = 1; finalOz = 15; boxSize = '12x8x6';
+    tier = 2; finalLbs = 1; finalOz = 15; boxSize = '12x8x8';
   } else if(totalOz <= 96){
     // Ground Advantage, 6 lb or less: +8 oz, then round up to the next whole pound. Unchanged.
     tier = 3; var r3 = packRound(totalOz + 8);  finalLbs = r3.l; finalOz = r3.o; boxSize = '15x12x10';
@@ -437,7 +457,7 @@ function calculateShippingTier(lbs, oz, sku){
     tier = 4; var r4 = packRound(totalOz + 36); finalLbs = r4.l; finalOz = r4.o; boxSize = '22x13x15';
   } else {
     // Heavy, over 15 lb: +3 lb (was +2 lb). Leftover ounces still round up one more pound.
-    tier = 5; var combinedLbs = lbs + 3; if(oz > 0){ finalLbs = combinedLbs + 1; } else { finalLbs = combinedLbs; } finalOz = 0; boxSize = '24x18x14';
+    tier = 5; var combinedLbs = lbs + 3; if(oz > 0){ finalLbs = combinedLbs + 1; } else { finalLbs = combinedLbs; } finalOz = 0; boxSize = '24x18x18';
   }
   var result = { rawLbs: lbs, rawOz: oz, finalLbs: finalLbs, finalOz: finalOz, boxSize: boxSize, shippingPolicyId: shippingPolicyIdForOz(totalOz), tier: tier };
   console.log('[WEIGHT] SKU ' + (sku == null ? '?' : sku) + ' raw: ' + lbs + 'lb ' + oz + 'oz | tier ' + tier + ' | packed: ' + finalLbs + 'lb ' + finalOz + 'oz | box: ' + boxSize + ' | policy: ' + result.shippingPolicyId);
@@ -671,25 +691,10 @@ function shippingPolicyName(id){
 }
 
 // ── VOICE INTAKE — DIMENSION-AWARE BOX SELECTION (stock box catalog + height cut-down) ──
-// STOCK_BOXES is the only list used to pick a box when the item's size is known.
-// STANDARD_GA_BOXES / STANDARD_FEDEX_BOXES above stay as the no-size weight-band fallback
-// inside calcShipping(). Edit STOCK_BOXES when the stocked sizes change.
-// selectBestBox() pads 1 inch per face at BOX_PAD_LIGHT_MAX_OZ (6 lb) or less,
-// and 2 inches per face above that, then picks the smallest box in this list.
+// selectBestBox() uses STOCK_BOXES above. It pads 1 inch per face at
+// BOX_PAD_LIGHT_MAX_OZ (6 lb) or less, and 2 inches per face above that, then
+// tries every orientation of the item in every box and cuts the height.
 var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 13, width: 10, height: 2, added_weight_oz: 3 };
-var STOCK_BOXES = [
-  { l: 12, w: 8,  h: 6  },
-  { l: 12, w: 10, h: 8  },
-  { l: 15, w: 12, h: 10 },
-  { l: 16, w: 12, h: 12 },
-  { l: 17, w: 11, h: 12 },
-  { l: 18, w: 18, h: 16 },
-  { l: 20, w: 16, h: 15 },
-  { l: 22, w: 13, h: 15 },
-  { l: 24, w: 18, h: 18 },
-  { l: 24, w: 20, h: 20 },
-  { l: 26, w: 16, h: 15 }
-];
 // rawWeightOz: raw scale reading in ounces. itemDims: {item_length, item_width, item_height} in
 // inches as spoken by the seller, or null/incomplete if nothing was spoken.
 // Returns { box_name, length, width, height, added_weight_oz }, or null when there isn't enough
@@ -709,32 +714,51 @@ function selectBestBox(rawWeightOz, itemDims){
   var BOX_PAD_LIGHT_MAX_OZ = 96;
   var bufferPerFace = rawWeightOz <= BOX_PAD_LIGHT_MAX_OZ ? 1 : 2;
   var bufferTotal = bufferPerFace * 2;
-  var padded = { l: iL + bufferTotal, w: iW + bufferTotal, h: iH + bufferTotal };
-  if(padded.w > padded.l){ var t = padded.l; padded.l = padded.w; padded.w = t; } // sort so L >= W
+  var padded = [iL + bufferTotal, iW + bufferTotal, iH + bufferTotal];
+  // Every way to assign the three padded sides onto the box's length, width, and height.
+  // Turning the item is enough, so 18x18x24 and 24x18x18 do not both have to be stocked.
+  var orders = [[0,1,2],[1,0,2],[0,2,1],[2,0,1],[1,2,0],[2,1,0]];
 
-  function fits(box){
-    if(box.h < padded.h) return false;
-    return (box.l >= padded.l && box.w >= padded.w) || (box.w >= padded.l && box.l >= padded.w); // both orientations
+  function dimText(n){
+    var v = Math.round((parseFloat(n) || 0) * 100) / 100;
+    var s = String(v);
+    if(s.indexOf('.') >= 0) s = s.replace(/0+$/, '').replace(/\.$/, '');
+    return s;
   }
-  var fitting = STOCK_BOXES.filter(fits);
-  if(!fitting.length) return null; // too large for the stock catalog — caller falls back
 
-  fitting.sort(function(a, b){ return (a.l * a.w * a.h) - (b.l * b.w * b.h); }); // smallest by volume
-  var chosen = fitting[0];
-  var cutH = Math.ceil(padded.h);
-  var wasCut = chosen.h > cutH;
-  var finalH = wasCut ? cutH : chosen.h;
+  var best = null;
+  for(var bi = 0; bi < STOCK_BOXES.length; bi++){
+    var box = STOCK_BOXES[bi];
+    for(var oi = 0; oi < orders.length; oi++){
+      var o = orders[oi];
+      var pl = padded[o[0]], pw = padded[o[1]], ph = padded[o[2]];
+      var heightSide = box.h;
+      var footOk = (box.l >= pl && box.w >= pw) || (box.w >= pl && box.l >= pw);
+      if(heightSide < ph || !footOk) continue;
+      var cutH = Math.ceil(ph);
+      var wasCut = heightSide > cutH;
+      var finalH = wasCut ? cutH : heightSide;
+      var pkgL = box.l;
+      var pkgW = box.w;
+      var pkgVol = pkgL * pkgW * finalH;
+      var stockVol = box.l * box.w * box.h;
+      var better = !best || pkgVol < best.pkgVol || (pkgVol === best.pkgVol && stockVol < best.stockVol);
+      if(better) best = { box: box, pkgL: pkgL, pkgW: pkgW, finalH: finalH, wasCut: wasCut, pkgVol: pkgVol, stockVol: stockVol };
+    }
+  }
+  if(!best) return null; // too large for the stock catalog — caller falls back
+
   // Label leads with the ACTUAL (cut-down) package dimensions — what really ships — with the stock
   // box shown parenthetically for context, e.g. "22x13x12 (from 22x13x15)". Never the reverse: the
   // stock height must never be the headline number once it has been cut down.
-  var boxName = chosen.l + 'x' + chosen.w + 'x' + finalH + (wasCut ? (' (from ' + chosen.l + 'x' + chosen.w + 'x' + chosen.h + ')') : '');
+  var boxName = dimText(best.pkgL) + 'x' + dimText(best.pkgW) + 'x' + dimText(best.finalH) + (best.wasCut ? (' (from ' + dimText(best.box.l) + 'x' + dimText(best.box.w) + 'x' + dimText(best.box.h) + ')') : '');
 
   // Packaging allowance from the ITEM weight, same bands as calculateShippingTier.
   // 6 lb or less stays +8 oz. Over 6 lb through 15 lb is +2 lb (was +1 lb). Over 15 lb is +3 lb (was +2 lb).
   // The band is chosen before this allowance is added, so a 6 lb item does not pick up the FedEx pound.
   var addedOz = rawWeightOz <= 96 ? 8 : (rawWeightOz <= 240 ? 32 : 48);
 
-  return { box_name: boxName, length: chosen.l, width: chosen.w, height: finalH, added_weight_oz: addedOz };
+  return { box_name: boxName, length: best.pkgL, width: best.pkgW, height: best.finalH, added_weight_oz: addedOz };
 }
 
 // The weight-band box in calculateShippingTier (a 2 lb item and a 6 lb item
@@ -749,11 +773,11 @@ function boxVolumeOf(spec){
 }
 function tierBoxForOz(totalOz){
   totalOz = parseFloat(totalOz) || 0;
-  if(totalOz <= 10) return '12x8x4';
-  if(totalOz <= 15) return '12x8x6';
+  if(totalOz <= 10) return '12x8x8';
+  if(totalOz <= 15) return '12x8x8';
   if(totalOz <= 96) return '15x12x10';
   if(totalOz <= 240) return '22x13x15';
-  return '24x18x14';
+  return '24x18x18';
 }
 function boxFitWarning(opts){
   opts = opts || {};
