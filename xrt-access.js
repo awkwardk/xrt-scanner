@@ -77,7 +77,7 @@ function isPublicPath(method, url){
   if(p === '/ping' || p === '/ping/') return true;
   if(p === '/login' || p === '/api/login' || p === '/api/logout') return true;
   if(p === '/api/backup') return true;
-  if(p === '/api/ops/orders' || p === '/api/ops/payouts' || p === '/api/ops/offer-status' || p === '/api/ops/repair-photos' || p === '/api/ops/snapshots' || p === '/api/ops/snapshots/restore' || p === '/api/ops/disk' || p === '/api/ops/listing-condition' || p === '/api/ops/condition-fix' || p === '/api/ops/ship-check' || p === '/api/ops/profit-checks' || p === '/api/ops/photo-check' || p === '/api/ops/ebay-usage') return true;
+  if(p === '/api/ops/orders' || p === '/api/ops/payouts' || p === '/api/ops/offer-status' || p === '/api/ops/repair-photos' || p === '/api/ops/snapshots' || p === '/api/ops/snapshots/restore' || p === '/api/ops/disk' || p === '/api/ops/listing-condition' || p === '/api/ops/condition-fix' || p === '/api/ops/ship-check' || p === '/api/ops/package-audit' || p === '/api/ops/profit-checks' || p === '/api/ops/photo-check' || p === '/api/ops/ebay-usage') return true;
   if(/^\/api\/ops\/photos\/\d+$/.test(p)) return true;
   if(/^\/(manifest-.*\.json|icon-.*\.png|pick-icon\.svg|pick-manifest\.json|favicon\.ico)$/.test(p)) return true;
   return false;
@@ -90,7 +90,7 @@ function isAdminOnly(method, url){
   if(m === 'DELETE' && /^\/api\/listings\/\d+$/.test(p)) return true;
   if(m === 'DELETE' && /^\/api\/buyers\//.test(p)) return true;
   if(p === '/api/learning/accept' || p === '/api/learning/skip' || p === '/api/learning/sync-sales') return true;
-  if(p === '/api/settings' || p === '/api/best-offer/apply' || p === '/api/markdown/build' || p === '/api/markdown/approve' || p === '/api/repair-photos' || p === '/api/condition-fix/apply' || p === '/condition-fix' || p === '/api/admin/set-return-policy') return true;
+  if(p === '/api/settings' || p === '/api/best-offer/apply' || p === '/api/markdown/build' || p === '/api/markdown/approve' || p === '/api/repair-photos' || p === '/api/condition-fix/apply' || p === '/condition-fix' || p === '/package-audit' || p === '/package-audit.csv' || p === '/api/admin/set-return-policy') return true;
   return false;
 }
 function corsAllowOrigin(origin, host, proto){

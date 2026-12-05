@@ -454,31 +454,196 @@ function calculateShippingTier(lbs, oz, sku){
 // The automatic branch deliberately returns the SAME fields the cards already
 // rendered (listing.shipping_policy, selected_box/tier box/box_dimensions) so
 // records without an override display byte-identically to before.
-function effectiveShipping(record){
+function formatBoxTriple(l, w, h){
+  function n(x){
+    var v = Math.round((parseFloat(x) || 0) * 100) / 100;
+    var s = String(v);
+    if(s.indexOf('.') >= 0) s = s.replace(/0+$/, '').replace(/\.$/, '');
+    return s;
+  }
+  return n(l) + 'x' + n(w) + 'x' + n(h);
+}
+// Reads LxWxH. Accepts x, X, ×, and spaces. A trailing note such as
+// "(from 20x16x15)" is ignored. Anything else is an error, not a silent drop.
+function parseBoxSpec(text){
+  var raw = String(text == null ? '' : text).trim();
+  if(!raw) return { ok: true, empty: true, length: 0, width: 0, height: 0, boxSize: '' };
+  var m = raw.match(/^(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)(?:\s*\(.*\))?\s*$/);
+  if(!m){
+    return { ok: false, empty: false, length: 0, width: 0, height: 0, boxSize: '', error: 'Box size must look like 15x12x10. "' + raw.slice(0, 40) + '" could not be read.' };
+  }
+  var l = parseFloat(m[1]), w = parseFloat(m[2]), h = parseFloat(m[3]);
+  if(!(l > 0 && w > 0 && h > 0)){
+    return { ok: false, empty: false, length: 0, width: 0, height: 0, boxSize: '', error: 'Box size must look like 15x12x10.' };
+  }
+  return { ok: true, empty: false, length: l, width: w, height: h, boxSize: formatBoxTriple(l, w, h) };
+}
+// The one package (box + weight) the card, the audit, and AddItem all use.
+// Actual-package weight and dimensions win. Otherwise the stored tier box wins
+// over the intake label, because a box edit is written onto the tier.
+function effectivePackage(record){
   record = record || {};
   var listing = record.listing || {};
   var meta = record.meta || {};
   var tier = record.shipping_tier || meta.shipping_tier || null;
-  var autoBox = listing.selected_box || ((tier && tier.boxSize) ? tier.boxSize : (listing.box_dimensions || ''));
   var mp = record.manual_package || null;
   var mpLbs = mp ? (parseFloat(mp.lbs) || 0) : 0;
-  var mpOz  = mp ? (parseFloat(mp.oz)  || 0) : 0;
-  if(mpLbs > 0 || mpOz > 0){
-    var totalOz = Math.round((mpLbs * 16) + mpOz);
-    var pid = shippingPolicyIdForOz(totalOz);
+  var mpOz = mp ? (parseFloat(mp.oz) || 0) : 0;
+  var manual = (mpLbs > 0 || mpOz > 0);
+  var box = { ok: true, empty: true, length: 0, width: 0, height: 0, boxSize: '', boxManual: false };
+  if(manual){
     var mpL = parseFloat(mp.length) || 0, mpW = parseFloat(mp.width) || 0, mpH = parseFloat(mp.height) || 0;
-    var hasDims = (mpL > 0 && mpW > 0 && mpH > 0);
-    return { manual: true,
-      policyId: String(pid), policyName: shippingPolicyName(pid),
-      lbs: Math.floor(totalOz / 16), oz: totalOz % 16,
-      boxSize: hasDims ? (mpL + 'x' + mpW + 'x' + mpH) : autoBox,
-      boxManual: hasDims };
+    if(mpL > 0 && mpW > 0 && mpH > 0){
+      box = { ok: true, empty: false, length: mpL, width: mpW, height: mpH, boxSize: formatBoxTriple(mpL, mpW, mpH), boxManual: true };
+    }
   }
-  return { manual: false,
-    policyId: (tier && tier.shippingPolicyId) ? String(tier.shippingPolicyId) : null,
-    policyName: listing.shipping_policy || '',
-    lbs: tier ? tier.finalLbs : null, oz: tier ? tier.finalOz : null,
-    boxSize: autoBox, boxManual: false };
+  if(box.empty){
+    var texts = [];
+    if(tier && tier.boxSize) texts.push(String(tier.boxSize));
+    if(listing.box_dimensions) texts.push(String(listing.box_dimensions));
+    if(listing.selected_box) texts.push(String(listing.selected_box));
+    if(meta.selected_box) texts.push(String(meta.selected_box));
+    var bad = '';
+    for(var bi = 0; bi < texts.length; bi++){
+      var parsed = parseBoxSpec(texts[bi]);
+      if(parsed.ok && !parsed.empty){ box = parsed; box.boxManual = false; break; }
+      if(!parsed.ok && !bad) bad = parsed.error;
+    }
+    if(box.empty && bad) box = { ok: false, empty: true, length: 0, width: 0, height: 0, boxSize: '', boxManual: false, error: bad };
+  }
+  var lbs = null, oz = null, policyId = null, policyName = '';
+  if(manual){
+    var totalOz = Math.round((mpLbs * 16) + mpOz);
+    lbs = Math.floor(totalOz / 16);
+    oz = totalOz % 16;
+    policyId = String(shippingPolicyIdForOz(totalOz));
+    policyName = shippingPolicyName(policyId);
+  } else if(tier && typeof tier.finalLbs === 'number'){
+    lbs = tier.finalLbs;
+    oz = tier.finalOz || 0;
+    policyId = tier.shippingPolicyId ? String(tier.shippingPolicyId) : null;
+    policyName = listing.shipping_policy || (policyId ? shippingPolicyName(policyId) : '');
+  } else {
+    var lwUnit = String(listing.listed_weight_unit || 'oz').toLowerCase();
+    var lwVal = parseFloat(listing.listed_weight) || 0;
+    var legacyOz = Math.round(lwUnit.indexOf('lb') >= 0 ? lwVal * 16 : lwVal);
+    lbs = Math.floor(legacyOz / 16);
+    oz = legacyOz % 16;
+    if(lbs >= 1 && oz > 0){ lbs = lbs + 1; oz = 0; }
+    policyName = listing.shipping_policy || '';
+  }
+  return {
+    manual: manual,
+    boxManual: !!box.boxManual,
+    policyId: policyId,
+    policyName: policyName,
+    lbs: lbs, oz: oz,
+    length: box.length || 0, width: box.width || 0, height: box.height || 0,
+    boxSize: box.boxSize || '',
+    boxError: box.ok ? '' : (box.error || ''),
+    boxManualDims: !!box.boxManual
+  };
+}
+function effectiveShipping(record){
+  var pkg = effectivePackage(record);
+  return {
+    manual: pkg.manual,
+    policyId: pkg.policyId,
+    policyName: pkg.policyName,
+    lbs: pkg.lbs, oz: pkg.oz,
+    boxSize: pkg.boxSize,
+    boxManual: pkg.boxManual,
+    length: pkg.length, width: pkg.width, height: pkg.height,
+    boxError: pkg.boxError
+  };
+}
+function savedBoxSpec(record){
+  var pkg = effectivePackage(record);
+  if(pkg.length > 0 && pkg.width > 0 && pkg.height > 0 && !pkg.boxManual){
+    return { ok: true, empty: false, length: pkg.length, width: pkg.width, height: pkg.height, boxSize: pkg.boxSize };
+  }
+  if(pkg.boxManual){
+    var listing = (record && record.listing) || {};
+    var meta = (record && record.meta) || {};
+    var tier = (record && record.shipping_tier) || meta.shipping_tier || null;
+    var texts = [];
+    if(tier && tier.boxSize) texts.push(String(tier.boxSize));
+    if(listing.box_dimensions) texts.push(String(listing.box_dimensions));
+    if(listing.selected_box) texts.push(String(listing.selected_box));
+    for(var i = 0; i < texts.length; i++){
+      var parsed = parseBoxSpec(texts[i]);
+      if(parsed.ok && !parsed.empty) return parsed;
+    }
+  }
+  if(pkg.length > 0 && pkg.width > 0 && pkg.height > 0){
+    return { ok: true, empty: false, length: pkg.length, width: pkg.width, height: pkg.height, boxSize: pkg.boxSize };
+  }
+  return { ok: true, empty: true, length: 0, width: 0, height: 0, boxSize: '' };
+}
+function writeStoredBox(record, spec){
+  record.listing = record.listing || {};
+  record.meta = record.meta || {};
+  var label = '';
+  var length = null, width = null, height = null;
+  if(spec && !spec.empty && spec.length > 0 && spec.width > 0 && spec.height > 0){
+    length = spec.length;
+    width = spec.width;
+    height = spec.height;
+    label = spec.boxSize || formatBoxTriple(length, width, height);
+  }
+  record.listing.box_dimensions = label;
+  record.listing.package_dimensions = label || null;
+  record.listing.package_length = length;
+  record.listing.package_width = width;
+  record.listing.package_height = height;
+  record.listing.selected_box = label || null;
+  record.meta.selected_box = label || null;
+  record.meta.package_length = length;
+  record.meta.package_width = width;
+  record.meta.package_height = height;
+  if(record.shipping_tier) record.shipping_tier.boxSize = label;
+  if(record.meta.shipping_tier) record.meta.shipping_tier.boxSize = label;
+  record.box_length = length;
+  record.box_width = width;
+  record.box_height = height;
+  return label;
+}
+// A scale-weight edit updates the packed weight and the shipping policy.
+// It does not replace a box that was already chosen.
+function applyScaleWeight(record, lbs, oz, sku){
+  record = record || {};
+  var kept = savedBoxSpec(record);
+  var tier = calculateShippingTier(lbs, oz, sku);
+  if(kept.ok && !kept.empty) tier.boxSize = kept.boxSize;
+  var disp = tier.rawLbs + 'lb ' + tier.rawOz + 'oz';
+  record.meta = record.meta || {};
+  record.listing = record.listing || {};
+  record.weight = disp;
+  record.weightManual = true;
+  record.noWeightFlag = false;
+  record.shipping_tier = tier;
+  record.weight_lbs = tier.rawLbs;
+  record.weight_oz = tier.rawOz;
+  record.scale_warning = false;
+  record.scale_lbs = tier.rawLbs;
+  record.scale_oz = tier.rawOz;
+  record.meta.weight = disp;
+  record.meta.weightLbs = tier.rawLbs;
+  record.meta.weightOzPart = tier.rawOz;
+  record.meta.noWeightFlag = false;
+  record.meta.scale_warning = false;
+  record.meta.scale_lbs = tier.rawLbs;
+  record.meta.scale_oz = tier.rawOz;
+  record.meta.shipping_tier = tier;
+  record.shipping_policy_id = String(tier.shippingPolicyId);
+  record.listing.shipping_policy = shippingPolicyName(tier.shippingPolicyId);
+  record.listing.shipping_profile_id = String(tier.shippingPolicyId);
+  record.listing.shipping_policy_id = String(tier.shippingPolicyId);
+  record.listing.listed_weight = tier.finalLbs;
+  record.listing.listed_weight_unit = 'lbs';
+  record.listing.polymailer = false;
+  writeStoredBox(record, kept.ok && !kept.empty ? kept : parseBoxSpec(tier.boxSize));
+  return { ok: true, tier: tier, weight: disp };
 }
 
 // Shared markup for the "Ship:" / "Box:" cells on a listing card, so the two
@@ -506,10 +671,11 @@ function shippingPolicyName(id){
 }
 
 // ── VOICE INTAKE — DIMENSION-AWARE BOX SELECTION (stock box catalog + height cut-down) ──
-// Separate from STANDARD_GA_BOXES/STANDARD_FEDEX_BOXES above, which are untouched and still drive
-// calcShipping()'s tier-based fallback everywhere else. This catalog is specific to voice intake:
-// when the seller SPEAKS the item's dimensions (Step 1 vision call — see voiceIdentifyFromPhotos),
-// selectBestBox() below picks the smallest real stock box that fits and cuts its height down.
+// STOCK_BOXES is the only list used to pick a box when the item's size is known.
+// STANDARD_GA_BOXES / STANDARD_FEDEX_BOXES above stay as the no-size weight-band fallback
+// inside calcShipping(). Edit STOCK_BOXES when the stocked sizes change.
+// selectBestBox() adds about an inch of padding on each face (two inches above 15 lb)
+// and picks the smallest box in this list that fits, then cuts the height down.
 var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 12, width: 8, height: 4, added_weight_oz: 3 };
 var STOCK_BOXES = [
   { l: 12, w: 8,  h: 6  },
@@ -538,10 +704,10 @@ function selectBestBox(rawWeightOz, itemDims){
   var iH = itemDims && parseFloat(itemDims.item_height);
   if(!(iL > 0) || !(iW > 0) || !(iH > 0)) return null; // nothing spoken — caller falls back
 
-  // Padding Buffer, 6-SIDED: each dimension is bounded by TWO opposite faces (e.g. length has a
-  // front and a back), so the padding is added on both — 2in PER FACE up to 15lb (240oz), 3in per
-  // face above that, i.e. +4in total per dimension up to 15lb, +6in total per dimension above.
-  var bufferPerFace = rawWeightOz <= 240 ? 2 : 3;
+  // Padding on each face. A box has two faces on a side, so this is added twice
+  // per dimension. 1 inch per face up to 15 lb, 2 inches per face above that.
+  // The old 2-inch-per-face pad turned a 10x10x7 item into a 20x16x11 box.
+  var bufferPerFace = rawWeightOz <= 240 ? 1 : 2;
   var bufferTotal = bufferPerFace * 2;
   var padded = { l: iL + bufferTotal, w: iW + bufferTotal, h: iH + bufferTotal };
   if(padded.w > padded.l){ var t = padded.l; padded.l = padded.w; padded.w = t; } // sort so L >= W
@@ -577,11 +743,9 @@ function selectBestBox(rawWeightOz, itemDims){
 // fits replaces that guess. When no size is known, a light item on the big
 // default is sent back to the person holding the item.
 function boxVolumeOf(spec){
-  if(spec == null || spec === '') return 0;
-  if(typeof spec === 'number') return 0;
-  var parts = String(spec).split('x').map(function(n){ return parseFloat(n); });
-  if(parts.length < 3 || !(parts[0] > 0) || !(parts[1] > 0) || !(parts[2] > 0)) return 0;
-  return parts[0] * parts[1] * parts[2];
+  var parsed = parseBoxSpec(spec);
+  if(!parsed.ok || parsed.empty) return 0;
+  return parsed.length * parsed.width * parsed.height;
 }
 function tierBoxForOz(totalOz){
   totalOz = parseFloat(totalOz) || 0;
@@ -1720,6 +1884,27 @@ function buddyAuth(req, res){
   if(!tok.ok){ sendJSON(res, tok.status, { error: tok.error }); return false; }
   return true;
 }
+var listingWriteQueues = {};
+function withListingLock(sku, res, fn){
+  var key = String(sku);
+  if(!listingWriteQueues[key]) listingWriteQueues[key] = [];
+  function start(){
+    var released = false;
+    function release(){
+      if(released) return;
+      released = true;
+      listingWriteQueues[key].shift();
+      if(listingWriteQueues[key].length) listingWriteQueues[key][0]();
+      else delete listingWriteQueues[key];
+    }
+    res.once('finish', release);
+    res.once('close', release);
+    try { fn(); }
+    catch(err){ release(); throw err; }
+  }
+  listingWriteQueues[key].push(start);
+  if(listingWriteQueues[key].length === 1) start();
+}
 function listSafetySnapshots(){
   var dir = path.join(DATA_DIR, 'safety-snapshots');
   var files = [];
@@ -2375,6 +2560,85 @@ function sendShipCheck(res, query, role, asJson){
     });
   });
 }
+var packageAuditBusy = false;
+function appPackageFromRecord(record){
+  record = record || {};
+  try { ensureEnteredMeasure(record); } catch(e){}
+  var pkg = effectivePackage(record);
+  var mp = record.manual_package || {};
+  var scaleLb = parseFloat(record.scale_lbs) || 0;
+  var scaleOz = parseFloat(record.scale_oz) || 0;
+  if(!(scaleLb > 0) && !(scaleOz > 0)){
+    var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || {};
+    scaleLb = parseFloat(tier.rawLbs) || 0;
+    scaleOz = parseFloat(tier.rawOz) || 0;
+  }
+  var overrideBox = '';
+  if((parseFloat(mp.length) || 0) > 0 && (parseFloat(mp.width) || 0) > 0 && (parseFloat(mp.height) || 0) > 0){
+    overrideBox = formatBoxTriple(mp.length, mp.width, mp.height);
+  }
+  return {
+    sku: String(record.sku || (record.listing && record.listing.custom_sku) || ''),
+    box: pkg.boxSize || '',
+    length: pkg.length || 0,
+    width: pkg.width || 0,
+    height: pkg.height || 0,
+    weightLb: (pkg.lbs == null ? 0 : (pkg.lbs || 0)) + ((pkg.oz || 0) / 16),
+    weightLbs: pkg.lbs == null ? 0 : pkg.lbs,
+    weightOz: pkg.oz == null ? 0 : pkg.oz,
+    policyName: pkg.policyName || '',
+    overrideLbs: parseFloat(mp.lbs) || 0,
+    overrideOz: parseFloat(mp.oz) || 0,
+    overrideBox: overrideBox,
+    scaleLbs: scaleLb,
+    scaleOz: scaleOz
+  };
+}
+function sendPackageAudit(res, query, asCsv){
+  function send(report, status){
+    report = report || { readOnly: true, wrote: false, items: [], error: 'Could not read listings' };
+    if(asCsv){
+      res.writeHead(status || 200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="package-audit.csv"',
+        'Cache-Control': 'no-store'
+      });
+      res.end(ops.packageAuditCsv(report));
+      return;
+    }
+    sendJSON(res, status || 200, report);
+  }
+  if(!ebayStatus().connected){
+    send({ readOnly: true, wrote: false, items: [], count: 0, flagged: 0, error: 'eBay is not connected', note: 'Read only. No listing was changed.' });
+    return;
+  }
+  if(packageAuditBusy){
+    send({ readOnly: true, wrote: false, items: [], error: 'A package audit is already running.' });
+    return;
+  }
+  packageAuditBusy = true;
+  withSellerClient(function(err, client){
+    if(err || !client){
+      packageAuditBusy = false;
+      send({ readOnly: true, wrote: false, items: [], error: 'eBay is not connected' });
+      return;
+    }
+    ops.pullPackageAudit(client, {
+      pauseMs: 250,
+      records: localShipRecords(),
+      appPackage: appPackageFromRecord
+    }, function(e2, report){
+      packageAuditBusy = false;
+      if(e2 || !report){
+        send({ readOnly: true, wrote: false, items: [], error: 'Could not read listings' });
+        return;
+      }
+      report.readOnly = true;
+      report.wrote = false;
+      send(report);
+    });
+  });
+}
 var profitBusy = false;
 function loadProfitListings(){
   var rows = [];
@@ -2763,6 +3027,15 @@ function handleSellerOps(req, res){
     sendShipCheck(res, query, '', true);
     return true;
   }
+  if(pathOnly === '/api/ops/package-audit'){
+    if(!buddyAuth(req, res)) return true;
+    if(req.method !== 'GET'){
+      sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This check only reads.' });
+      return true;
+    }
+    sendPackageAudit(res, query, query.format === 'csv');
+    return true;
+  }
   if(pathOnly === '/api/ops/ebay-usage'){
     if(!buddyAuth(req, res)) return true;
     if(req.method !== 'GET'){
@@ -3092,6 +3365,15 @@ function handleSellerOps(req, res){
     res.end(ops.photoCheckPageHtml({}, req.xrtRole || ''));
     return true;
   }
+  if(req.method === 'GET' && pathOnly === '/package-audit'){
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(ops.packageAuditPageHtml(req.xrtRole || ''));
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/package-audit.csv'){
+    sendPackageAudit(res, query, true);
+    return true;
+  }
   if(req.method === 'GET' && pathOnly === '/ship-check'){
     if(query.refresh === '1'){
       sendShipCheck(res, query, req.xrtRole || '', false);
@@ -3321,12 +3603,15 @@ function boxUsedLabel(record){
   record = record || {};
   var listing = record.listing || {};
   var meta = record.meta || {};
-  if(listing.selected_box) return String(listing.selected_box);
-  if(meta.selected_box) return String(meta.selected_box);
-  if(typeof effectiveShipping === 'function'){
-    var eff = effectiveShipping(record);
-    if(eff && eff.boxSize) return String(eff.boxSize);
+  var selected = listing.selected_box || meta.selected_box || '';
+  var eff = '';
+  if(typeof effectivePackage === 'function'){
+    var pkg = effectivePackage(record);
+    if(pkg && pkg.boxSize) eff = String(pkg.boxSize);
   }
+  if(selected && eff && String(selected).indexOf(eff) === 0) return String(selected);
+  if(eff) return eff;
+  if(selected) return String(selected);
   if(listing.box_dimensions) return String(listing.box_dimensions);
   return '';
 }
@@ -3345,6 +3630,36 @@ function formatEnteredLine(record){
 }
 function escHtml(s){
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function packageFitWarning(record){
+  record = ensureEnteredMeasure(record || {});
+  var pkg = effectivePackage(record);
+  var notes = [];
+  var iL = parseFloat(record.entered_length) || 0;
+  var iW = parseFloat(record.entered_width) || 0;
+  var iH = parseFloat(record.entered_height) || 0;
+  var itemVol = (iL > 0 && iW > 0 && iH > 0) ? iL * iW * iH : 0;
+  var boxVol = (pkg.length > 0 && pkg.width > 0 && pkg.height > 0) ? pkg.length * pkg.width * pkg.height : 0;
+  if(itemVol > 0 && boxVol > itemVol * 3){
+    notes.push('Box ' + pkg.boxSize + ' is much bigger than the item (' + formatBoxTriple(iL, iW, iH) + '). Check it before listing.');
+  }
+  var actual = 0;
+  if((parseFloat(record.scale_lbs) || 0) > 0 || (parseFloat(record.scale_oz) || 0) > 0){
+    actual = (parseFloat(record.scale_lbs) || 0) + (parseFloat(record.scale_oz) || 0) / 16;
+  } else if(pkg.lbs != null || pkg.oz != null){
+    actual = (pkg.lbs || 0) + ((pkg.oz || 0) / 16);
+  }
+  var dimLb = boxVol > 0 ? boxVol / 166 : 0;
+  if(actual > 0 && dimLb > actual * 2 && boxVol > 1728){
+    notes.push('Dimensional weight is more than twice the real weight, and the box is over 1 cubic foot.');
+  }
+  if(pkg.boxError) notes.push(pkg.boxError);
+  return notes.join(' ');
+}
+function packageFitWarningHtml(record){
+  var text = packageFitWarning(record);
+  if(!text) return '';
+  return '<div style="flex:1 0 100%;background:#fff3e0;border:1px solid #ef6c00;color:#e65100;padding:10px 12px;border-radius:8px;font-size:16px;line-height:1.45;overflow-wrap:anywhere;">' + escHtml(text) + '</div>';
 }
 function enteredMeasureHtml(record){
   return '<div style="flex:1 0 100%;font-size:16px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word;">' + escHtml(formatEnteredLine(record)) + '</div>';
@@ -5767,6 +6082,7 @@ const server = http.createServer(function(req, res) {
     var pParts = req.url.split('?')[0].split('/');
     if(pParts.length !== 4 || !/^\d+$/.test(pParts[3] || '')){ sendJSON(res,400,{success:false, error:'Bad request'}); return; }
     var pSku = pParts[3];
+    withListingLock(pSku, res, function(){
     parseBody(req, function(perr, parsed){
       if(perr || !parsed){ sendJSON(res,400,{success:false, error:'Bad request'}); return; }
       var priceTouched = false;
@@ -5822,15 +6138,28 @@ const server = http.createServer(function(req, res) {
         }
         priceTouched = true;
       }
-      // CHANGE 1: editable Dimensions (box LxWxH). Stored on the listing and mirrored to the
-      // shipping tier so it flows into the AddItem ShippingPackageDetails. Empty allowed.
+      // Editable box. Reject a size that cannot be read, and write the same
+      // numbers the card and AddItem use. Empty clears the stored box.
       if(parsed.box_dimensions !== undefined){
         pRec.listing = pRec.listing || {};
         var bd = String(parsed.box_dimensions == null ? '' : parsed.box_dimensions).trim();
-        pRec.listing.box_dimensions = bd;
-        if(pRec.shipping_tier){ pRec.shipping_tier.boxSize = bd; }
-        if(pRec.meta && pRec.meta.shipping_tier){ pRec.meta.shipping_tier.boxSize = bd; }
-        console.log('[LISTING] SKU ' + pSku + ' dimensions updated: ' + (bd || '(cleared)'));
+        if(!bd){
+          writeStoredBox(pRec, null);
+          console.log('[LISTING] SKU ' + pSku + ' dimensions cleared');
+        } else {
+          var boxSpec = parseBoxSpec(bd);
+          if(!boxSpec.ok){ sendJSON(res, 400, { success:false, error: boxSpec.error }); return; }
+          var already = effectivePackage(pRec);
+          if(already.boxSize !== boxSpec.boxSize){
+            writeStoredBox(pRec, boxSpec);
+            if(pRec.manual_package && ((parseFloat(pRec.manual_package.lbs) || 0) > 0 || (parseFloat(pRec.manual_package.oz) || 0) > 0)){
+              pRec.manual_package.length = boxSpec.length;
+              pRec.manual_package.width = boxSpec.width;
+              pRec.manual_package.height = boxSpec.height;
+            }
+            console.log('[LISTING] SKU ' + pSku + ' dimensions updated: ' + boxSpec.boxSize);
+          }
+        }
       }
       // FIX 2: new photo order from listings-page drag-and-drop (used when uploading to eBay).
       // Validate against files on disk; keep at least 1 photo; append any existing not listed.
@@ -5917,7 +6246,8 @@ const server = http.createServer(function(req, res) {
         if(parsed.quantity !== undefined) console.log('[LISTING] SKU', pSku, '- updated quantity to', pRec.quantity);
         var condView = conditionSubmitView(pRec);
         var returnsGrade = pRec.grade || (pRec.listing && pRec.listing.grade) || (pRec.meta && pRec.meta.grade) || '';
-        var resp = {success:true, quantity: pRec.quantity, suggested_price: (pRec.listing && pRec.listing.suggested_price), photo_order: pRec.outputPhotos, item_specifics: (pRec.listing && pRec.listing.item_specifics), missing_specifics: pRec.missing_specifics, needs_specifics_review: pRec.needs_specifics_review, title: (pRec.listing && pRec.listing.title), condition_box: (pRec.listing && pRec.listing.condition_box), description_html: (pRec.listing && pRec.listing.description_html), ebay_category_id: pRec.ebay_category_id, ebay_category_name: pRec.ebay_category_name, category_confirmed: pRec.category_confirmed, box_dimensions: (pRec.listing && pRec.listing.box_dimensions), condition_id: condView.id, condition_label: conditionPolicy.conditionChoiceLabel(condView.id), condition_how: conditionPolicy.conditionHowText(condView.decision || {}, pRec), condition_warning: conditionPolicy.conditionConflictWarning(pRec, condView.id), condition_returns: conditionPolicy.returnPolicyLabel(condView.id, returnsGrade), condition_badge: conditionPolicy.displayConditionLabel(pRec), grade: (pRec.meta && pRec.meta.grade) || ''};
+        var shownPkg = effectivePackage(pRec);
+        var resp = {success:true, quantity: pRec.quantity, suggested_price: (pRec.listing && pRec.listing.suggested_price), photo_order: pRec.outputPhotos, item_specifics: (pRec.listing && pRec.listing.item_specifics), missing_specifics: pRec.missing_specifics, needs_specifics_review: pRec.needs_specifics_review, title: (pRec.listing && pRec.listing.title), condition_box: (pRec.listing && pRec.listing.condition_box), description_html: (pRec.listing && pRec.listing.description_html), ebay_category_id: pRec.ebay_category_id, ebay_category_name: pRec.ebay_category_name, category_confirmed: pRec.category_confirmed, box_dimensions: shownPkg.boxSize || '', box_size: shownPkg.boxSize || '', condition_id: condView.id, condition_label: conditionPolicy.conditionChoiceLabel(condView.id), condition_how: conditionPolicy.conditionHowText(condView.decision || {}, pRec), condition_warning: conditionPolicy.conditionConflictWarning(pRec, condView.id), condition_returns: conditionPolicy.returnPolicyLabel(condView.id, returnsGrade), condition_badge: conditionPolicy.displayConditionLabel(pRec), grade: (pRec.meta && pRec.meta.grade) || ''};
         if(extra){ Object.keys(extra).forEach(function(k){ resp[k] = extra[k]; }); }
         sendJSON(res, 200, resp);
         if(priceTouched) schedulePriceRevise(pRec);
@@ -5975,27 +6305,16 @@ const server = http.createServer(function(req, res) {
         });
         return;
       }
-      // FIX 4: editable weight — recalculate shipping tier, box dimensions, and policy id via
-      // calculateShippingTier(). Updates ALL related fields and clears the scale misread flag.
+      // Editable scale weight. Packed weight and the shipping policy change.
+      // A box that was already chosen is kept.
       if(parsed.weight_lbs !== undefined || parsed.weight_oz !== undefined){
         var wlbs = parseInt(parsed.weight_lbs, 10); if(isNaN(wlbs)) wlbs = 0;
         var woz = parseFloat(parsed.weight_oz); if(isNaN(woz)) woz = 0;
         if(wlbs < 0 || woz < 0 || (wlbs === 0 && woz === 0)){ sendJSON(res,400,{success:false, error:'Enter a valid weight (lb and/or oz)'}); return; }
-        var wtierP = calculateShippingTier(wlbs, woz, pSku);
-        var wdisp = wtierP.rawLbs + 'lb ' + wtierP.rawOz + 'oz';
-        var boxParts = String(wtierP.boxSize).split('x');
-        pRec.meta = pRec.meta || {}; pRec.listing = pRec.listing || {};
-        pRec.weight = wdisp; pRec.weightManual = true; pRec.noWeightFlag = false; pRec.shipping_tier = wtierP;
-        pRec.weight_lbs = wtierP.rawLbs; pRec.weight_oz = wtierP.rawOz; pRec.scale_warning = false;
-        pRec.box_length = parseInt(boxParts[0], 10) || null; pRec.box_width = parseInt(boxParts[1], 10) || null; pRec.box_height = parseInt(boxParts[2], 10) || null;
-        pRec.shipping_policy_id = String(wtierP.shippingPolicyId);
-        pRec.meta.weight = wdisp; pRec.meta.weightLbs = wtierP.rawLbs; pRec.meta.weightOzPart = wtierP.rawOz; pRec.meta.noWeightFlag = false; pRec.meta.shipping_tier = wtierP; pRec.meta.scale_warning = false;
-        pRec.listing.shipping_policy = shippingPolicyName(wtierP.shippingPolicyId);
-        pRec.listing.shipping_profile_id = String(wtierP.shippingPolicyId);
-        pRec.listing.shipping_policy_id = String(wtierP.shippingPolicyId);
-        pRec.listing.listed_weight = wtierP.finalLbs; pRec.listing.listed_weight_unit = 'lbs';
-        pRec.listing.box_dimensions = wtierP.boxSize; pRec.listing.polymailer = false;
-        try { var wmp = path.join(pDir, 'meta.json'); if(fs.existsSync(wmp)){ var wm = JSON.parse(fs.readFileSync(wmp,'utf8')); wm.weight = wdisp; wm.weightLbs = wtierP.rawLbs; wm.weightOzPart = wtierP.rawOz; wm.noWeightFlag = false; wm.shipping_tier = wtierP; wm.scale_warning = false; fs.writeFileSync(wmp, JSON.stringify(wm, null, 2)); } } catch(e){}
+        var appliedW = applyScaleWeight(pRec, wlbs, woz, pSku);
+        var wtierP = appliedW.tier;
+        var wdisp = appliedW.weight;
+        try { var wmp = path.join(pDir, 'meta.json'); if(fs.existsSync(wmp)){ var wm = JSON.parse(fs.readFileSync(wmp,'utf8')); wm.weight = wdisp; wm.weightLbs = wtierP.rawLbs; wm.weightOzPart = wtierP.rawOz; wm.noWeightFlag = false; wm.shipping_tier = wtierP; wm.scale_warning = false; wm.selected_box = pRec.listing.selected_box; fs.writeFileSync(wmp, JSON.stringify(wm, null, 2)); } } catch(e){}
         console.log('[LISTING] SKU ' + pSku + ' weight updated — tier ' + wtierP.tier + ', box ' + wtierP.boxSize + ', policy ' + wtierP.shippingPolicyId + ' confirmed');
         finishPatch({ weight: wdisp, weight_lbs: wtierP.rawLbs, weight_oz: wtierP.rawOz, tier: wtierP.tier, box_size: wtierP.boxSize, box_dimensions: wtierP.boxSize, shipping_policy_id: String(wtierP.shippingPolicyId), final_lbs: wtierP.finalLbs, final_oz: wtierP.finalOz });
         return;
@@ -6006,6 +6325,7 @@ const server = http.createServer(function(req, res) {
         if(fp) pRec.listing.audit_ack = { at: new Date().toISOString(), fingerprint: fp, by: req.xrtRole || 'operator' };
       }
       finishPatch();
+    });
     });
     return;
   }
@@ -6221,6 +6541,7 @@ const server = http.createServer(function(req, res) {
   if(req.method==='POST' && req.url==='/api/set-package'){
     parseBody(req, function(err, parsed){
       if(err || !parsed || !parsed.sku){ sendJSON(res,400,{success:false, error:'Bad request'}); return; }
+      withListingLock(parsed.sku, res, function(){
       var norm = normalizeManualPackage(parsed);
       if(!norm.ok){ sendJSON(res,400,{success:false, error:norm.error}); return; }
       var anyWeight = !!norm.value, anyDim = !!(norm.value && norm.value.length);
@@ -6247,14 +6568,16 @@ const server = http.createServer(function(req, res) {
       var effNow = effectiveShipping(record);
       sendJSON(res,200,{success:true, manual_package: record.manual_package || null,
         shipping_policy: effNow.policyName, shipping_policy_id: effNow.policyId,
-        box_dimensions: effNow.boxSize, manual: effNow.manual,
+        box_dimensions: effNow.boxSize, box_size: effNow.boxSize, manual: effNow.manual,
         pkg_label: effNow.manual ? (effNow.lbs + ' lbs ' + effNow.oz + ' oz' + (effNow.boxManual ? (' | ' + effNow.boxSize) : '')) : ''});
+      });
     });
     return;
   }
   if(req.method==='POST' && req.url==='/api/set-weight'){
     parseBody(req, function(err, parsed){
       if(err || !parsed || !parsed.sku){ sendJSON(res,400,{success:false, error:'Bad request'}); return; }
+      withListingLock(parsed.sku, res, function(){
       // FIX 2: accept a RAW scale reading as separate lbs + oz (never total ounces)
       var lbs = parseInt(parsed.lbs, 10); if(isNaN(lbs)) lbs = 0;
       var oz = parseFloat(parsed.oz); if(isNaN(oz)) oz = 0;
@@ -6264,35 +6587,16 @@ const server = http.createServer(function(req, res) {
       if(!fs.existsSync(lp)){ sendJSON(res,404,{success:false, error:'Listing not found for SKU ' + parsed.sku}); return; }
       var record; try { record = JSON.parse(fs.readFileSync(lp, 'utf8')); }
       catch(e){ sendJSON(res,500,{success:false, error:'Bad listing.json'}); return; }
-      record.meta = record.meta || {};
-      record.listing = record.listing || {};
-      // Run the SAME tier calculator used for OCR readings (never bypass it)
-      var tier = calculateShippingTier(lbs, oz, parsed.sku);
-      var disp = tier.rawLbs + 'lb ' + tier.rawOz + 'oz';
-      record.weight = disp;
-      record.weightManual = true;
-      record.noWeightFlag = false;
-      record.scale_warning = false;
-      record.shipping_tier = tier;
-      record.meta.weight = disp;
-      record.meta.weightLbs = tier.rawLbs;
-      record.meta.weightOzPart = tier.rawOz;
-      record.meta.noWeightFlag = false;
-      record.meta.scale_warning = false;
-      record.meta.shipping_tier = tier;
-      // Mirror to legacy listing fields for display consistency
-      record.listing.shipping_policy = shippingPolicyName(tier.shippingPolicyId);
-      record.listing.shipping_profile_id = String(tier.shippingPolicyId);
-      record.listing.listed_weight = tier.finalLbs;
-      record.listing.listed_weight_unit = 'lbs';
-      record.listing.box_dimensions = tier.boxSize;
-      record.listing.polymailer = false;
+      var appliedWt = applyScaleWeight(record, lbs, oz, parsed.sku);
+      var tier = appliedWt.tier;
+      var disp = appliedWt.weight;
       try { fs.writeFileSync(lp, JSON.stringify(record, null, 2)); }
       catch(e){ sendJSON(res,500,{success:false, error:'Write failed'}); return; }
       // Keep the separate meta.json in sync so a rebuild reflects the manual weight
-      try { var mp = path.join(itemDir, 'meta.json'); if(fs.existsSync(mp)){ var m = JSON.parse(fs.readFileSync(mp,'utf8')); m.weight = disp; m.weightLbs = tier.rawLbs; m.weightOzPart = tier.rawOz; m.noWeightFlag = false; m.scale_warning = false; m.shipping_tier = tier; fs.writeFileSync(mp, JSON.stringify(m, null, 2)); } } catch(e){}
+      try { var mp = path.join(itemDir, 'meta.json'); if(fs.existsSync(mp)){ var m = JSON.parse(fs.readFileSync(mp,'utf8')); m.weight = disp; m.weightLbs = tier.rawLbs; m.weightOzPart = tier.rawOz; m.noWeightFlag = false; m.scale_warning = false; m.shipping_tier = tier; m.selected_box = record.listing && record.listing.selected_box; fs.writeFileSync(mp, JSON.stringify(m, null, 2)); } } catch(e){}
       console.log('[WEIGHT] SKU', parsed.sku, '- manual weight set:', disp, '| packed', tier.finalLbs + 'lb ' + tier.finalOz + 'oz | box', tier.boxSize);
       sendJSON(res,200,{success:true, weight:disp, raw_lbs:tier.rawLbs, raw_oz:tier.rawOz, final_lbs:tier.finalLbs, final_oz:tier.finalOz, box_size:tier.boxSize, tier:tier.tier});
+      });
     });
     return;
   }
@@ -9818,80 +10122,31 @@ function buildAddItemXml(record, opts){
   if(qty < 1) qty = 1;
   var customSku = listing.custom_sku || String(sku);
   var shipCost = estimateShipCost(listing);
-  // FIX 2: weight + box come from the stored shipping tier (native lbs/oz) when available.
-  // eBay requires WeightMajor (lbs) + WeightMinor (oz); never send total ounces (error 717).
+  // Weight and box are the same numbers the listing card shows (effectivePackage).
+  // A saved actual package wins. Otherwise the stored tier box wins. Box text is
+  // parsed so 20X16X11 and "20x16x11 (from 20x16x15)" are not dropped.
   var tier = record.shipping_tier || null;
-  var wLbs, wOz, dimXml = '';
-  // ── MANUAL PACKAGE OVERRIDE — HIGHEST PRECEDENCE ─────────────────────────
-  // When the operator has weighed and measured the actual sealed package, those
-  // numbers go to eBay exactly as typed: no calculateShippingTier padding, no
-  // selectBestBox per-face dimensional buffer, no category default, no template
-  // value. Set via POST /api/set-package; submitting that form blank clears the
-  // override and restores the automatic tier path below.
-  // Only unit normalization is applied (17oz -> 1lb 1oz), never rounding up.
-  var mp = record.manual_package || null;
-  var mpLbs = mp ? (parseFloat(mp.lbs) || 0) : 0;
-  var mpOz  = mp ? (parseFloat(mp.oz) || 0) : 0;
-  var mpHasWeight = (mpLbs > 0 || mpOz > 0);
-  var mpPolicyId = null; // set below when a manual weight is present
-  if(mpHasWeight){
-    var mpTotalOz = Math.round((mpLbs * 16) + mpOz);
-    // The manual weight also drives the eBay shipping BUSINESS POLICY, not just the
-    // package numbers: a 10lb sealed package must list under FedEx even when the
-    // stored tier was computed from a lighter bare-item scale reading. Same
-    // thresholds as the automatic path (shippingPolicyIdForOz); the weight and
-    // dimensions themselves are still passed through with no padding at all.
-    mpPolicyId = shippingPolicyIdForOz(mpTotalOz);
-    wLbs = Math.floor(mpTotalOz / 16);
-    wOz = mpTotalOz % 16;
-    var mpL = parseFloat(mp.length) || 0, mpW = parseFloat(mp.width) || 0, mpH = parseFloat(mp.height) || 0;
-    if(mpL > 0 && mpW > 0 && mpH > 0){
-      dimXml = '<PackageDepth unit="inches">' + xmlEscape(String(mpH)) + '</PackageDepth>'
-             + '<PackageLength unit="inches">' + xmlEscape(String(mpL)) + '</PackageLength>'
-             + '<PackageWidth unit="inches">' + xmlEscape(String(mpW)) + '</PackageWidth>';
-      console.log('[EBAY] SKU ' + sku + ' MANUAL package: ' + wLbs + 'lb ' + wOz + 'oz, ' + mpL + 'x' + mpW + 'x' + mpH + 'in (no padding applied)');
-    } else {
-      // Weight was entered without a full set of dimensions — honor the manual
-      // weight and fall back to the tier's box only for the dimensions.
-      if(tier && tier.boxSize){
-        var mbp = String(tier.boxSize).split('x');
-        if(mbp.length === 3){
-          dimXml = '<PackageDepth unit="inches">' + xmlEscape(mbp[2]) + '</PackageDepth>'
-                 + '<PackageLength unit="inches">' + xmlEscape(mbp[0]) + '</PackageLength>'
-                 + '<PackageWidth unit="inches">' + xmlEscape(mbp[1]) + '</PackageWidth>';
-        }
-      }
-      console.log('[EBAY] SKU ' + sku + ' MANUAL weight: ' + wLbs + 'lb ' + wOz + 'oz (no padding); dimensions from ' + (tier && tier.boxSize ? ('tier box ' + tier.boxSize) : 'none'));
-    }
-  } else if(tier && typeof tier.finalLbs === 'number'){
-    wLbs = tier.finalLbs; wOz = tier.finalOz;
-    console.log('[EBAY] SKU ' + sku + ' weight (tier ' + tier.tier + '): ' + wLbs + 'lb ' + wOz + 'oz');
-    if(tier.boxSize){
-      var bp = String(tier.boxSize).split('x');
-      if(bp.length === 3){
-        dimXml = '<PackageDepth unit="inches">' + xmlEscape(bp[2]) + '</PackageDepth>'
-               + '<PackageLength unit="inches">' + xmlEscape(bp[0]) + '</PackageLength>'
-               + '<PackageWidth unit="inches">' + xmlEscape(bp[1]) + '</PackageWidth>';
-        console.log('[EBAY] SKU ' + sku + ' box: ' + tier.boxSize + 'in');
-      }
-    }
+  var pkg = effectivePackage(record);
+  var wLbs = pkg.lbs == null ? 0 : pkg.lbs;
+  var wOz = pkg.oz == null ? 0 : pkg.oz;
+  var dimXml = '';
+  var mpPolicyId = (pkg.manual && pkg.policyId) ? pkg.policyId : null;
+  if(pkg.length > 0 && pkg.width > 0 && pkg.height > 0){
+    dimXml = '<PackageDepth unit="inches">' + xmlEscape(String(pkg.height)) + '</PackageDepth>'
+           + '<PackageLength unit="inches">' + xmlEscape(String(pkg.length)) + '</PackageLength>'
+           + '<PackageWidth unit="inches">' + xmlEscape(String(pkg.width)) + '</PackageWidth>';
+    console.log('[EBAY] SKU ' + sku + (pkg.manual ? ' MANUAL package: ' : ' package: ') + wLbs + 'lb ' + wOz + 'oz, ' + pkg.boxSize + 'in');
+  } else if(pkg.boxError){
+    console.log('[EBAY] SKU ' + sku + ' box was not sent: ' + pkg.boxError);
   } else {
-    // Legacy fallback: derive lbs/oz from listed_weight, round up over 1 lb; dims from record
-    var lwUnit = String(listing.listed_weight_unit || 'oz').toLowerCase();
-    var lwVal = parseFloat(listing.listed_weight) || 0;
-    var totalOz = Math.round(lwUnit.indexOf('lb') >= 0 ? lwVal * 16 : lwVal);
-    wLbs = Math.floor(totalOz / 16);
-    wOz = totalOz % 16;
-    if(wLbs >= 1 && wOz > 0){ wLbs = wLbs + 1; wOz = 0; }
-    console.log('[EBAY] SKU ' + sku + ' weight: ' + totalOz + 'oz → ' + wLbs + 'lb ' + wOz + 'oz');
     var dims = record.dimensions || meta.dimensions || (listing && listing.dimensions) || null;
     var dimL = dims && (dims.l || dims.length), dimW = dims && (dims.w || dims.width), dimH = dims && (dims.h || dims.height);
     if(dimL || dimW || dimH){
       if(dimH) dimXml += '<PackageDepth unit="inches">' + xmlEscape(dimH) + '</PackageDepth>';
       if(dimL) dimXml += '<PackageLength unit="inches">' + xmlEscape(dimL) + '</PackageLength>';
       if(dimW) dimXml += '<PackageWidth unit="inches">' + xmlEscape(dimW) + '</PackageWidth>';
-      console.log('[EBAY] SKU ' + sku + ' dimensions: ' + (dimL || '?') + 'x' + (dimW || '?') + 'x' + (dimH || '?') + 'in');
     }
+    console.log('[EBAY] SKU ' + sku + ' weight: ' + wLbs + 'lb ' + wOz + 'oz');
   }
   var packageXml = '<ShippingPackageDetails>'
     + '<WeightMajor unit="lbs">' + wLbs + '</WeightMajor>'
@@ -11127,6 +11382,7 @@ function buildDualCardHtml(r, i, colors, ebayStat){
     + pkgCellHtml(eff, skuStr)
     + '<span><b>Box:</b> <span id="dim_' + skuStr + '" data-sku="' + skuStr + '" onclick="editDims(this)" title="Click to edit dimensions (LxWxH inches)" style="cursor:pointer;color:#1565c0;border-bottom:1px dashed #1565c0;">' + (eff.boxSize || '(set)') + '</span> <span id="dimmsg_' + skuStr + '" style="font-weight:bold;"></span></span>'
     + enteredMeasureHtml(r)
+    + packageFitWarningHtml(r)
     + '<span style="display:inline-flex;align-items:center;gap:6px;"><label for="qty_' + skuStr + '"><b>Qty:</b></label><input id="qty_' + skuStr + '" type="number" min="1" max="99" value="' + quantity + '" style="width:56px;padding:4px 6px;border:1px solid #bbb;border-radius:4px;font-size:12.5px;"><button onclick="saveQty(\'' + skuStr + '\')" style="padding:4px 10px;border:none;border-radius:4px;cursor:pointer;font-size:12px;font-weight:bold;background:#455a64;color:#fff;">Save</button><span id="qtymsg_' + skuStr + '" style="font-size:12px;"></span></span>'
     + '</div>';
   var weightEntry = !hasWeight ?
@@ -11508,6 +11764,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
       +(!wtier&&listing.listed_weight!=null?'<span><b>Listed Wt:</b> '+listing.listed_weight+' '+(listing.listed_weight_unit||'oz')+'</span>':'')
       +'<span><b>Box:</b> <span id="dim_'+skuStr+'" data-sku="'+skuStr+'" onclick="editDims(this)" title="Click to edit dimensions (LxWxH inches)" style="cursor:pointer;color:#1565c0;border-bottom:1px dashed #1565c0;">'+(eff.boxSize||'(set)')+'</span> <span id="dimmsg_'+skuStr+'" style="font-weight:bold;"></span></span>'
       +enteredMeasureHtml(r)
+      +packageFitWarningHtml(r)
       +perUnitTotal
       +(photoCount < conditionPolicy.MIN_LISTING_PHOTOS
         ? '<span style="color:#c62828;font-weight:bold;flex:1 0 100%;min-width:0;overflow-wrap:anywhere;">Photos: '+photoCount+' — need '+conditionPolicy.MIN_LISTING_PHOTOS+' (scale photo does not count)</span>'
@@ -11585,8 +11842,9 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function scheduleEbay(sku){var inp=document.getElementById("sched_"+sku);var val=inp?inp.value:"";if(!val){alert("Pick a date/time first.");return;}var ms=Date.parse(val);if(isNaN(ms)||ms<=Date.now()){alert("Pick a future date/time.");return;}listEbay(sku,new Date(ms).toISOString());}'
     +'function loadQueue(){fetch("/api/queue-status").then(function(r){return r.json();}).then(function(d){var banner=document.getElementById("queueBanner");if(d.pending>0||d.processing){banner.style.display="block";banner.textContent=d.pending+" listing"+(d.pending===1?"":"s")+" generating...";}else{banner.style.display="none";}var fc=document.getElementById("failedItems");fc.innerHTML="";(d.failed||[]).forEach(function(f){var row=document.createElement("div");row.style.cssText="background:#ffebee;border:1px solid #c62828;color:#b71c1c;padding:8px 14px;border-radius:6px;margin-bottom:8px;font-size:13px;display:flex;align-items:center;gap:12px;";var span=document.createElement("span");span.style.flex="1";span.textContent="SKU "+f.sku+" failed: "+(f.error||"error")+" (after "+f.attempts+" attempts)";var btn=document.createElement("button");btn.textContent="Retry";btn.style.cssText="padding:6px 14px;border:none;border-radius:4px;background:#c62828;color:#fff;font-weight:bold;cursor:pointer;";btn.onclick=function(){retryListing(f.sku);};row.appendChild(span);row.appendChild(btn);fc.appendChild(row);});}).catch(function(){});}'
     +'function retryListing(sku){fetch("/api/retry-listing",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:sku})}).then(function(){loadQueue();});}'
-    +'function saveWeight(sku){var lb=document.getElementById("wtlb_"+sku);var oz=document.getElementById("wtoz_"+sku);var msg=document.getElementById("wtmsg_"+sku);var L=lb?parseInt(lb.value,10):0;if(isNaN(L))L=0;var O=oz?parseFloat(oz.value):0;if(isNaN(O))O=0;if(L<0||O<0||(L===0&&O===0)){if(msg){msg.style.color="#c62828";msg.textContent="Enter lb and/or oz";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/set-weight",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:parseInt(sku,10),lbs:L,oz:O})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713 Packed: "+d.final_lbs+"lb "+d.final_oz+"oz | Box: "+d.box_size;}setTimeout(function(){location.reload();},1200);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
-    +'function applyPkgLabels(sku,d){var sp=document.getElementById("ship_"+sku);if(sp&&d.shipping_policy){sp.textContent=d.shipping_policy;if(d.manual){var mk=document.createElement("span");mk.style.color="#2e7d32";mk.style.fontWeight="bold";mk.textContent=" (actual pkg)";sp.appendChild(mk);}}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions){dm.textContent=d.box_dimensions;}var pk=document.getElementById("mppkg_"+sku);if(pk){if(d.manual){pk.innerHTML="&#128230; Actual Pkg: "+d.pkg_label;pk.style.display="";}else{pk.style.display="none";}}}function savePackage(sku){var g=function(id){var e=document.getElementById(id+"_"+sku);return e?e.value:"";};var msg=document.getElementById("mpmsg_"+sku);var body={sku:parseInt(sku,10),lbs:g("mplb"),oz:g("mpoz"),length:g("mpl"),width:g("mpw"),height:g("mph")};var neg=["lbs","oz","length","width","height"].some(function(k){var v=parseFloat(body[k]);return !isNaN(v)&&v<0;});if(neg){if(msg){msg.style.color="#c62828";msg.textContent="Values must be positive";}return;}if(msg){msg.style.color="#555";msg.textContent="Saving...";}fetch("/api/set-package",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent=d.manual_package?"Saved - overriding padding":"Cleared - automatic padding restored";}applyPkgLabels(sku,d);setTimeout(function(){location.reload();},1000);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
+    +'var pkgChain={};function enqueuePkg(sku,job){var key=String(sku);var prev=pkgChain[key]||Promise.resolve();var run=prev.then(function(){return new Promise(function(done){try{job(done);}catch(e){done();}});},function(){return new Promise(function(done){try{job(done);}catch(e){done();}});});pkgChain[key]=run.then(function(){},function(){});}'
++'function saveWeight(sku){var lb=document.getElementById("wtlb_"+sku);var oz=document.getElementById("wtoz_"+sku);var msg=document.getElementById("wtmsg_"+sku);var L=lb?parseInt(lb.value,10):0;if(isNaN(L))L=0;var O=oz?parseFloat(oz.value):0;if(isNaN(O))O=0;if(L<0||O<0||(L===0&&O===0)){if(msg){msg.style.color="#c62828";msg.textContent="Enter lb and/or oz";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/set-weight",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:parseInt(sku,10),lbs:L,oz:O})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713 Packed: "+d.final_lbs+"lb "+d.final_oz+"oz | Box: "+d.box_size;}setTimeout(function(){location.reload();},1200);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
+    +'function applyPkgLabels(sku,d){var sp=document.getElementById("ship_"+sku);if(sp&&d.shipping_policy){sp.textContent=d.shipping_policy;if(d.manual){var mk=document.createElement("span");mk.style.color="#2e7d32";mk.style.fontWeight="bold";mk.textContent=" (actual pkg)";sp.appendChild(mk);}}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions){dm.textContent=d.box_dimensions;}var pk=document.getElementById("mppkg_"+sku);if(pk){if(d.manual){pk.innerHTML="&#128230; Actual Pkg: "+d.pkg_label;pk.style.display="";}else{pk.style.display="none";}}}function savePackage(sku){var g=function(id){var e=document.getElementById(id+"_"+sku);return e?e.value:"";};var msg=document.getElementById("mpmsg_"+sku);var body={sku:parseInt(sku,10),lbs:g("mplb"),oz:g("mpoz"),length:g("mpl"),width:g("mpw"),height:g("mph")};var neg=["lbs","oz","length","width","height"].some(function(k){var v=parseFloat(body[k]);return !isNaN(v)&&v<0;});if(neg){if(msg){msg.style.color="#c62828";msg.textContent="Values must be positive";}return;}if(msg){msg.style.color="#555";msg.textContent="Saving...";}enqueuePkg(sku,function(finish){fetch("/api/set-package",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(res){var d=res.d||{};if(res.ok&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent=d.manual_package?"\\u2713 Saved":"Cleared - automatic padding restored";}applyPkgLabels(sku,d);setTimeout(function(){location.reload();},1000);}else{if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"Save failed";}}finish();}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}finish();});});}'
     +'function clearPackage(sku){["mplb","mpoz","mpl","mpw","mph"].forEach(function(p){var e=document.getElementById(p+"_"+sku);if(e)e.value="";});savePackage(sku);}'
     +'function repairPhotos(){var pin=prompt("Kendall PIN. This uploads stored photos onto recent eBay listings. It does not change price or title.");if(!pin)return;fetch("/api/repair-photos",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,apply:true})}).then(function(r){return r.json();}).then(function(d){var lines=(d.results||[]).map(function(row){return "SKU "+row.sku+": "+(row.photosOnDisk?row.photosOnDisk.length:0)+" on disk, uploaded "+(row.uploaded||0)+", "+(row.revised?"revised":(row.error||row.note||"not revised"));});alert(lines.join("\\n")||d.error||"Done");}).catch(function(){alert("Could not repair photos");});}'
     +'function saveOfferPct(sku){var el=document.getElementById("bopct_"+sku);if(!el)return;var raw=String(el.value||"").trim();var body={best_offer_pct:raw===""?null:parseFloat(raw)};fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){el.style.borderColor=(d&&d.success)?"#2e7d32":"#c62828";}).catch(function(){el.style.borderColor="#c62828";});}'
@@ -11613,7 +11871,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function addSpec(sku){var nameI=document.getElementById("nf_name_"+sku);var valI=document.getElementById("nf_val_"+sku);var msg=document.getElementById("specmsg_"+sku);var name=nameI?nameI.value.trim():"";var val=valI?valI.value:"";if(!name){if(msg){msg.style.color="#c62828";msg.textContent="Enter a field name";}return;}var body={item_specifics:{}};body.item_specifics[name]=val;if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Added \\u2713";}setTimeout(function(){location.reload();},600);}else{if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"Add failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function editTitle(span){if(span.dataset.editing)return;span.dataset.editing="1";var sku=span.getAttribute("data-sku");var cur=span.getAttribute("data-raw")||span.textContent.replace(/^LOT OF \\d+:\\s*/,"");var inp=document.createElement("input");inp.type="text";inp.value=cur;inp.style.cssText="flex:1;min-width:150px;padding:4px 6px;border:1px solid #1565c0;border-radius:3px;font-size:14px;color:#222;";var cnt=document.createElement("span");cnt.style.cssText="font-size:11px;font-weight:bold;margin-left:6px;";function upd(){var n=inp.value.length;cnt.textContent=n+"/80";cnt.style.color=n>80?"#ff5252":"#cfd8dc";}upd();inp.addEventListener("input",upd);span.textContent="";span.style.borderBottom="none";span.appendChild(inp);span.appendChild(cnt);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=inp.value;fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:nv})}).then(function(r){return r.json();}).then(function(d){span.removeAttribute("data-editing");span.style.borderBottom="1px dashed rgba(255,255,255,0.55)";if(d&&d.success){span.setAttribute("data-raw",nv);span.textContent=nv;flashTick(span,true);}else{span.textContent=cur;flashTick(span,false);}}).catch(function(){span.removeAttribute("data-editing");span.style.borderBottom="1px dashed rgba(255,255,255,0.55)";span.textContent=cur;flashTick(span,false);});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.removeAttribute("data-editing");span.style.borderBottom="1px dashed rgba(255,255,255,0.55)";span.textContent=cur;}});}'
     +'function editCategory(span){if(span.dataset.editing)return;var sku=span.getAttribute("data-sku");var cur=span.getAttribute("data-catid")||((span.textContent.match(/\\d+/)||[""])[0]);var msg=document.getElementById("catmsg_"+sku);var prev=span.innerHTML;if(!cur||cur==="0"||cur==="183446"){span.dataset.editing="1";if(msg){msg.style.color="#8d6e00";msg.textContent="Resolving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({auto_resolve_category:true})}).then(function(r){return r.json();}).then(function(d){span.removeAttribute("data-editing");if(d&&d.success&&d.ebay_category_id){var id=d.ebay_category_id;var nm=d.ebay_category_name?d.ebay_category_name+" ":"";span.setAttribute("data-catid",id);span.textContent=nm+"("+id+")";if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},2000);}}else{span.innerHTML=prev;if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)?d.error:"could not resolve";}}}).catch(function(){span.removeAttribute("data-editing");span.innerHTML=prev;if(msg){msg.style.color="#c62828";msg.textContent="error";}});return;}span.dataset.editing="1";var inp=document.createElement("input");inp.type="text";inp.inputMode="numeric";inp.value=cur;inp.style.cssText="width:90px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=inp.value.trim();span.removeAttribute("data-editing");if(!/^\\d+$/.test(nv)){span.innerHTML=prev;if(msg){msg.style.color="#c62828";msg.textContent="numbers only";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Validating...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({ebay_category_id:nv})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){var id=d.ebay_category_id||nv;var nm=d.ebay_category_name?d.ebay_category_name+" ":"";span.setAttribute("data-catid",id);span.textContent=nm+"("+id+")";if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},2000);}}else{span.innerHTML=prev;if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)?d.error:"failed";}}}).catch(function(){span.innerHTML=prev;if(msg){msg.style.color="#c62828";msg.textContent="error";}});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.removeAttribute("data-editing");span.innerHTML=prev;}});}'
-    +'function editDims(span){if(span.dataset.editing)return;span.dataset.editing="1";var sku=span.getAttribute("data-sku");var msg=document.getElementById("dimmsg_"+sku);var prev=span.textContent;var cur=prev.trim();if(cur==="(set)")cur="";var inp=document.createElement("input");inp.type="text";inp.value=cur;inp.placeholder="LxWxH";inp.style.cssText="width:90px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=inp.value.trim();span.removeAttribute("data-editing");fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({box_dimensions:nv})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){span.textContent=(nv||"(set)");if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},1500);}}else{span.textContent=prev;if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"failed";}}}).catch(function(){span.textContent=prev;if(msg){msg.style.color="#c62828";msg.textContent="error";}});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.removeAttribute("data-editing");span.textContent=prev;}});}'
+    +'function editDims(span){if(span.dataset.editing)return;span.dataset.editing="1";var sku=span.getAttribute("data-sku");var msg=document.getElementById("dimmsg_"+sku);var prev=span.textContent;var cur=prev.trim();if(cur==="(set)")cur="";var inp=document.createElement("input");inp.type="text";inp.value=cur;inp.placeholder="LxWxH";inp.style.cssText="width:90px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=inp.value.trim();span.removeAttribute("data-editing");if(msg){msg.style.color="#555";msg.textContent="Saving...";}enqueuePkg(sku,function(finish){fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({box_dimensions:nv})}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(res){var d=res.d||{};if(res.ok&&d.success){span.textContent=(d.box_size||d.box_dimensions||"(set)");if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},1500);}}else{span.textContent=prev;if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"failed";}}finish();}).catch(function(){span.textContent=prev;if(msg){msg.style.color="#c62828";msg.textContent="error";}finish();});});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.removeAttribute("data-editing");span.textContent=prev;}});}'
     +'function toggleRegen(sku){var pa=document.getElementById("regpanel_"+sku);if(!pa)return;var show=(pa.style.display==="none"||!pa.style.display);pa.style.display=show?"block":"none";if(show){var t=document.getElementById("regnotes_"+sku);if(t)t.focus();}}'
     +'function cancelRegen(sku){var pa=document.getElementById("regpanel_"+sku);if(pa)pa.style.display="none";var m=document.getElementById("regmsg_"+sku);if(m)m.textContent="";}'
     +'function applyRegen(sku,d){var tt=document.getElementById("t_"+sku);if(tt&&d.title!=null)tt.value=d.title;var cc=document.getElementById("c_"+sku);if(cc&&d.condition_box!=null)cc.value=d.condition_box;var hh=document.getElementById("h_"+sku);if(hh&&d.description_html!=null)hh.innerHTML=d.description_html;var ts=document.getElementById("title_"+sku);if(ts&&d.title!=null){ts.setAttribute("data-raw",d.title);ts.textContent=d.title;}var sg=document.getElementById("sug_"+sku);if(sg&&d.suggested_price!=null)sg.textContent=d.suggested_price;}'
