@@ -91,6 +91,53 @@ function conditionChoiceLabel(id){
   return (names[n] || conditionName(n)) + ' (' + n + ')';
 }
 
+// The letter stored on the item follows the condition someone actually chose.
+// New and Open box are A, Used is B, For parts is D.
+var CONDITION_GRADE = { 1000: 'A', 1500: 'A', 3000: 'B', 7000: 'D' };
+function gradeForCondition(id){
+  var n = kendallConditionId(id);
+  return CONDITION_GRADE[n] || '';
+}
+
+// Short name for a card badge. The longer "eBay condition" line stays on the card.
+function conditionBadgeLabel(id){
+  var n = kendallConditionId(id);
+  var names = { 1000: 'New', 1500: 'Open box', 3000: 'Used', 7000: 'For parts' };
+  return names[n] || '';
+}
+
+// Saved condition, ignoring a stale grade letter. Old records keep their
+// condition id; the label is computed from that, with no rewrite.
+function savedConditionId(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var override = record.condition_override && kendallConditionId(record.condition_override.id);
+  if(override) return override;
+  return kendallConditionId(listing.condition_id || record.condition_id || meta.condition_id || meta.intake_condition_id) || 0;
+}
+
+function displayConditionLabel(record){
+  return conditionBadgeLabel(savedConditionId(record));
+}
+
+// Buyer-facing prompt text. Describes the eBay condition, never a grade letter.
+function conditionPromptLine(record){
+  var id = savedConditionId(record);
+  if(id === 7000) return 'eBay condition: For parts or not working. Describe the item as for parts or not working.';
+  if(id === 1500) return 'eBay condition: Open box. Describe the item as open box.';
+  if(id === 1000) return 'eBay condition: New. Describe the item as new.';
+  if(id === 3000) return 'eBay condition: Used. Describe the item as used.';
+  return 'eBay condition was not chosen. Describe only what the photos and notes show.';
+}
+
+function fallbackConditionSentence(record, tail){
+  var id = savedConditionId(record);
+  var name = id === 7000 ? 'For parts or not working' : (conditionBadgeLabel(id) || 'Used');
+  var extra = tail ? (' ' + String(tail).replace(/^\s+/, '')) : ' See photos.';
+  return name + '.' + extra;
+}
+
 // Title, condition box, or Reese's notes. "no repair" is not a parts signal.
 function textIndicatesParts(text){
   var s = String(text || '').toLowerCase().replace(/\s+/g, ' ');
@@ -513,6 +560,14 @@ function stampChosenCondition(record, id, by){
   record.meta.condition_id = n;
   record.meta.condition_source = 'override';
   record.meta.condition_chosen = true;
+  var letter = gradeForCondition(n);
+  if(letter){
+    record.meta.grade = letter;
+    record.grade = letter;
+    record.listing.grade = letter;
+    record.meta.grade_explicit = true;
+    record.meta.parts_spoken = (letter === 'D');
+  }
   return record;
 }
 
@@ -831,6 +886,12 @@ module.exports = {
   returnPolicyLabel: returnPolicyLabel,
   classifyNotes: classifyNotes,
   conditionChoiceLabel: conditionChoiceLabel,
+  gradeForCondition: gradeForCondition,
+  conditionBadgeLabel: conditionBadgeLabel,
+  savedConditionId: savedConditionId,
+  displayConditionLabel: displayConditionLabel,
+  conditionPromptLine: conditionPromptLine,
+  fallbackConditionSentence: fallbackConditionSentence,
   textIndicatesParts: textIndicatesParts,
   conditionHowText: conditionHowText,
   conditionConflictWarning: conditionConflictWarning,
