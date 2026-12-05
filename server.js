@@ -337,13 +337,12 @@ console.log('[STARTUP] EBAY_APP_ID raw value:', JSON.stringify(EBAY_APP_ID));
 // uses the same sizes, so it cannot name a box that is not stocked.
 // Each comment is the store that sells that size on short notice.
 var STOCK_BOXES = [
-  { l: 12, w: 8, h: 6 },       // Walmart kraft shipping
-  { l: 12, w: 8, h: 10 },      // Walmart Pen+Gear shipping
-  { l: 12, w: 10, h: 8 },      // Walmart kraft shipping
+  { l: 12, w: 8, h: 8 },       // Grainger #11R208
+  { l: 12, w: 10, h: 8 },      // Grainger #11R327
   { l: 15, w: 12, h: 10 },     // Walmart; also Lowe's and Home Depot extra-small
-  { l: 16, w: 12, h: 12 },     // Lowe's small
+  { l: 16, w: 12, h: 12 },     // Grainger; also Lowe's small
   { l: 17, w: 11, h: 12 },     // Walmart small moving
-  { l: 16, w: 16, h: 16 },     // Walmart 16 in cube
+  { l: 16, w: 16, h: 16 },     // Grainger #11A747
   { l: 18, w: 18, h: 16 },     // Lowe's medium
   { l: 20, w: 16, h: 15 },     // Home Depot medium
   { l: 22, w: 13, h: 15 },     // Walmart medium moving
@@ -419,7 +418,7 @@ function calcShipping(itemWeightOz, dims, opts){
   }
   var box1 = _pickBox(dims, 2, STANDARD_GA_BOXES);
   return {shipping_policy:'GA 6lbs or less', shipping_profile_id:'272423749015', listed_weight: w + 8, listed_weight_unit:'oz',
-    box_dimensions: box1 ? _boxStr(box1) : (dims ? _boxStr([dims.l+2,dims.w+2,dims.h+2]) : '12x8x6'), polymailer:false};
+    box_dimensions: box1 ? _boxStr(box1) : (dims ? _boxStr([dims.l+2,dims.w+2,dims.h+2]) : '12x8x8'), polymailer:false};
 }
 
 // Single source of truth for the weight -> eBay fulfillment (shipping) business policy
@@ -447,9 +446,9 @@ function calculateShippingTier(lbs, oz, sku){
   function packRound(combinedOz){ var cl = Math.floor(combinedOz / 16); var rem = combinedOz % 16; return rem > 0 ? { l: cl + 1, o: 0 } : { l: cl, o: 0 }; }
   var finalLbs, finalOz, boxSize, tier;
   if(totalOz <= 10){
-    tier = 1; finalLbs = 0; finalOz = 15; boxSize = '12x8x4';
+    tier = 1; finalLbs = 0; finalOz = 15; boxSize = '12x8x8';
   } else if(totalOz <= 15){
-    tier = 2; finalLbs = 1; finalOz = 15; boxSize = '12x8x6';
+    tier = 2; finalLbs = 1; finalOz = 15; boxSize = '12x8x8';
   } else if(totalOz <= 96){
     // Ground Advantage, 6 lb or less: +8 oz, then round up to the next whole pound. Unchanged.
     tier = 3; var r3 = packRound(totalOz + 8);  finalLbs = r3.l; finalOz = r3.o; boxSize = '15x12x10';
@@ -774,8 +773,8 @@ function boxVolumeOf(spec){
 }
 function tierBoxForOz(totalOz){
   totalOz = parseFloat(totalOz) || 0;
-  if(totalOz <= 10) return '12x8x4';
-  if(totalOz <= 15) return '12x8x6';
+  if(totalOz <= 10) return '12x8x8';
+  if(totalOz <= 15) return '12x8x8';
   if(totalOz <= 96) return '15x12x10';
   if(totalOz <= 240) return '22x13x15';
   return '24x18x18';
