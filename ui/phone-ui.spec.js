@@ -263,6 +263,35 @@ test('listings header buttons sit inside the phone width', async function ({ pag
   }
 });
 
+test('listing cards show Used and For parts instead of Grade B', async function ({ page }) {
+  await page.goto('/api/listings', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#condbadge_4242')).toHaveText('Used');
+  await expect(page.locator('#condbadge_4243')).toHaveText('For parts');
+  await expect(page.locator('#condlabel_4242')).toContainText('Used');
+  await expect(page.locator('#condlabel_4243')).toContainText('For parts');
+  await expect(page.locator('body')).not.toContainText('Grade B');
+  const wide = await page.evaluate(function () {
+    var doc = document.documentElement;
+    return { scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth };
+  });
+  expect(wide.scrollWidth).toBeLessThanOrEqual(wide.clientWidth);
+  await page.locator('#card_4242').scrollIntoViewIfNeeded();
+  await shot(page, 'listing-card-used-390x844');
+  await page.locator('#card_4242').screenshot({ path: path.join(SHOTS, 'listing-card-used.png') });
+  await page.locator('#card_4243').scrollIntoViewIfNeeded();
+  await shot(page, 'listing-card-for-parts-390x844');
+  await page.locator('#card_4243').screenshot({ path: path.join(SHOTS, 'listing-card-for-parts.png') });
+
+  const reloaded = page.waitForNavigation({ waitUntil: 'domcontentloaded' });
+  await page.locator('#condsel_4243').selectOption('3000');
+  await expect(page.locator('#condbadge_4243')).toHaveText('Used');
+  await reloaded;
+  await expect(page.locator('#condbadge_4243')).toHaveText('Used');
+  await expect(page.locator('#condlabel_4243')).toContainText('Used');
+  await expect(page.locator('#c_4243')).toHaveValue('Saved for-parts notes.');
+  await expect(page.locator('body')).not.toContainText('Grade B');
+});
+
 test('the test server made no outbound HTTPS calls', async function () {
   const file = process.env.XRT_UI_BLOCK_LOG || path.join('/tmp', 'xrt-phone-ui', 'outbound-blocked.log');
   let text = '';

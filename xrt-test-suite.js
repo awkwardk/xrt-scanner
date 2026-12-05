@@ -1023,6 +1023,10 @@ test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPoli
     test('(voice) record carries sku',     rec.sku === 2601 && rec.meta.shelf === 'B3');
     test('(voice) item specifics built',   rec.listing.item_specifics.Brand === 'Dell' && rec.listing.item_specifics.Model === 'E5470');
     test('(voice) source tagged',          rec.source === 'voice_intake' && rec.meta.source === 'voice_intake');
+    var partsVoice = R(7001, P('Dell monitor scratched bezel 2 pounds'), 'A1', 0, { condition_id: 7000 });
+    test('(voice) chosen 7000 shows For parts and grade D', partsVoice.meta.grade === 'D' && partsVoice.listing.condition_id === 7000 && /for parts/i.test(partsVoice.listing.condition_box) && !/grade\s*b/i.test(partsVoice.listing.condition_box) && !/grade\s*b/i.test(partsVoice.listing.description_html));
+    var plainVoice = R(7002, P('Dell monitor powers on 2 pounds'), 'A1', 0, {});
+    test('(voice) fallback text has no Grade B', !/grade\s*b/i.test(plainVoice.listing.condition_box) && !/grade\s*b/i.test(plainVoice.listing.description_html) && /used/i.test(plainVoice.listing.condition_box));
     var boseRec = R(3142, boseSpoken, 'E4', 0, {});
     test('(voice) intake stores raw dims and spoken weight on the item', boseRec.entered_length === 10 && boseRec.entered_width === 10 && boseRec.entered_height === 7 && boseRec.entered_weight_lbs === 4 && boseRec.meta.entered_height === 7 && boseRec.listing.box_dimensions !== '10x10x7');
   } catch(e){
@@ -2814,6 +2818,32 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   var openBox = { listing: { title: 'Sealed Widget', condition_id: 1000 }, meta: { grade: 'A', grade_explicit: true, notes: 'factory sealed', intake_condition_id: 1500 } };
   cond.applyRecord(openBox);
   test('an explicit Open box choice is 1500', cond.stampChosenCondition(openBox, 1500, 'processor').listing.condition_id === 1500);
+
+  test('chosen conditions map to grades', cond.gradeForCondition(1000) === 'A' && cond.gradeForCondition(1500) === 'A' && cond.gradeForCondition(3000) === 'B' && cond.gradeForCondition(7000) === 'D');
+  var voiceParts = { listing: { title: 'Old radio', condition_box: 'Keep this description.', description_html: '<p>Keep this description.</p>', condition_id: 3000 }, meta: { grade: 'B', grade_explicit: false } };
+  cond.stampChosenCondition(voiceParts, 7000, 'intake');
+  test('a voice item stamped 7000 shows For parts and grade D', voiceParts.meta.grade === 'D' && cond.displayConditionLabel(voiceParts) === 'For parts' && voiceParts.listing.condition_id === 7000);
+  test('stamping a condition does not rewrite the saved title or description', voiceParts.listing.title === 'Old radio' && voiceParts.listing.condition_box === 'Keep this description.' && voiceParts.listing.description_html === '<p>Keep this description.</p>');
+  cond.stampChosenCondition(voiceParts, 3000, 'card');
+  test('changing the condition on the card updates the label', voiceParts.meta.grade === 'B' && cond.displayConditionLabel(voiceParts) === 'Used' && voiceParts.listing.title === 'Old radio');
+  var staleParts = { listing: { title: 'Saved title', condition_box: 'Saved box.', condition_id: 7000 }, meta: { grade: 'B', grade_explicit: false }, condition_override: { id: 7000 } };
+  var staleBefore = staleParts.listing.title + '|' + staleParts.listing.condition_box + '|' + staleParts.meta.grade;
+  test('an old 7000 item shows For parts from the saved condition without a migration', cond.displayConditionLabel(staleParts) === 'For parts' && (staleParts.listing.title + '|' + staleParts.listing.condition_box + '|' + staleParts.meta.grade) === staleBefore);
+  var prompt7000 = cond.conditionPromptLine({ meta: { grade: 'B' }, listing: { condition_id: 7000 }, condition_override: { id: 7000 } });
+  test('the AI prompt for 7000 says for parts or not working and has no good used', /for parts/i.test(prompt7000) && /not working/i.test(prompt7000) && !/good used/i.test(prompt7000));
+  var fallback7000 = cond.fallbackConditionSentence({ listing: { condition_id: 7000 }, meta: { grade: 'B' }, condition_override: { id: 7000 } }, 'See photos.');
+  var fallbackUsed = cond.fallbackConditionSentence({ listing: { condition_id: 3000 }, meta: { grade: 'B' } }, 'See photos.');
+  test('fallback text names the condition and has no Grade B', /For parts or not working/.test(fallback7000) && !/grade\s*b/i.test(fallback7000) && /Used/.test(fallbackUsed) && !/grade\s*b/i.test(fallbackUsed));
+  test('listing prompts and cards use the condition, not a Grade badge', exFn('buildDualUserMessage').indexOf('conditionPromptLine') > 0 && exFn('regenerateListing').indexOf('conditionPromptLine') > 0 && exFn('processItem').indexOf('conditionPromptLine') > 0 && exFn('generateVoiceListingAI').indexOf('conditionPromptLine') > 0 && exFn('buildAddItemXml').indexOf('fallbackConditionSentence') > 0 && has('function listingConditionBadge(') && has('condbadge_') && !has("B:'Good'") && !has("Grade ' + grade") && !has("Grade '+grade"));
+  try {
+    var conditionPolicy = require('./xrt-condition');
+    var dualPrompt = (new Function('conditionPolicy', exFn('buildDualUserMessage') + '\nreturn buildDualUserMessage;'))(conditionPolicy);
+    var dualText = dualPrompt({ sku: 1, meta: { grade: 'B' }, listing: { title: 'Radio', condition_id: 7000 }, condition_override: { id: 7000 } }, '');
+    test('the dual-pipeline prompt input for 7000 has no good used', /for parts/i.test(dualText) && /not working/i.test(dualText) && !/good used/i.test(dualText));
+  } catch(promptErr){
+    test('the dual-pipeline prompt input for 7000 has no good used', false);
+    console.log('    ERROR:', promptErr.message);
+  }
 })();
 
 section('SEALED LISTING FIX — preview, approval, SKU prefix');

@@ -18,17 +18,27 @@ function auditFingerprint(record) {
   ].join('||');
 }
 
+function writeItem(dataDir, record) {
+  const dir = path.join(dataDir, 'items', String(record.sku));
+  fs.mkdirSync(dir, { recursive: true });
+  record.listing = record.listing || {};
+  record.listing.audit = record.listing.audit || { verdict: 'pass', reasons: ['Phone check fixture'], fingerprint: '' };
+  record.listing.audit.fingerprint = auditFingerprint(record);
+  fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(record, null, 2));
+}
+
 function seed(dataDir) {
   fs.rmSync(dataDir, { recursive: true, force: true });
-  const sku = '4242';
-  const dir = path.join(dataDir, 'items', sku);
-  fs.mkdirSync(dir, { recursive: true });
-  const record = {
+  // Grade stays B on purpose. The card label comes from the saved condition.
+  writeItem(dataDir, {
     sku: 4242,
     quantity: 1,
-    meta: { grade: 'B', grade_explicit: true, shelf: 'A1', quantity: 1, photoCount: 0 },
+    condition_id: 3000,
+    condition_override: { id: 3000, by: 'intake' },
+    meta: { grade: 'B', grade_explicit: true, shelf: 'A1', quantity: 1, photoCount: 0, condition_id: 3000, condition_source: 'override' },
     listing: {
       title: 'Test Widget',
+      condition_id: 3000,
       condition_box: 'Used and tested.',
       description_html: '<p>Test widget for the phone check.</p>',
       suggested_price: 40,
@@ -43,9 +53,30 @@ function seed(dataDir) {
       price_note: '',
       audit: { verdict: 'pass', reasons: ['Phone check fixture'], fingerprint: '' }
     }
-  };
-  record.listing.audit.fingerprint = auditFingerprint(record);
-  fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(record, null, 2));
+  });
+  writeItem(dataDir, {
+    sku: 4243,
+    quantity: 1,
+    condition_id: 7000,
+    condition_override: { id: 7000, by: 'intake' },
+    meta: { grade: 'B', grade_explicit: false, shelf: 'B2', quantity: 1, photoCount: 0, condition_id: 7000, condition_source: 'override' },
+    listing: {
+      title: 'Broken Radio',
+      condition_id: 7000,
+      condition_box: 'Saved for-parts notes.',
+      description_html: '<p>Saved for-parts description.</p>',
+      suggested_price: 15,
+      avg_sold_price: 18,
+      price_low: 10,
+      price_high: 25,
+      accept_price: 12,
+      decline_price: 8,
+      is_lot: false,
+      lot_quantity: 1,
+      item_specifics: { Brand: 'Acme' },
+      price_note: ''
+    }
+  });
   fs.writeFileSync(path.join(dataDir, 'promoted-report.json'), JSON.stringify({
     at: '2026-12-03T23:34:55.000Z',
     reportAt: '2026-12-03T23:34:55.000Z',
