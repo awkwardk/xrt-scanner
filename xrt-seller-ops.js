@@ -1600,7 +1600,11 @@ module.exports = {
   packageAuditCsv: packageAuditCsv,
   packageAuditReport: packageAuditReport,
   pullPackageAudit: pullPackageAudit,
-  packageAuditPageHtml: packageAuditPageHtml
+  packageAuditPageHtml: packageAuditPageHtml,
+  packageAuditJobStart: packageAuditJobStart,
+  packageAuditJobProgress: packageAuditJobProgress,
+  packageAuditJobFinish: packageAuditJobFinish,
+  packageAuditJobView: packageAuditJobView
 };
 
 function pictureRepairExcluded(sku, rec){
@@ -3099,10 +3103,12 @@ function pullPackageAudit(client, opts, cb){
   var pause = opts.pauseMs != null ? Number(opts.pauseMs) : 250;
   var records = opts.records || {};
   var appFor = typeof opts.appPackage === 'function' ? opts.appPackage : function(){ return {}; };
+  var onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : function(){};
   var safe = { trading: function(name, xml, done){ shipTrading(client, name, xml, done); } };
   pullActiveListings(safe, function(err, items){
     if(err){ cb(err); return; }
     items = items || [];
+    try { onProgress({ done: 0, total: items.length }); } catch(e){}
     var out = [];
     var i = 0;
     function next(){
@@ -3115,17 +3121,90 @@ function pullPackageAudit(client, opts, cb){
         var app = {};
         try { app = appFor(record, listItem) || {}; } catch(appErr){ app = {}; }
         out.push(packageAuditRow(listItem, parsed, app));
+        try { onProgress({ done: out.length, total: items.length }); } catch(e3){}
         shipLater(next, pause);
       });
     }
     next();
   });
 }
-function packageAuditPageHtml(role){
+function packageAuditJobStart(job, now){
+  job = job || {};
+  if(job.running){
+    return {
+      job: job,
+      body: { readOnly: true, wrote: false, started: false, status: 'running', id: job.id, done: job.done || 0, total: job.total == null ? null : job.total }
+    };
+  }
+  var id = String(now || Date.now());
+  var next = { running: true, id: id, done: 0, total: null, startedAt: new Date(now || Date.now()).toISOString(), result: job.result || null };
+  return {
+    job: next,
+    body: { readOnly: true, wrote: false, started: true, status: 'running', id: id, done: 0, total: null }
+  };
+}
+function packageAuditJobProgress(job, done, total){
+  if(!job || !job.running) return job;
+  job.done = done;
+  job.total = total;
+  return job;
+}
+function packageAuditJobFinish(job, report, now){
+  job = job || {};
+  report = report || {};
+  var failed = !!(report.error && !(report.items && report.items.length));
+  if(failed && job.result && job.result.items && job.result.items.length){
+    job.result.status = 'finished';
+    job.result.readOnly = true;
+    job.result.wrote = false;
+    job.result.lastError = report.error;
+    return { running: false, result: job.result };
+  }
+  report.readOnly = true;
+  report.wrote = false;
+  report.status = 'finished';
+  report.id = job.id || report.id || null;
+  report.startedAt = job.startedAt || report.startedAt || null;
+  report.finishedAt = new Date(now || Date.now()).toISOString();
+  return { running: false, result: report };
+}
+function packageAuditJobView(job){
+  job = job || {};
+  if(job.running){
+    return { readOnly: true, wrote: false, status: 'running', id: job.id, done: job.done || 0, total: job.total == null ? null : job.total };
+  }
+  if(job.result && (job.result.finishedAt || job.result.status === 'finished')){
+    job.result.status = 'finished';
+    job.result.readOnly = true;
+    job.result.wrote = false;
+    return job.result;
+  }
+  return { readOnly: true, wrote: false, status: 'idle', items: [], count: 0, flagged: 0, finishedAt: null, note: 'No audit has finished yet.' };
+}
+function packageAuditPageHtml(role, view){
+  view = view || {};
+  var statusText = 'No audit has finished yet.';
+  if(view.status === 'running'){
+    statusText = 'Reading listings: ' + (view.done || 0) + ' of ' + (view.total == null ? '…' : view.total);
+  } else if(view.finishedAt){
+    statusText = 'Finished ' + String(view.finishedAt).replace('T', ' ').slice(0, 19) + ' UTC. ' + (view.count || 0) + ' listings, ' + (view.flagged || 0) + ' flagged.';
+  } else if(view.error){
+    statusText = String(view.error);
+  }
   var intro = '<h1>Package audit</h1>'
-    + '<p>Read only. This does not change a listing, a price, or a shipping policy. It reads every active listing and compares the box and weight on eBay with the box and weight this app would send.</p>'
-    + '<p>It can take a few minutes. Each listing is one read, with a short pause between them.</p>'
+    + '<p style="overflow-wrap:anywhere;">Read only. This does not change a listing, a price, or a shipping policy. It reads every active listing in the background and compares the box and weight on eBay with the box and weight this app would send. You can leave this page. The last finished result is kept on disk.</p>'
+    + '<p><button id="auditStart" type="button" style="padding:12px 16px;background:#2e7d32;color:#fff;border:none;border-radius:6px;font-weight:bold;font-size:16px;">Start audit</button></p>'
+    + '<p id="auditStatus" style="overflow-wrap:anywhere;">' + htmlEscape(statusText) + '</p>'
     + '<p><a href="/package-audit.csv" style="display:inline-block;padding:12px 16px;background:#1565c0;color:#fff;border-radius:6px;text-decoration:none;font-weight:bold;">Download CSV</a></p>'
-    + '<p>A script with the backup token can use <span style="font-family:monospace;">GET /api/ops/package-audit</span>. Add <span style="font-family:monospace;">?format=csv</span> for the spreadsheet.</p>';
+    + '<p style="overflow-wrap:anywhere;">Download CSV is the last finished result. A script with the backup token starts a run with GET /api/ops/package-audit?start=1 and reads it with GET /api/ops/package-audit. Add format=csv for the spreadsheet once it has finished.</p>'
+    + '<script>(function(){'
+    + 'function paint(d){var el=document.getElementById("auditStatus");if(!el||!d)return;'
+    + 'if(d.status==="running"){el.textContent="Reading listings: "+(d.done||0)+" of "+(d.total==null?"…":d.total);return;}'
+    + 'if(d.finishedAt){el.textContent="Finished "+String(d.finishedAt).replace("T"," ").slice(0,19)+" UTC. "+(d.count||0)+" listings, "+(d.flagged||0)+" flagged.";return;}'
+    + 'el.textContent=d.error||"No audit has finished yet.";}'
+    + 'function poll(){fetch("/api/package-audit").then(function(r){return r.json();}).then(paint).catch(function(){});}'
+    + 'var btn=document.getElementById("auditStart");if(btn)btn.addEventListener("click",function(){btn.disabled=true;fetch("/api/package-audit",{method:"POST"}).then(function(r){return r.json();}).then(function(d){paint(d);btn.disabled=false;}).catch(function(){btn.disabled=false;});});'
+    + 'poll();setInterval(poll,3000);'
+    + '})();</script>';
   return pageShell('Package audit', role, intro);
 }

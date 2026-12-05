@@ -1564,6 +1564,7 @@ var ACTIVE_LISTINGS_FILE = path.join(DATA_DIR, 'active-listings.json');
 var ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 var MARKDOWN_FILE = path.join(DATA_DIR, 'markdown-drafts.json');
 var SHIP_CHECK_FILE = path.join(DATA_DIR, 'ship-check.json');
+var PACKAGE_AUDIT_FILE = path.join(DATA_DIR, 'package-audit.json');
 var PROMOTED_FILE = path.join(DATA_DIR, 'promoted-report.json');
 var PROFIT_ITEM_CACHE = path.join(DATA_DIR, 'profit-item-cache.json');
 var OFFER_RUN_FILE = path.join(DATA_DIR, 'offer-run.json');
@@ -2560,7 +2561,49 @@ function sendShipCheck(res, query, role, asJson){
     });
   });
 }
-var packageAuditBusy = false;
+var packageAuditJob = { running: false, result: null };
+(function loadSavedPackageAudit(){
+  var saved = readJsonFile(PACKAGE_AUDIT_FILE, null);
+  if(saved && saved.finishedAt) packageAuditJob.result = saved;
+})();
+function savePackageAuditResult(){
+  if(!packageAuditJob || !packageAuditJob.result) return;
+  try { fs.writeFileSync(PACKAGE_AUDIT_FILE, JSON.stringify(packageAuditJob.result)); } catch(e){}
+}
+function startPackageAudit(){
+  if(packageAuditJob && packageAuditJob.running){
+    return ops.packageAuditJobStart(packageAuditJob, Date.now()).body;
+  }
+  if(!ebayStatus().connected){
+    return { readOnly: true, wrote: false, started: false, status: 'idle', error: 'eBay is not connected' };
+  }
+  var begun = ops.packageAuditJobStart(packageAuditJob || {}, Date.now());
+  packageAuditJob = begun.job;
+  var id = packageAuditJob.id;
+  withSellerClient(function(err, client){
+    function fail(message){
+      if(!packageAuditJob || packageAuditJob.id !== id || !packageAuditJob.running) return;
+      packageAuditJob = ops.packageAuditJobFinish(packageAuditJob, { items: [], count: 0, flagged: 0, error: message }, Date.now());
+      savePackageAuditResult();
+    }
+    if(err || !client){ fail(err && err.message ? err.message : 'eBay is not connected'); return; }
+    ops.pullPackageAudit(client, {
+      pauseMs: 250,
+      records: localShipRecords(),
+      appPackage: appPackageFromRecord,
+      onProgress: function(p){
+        if(!packageAuditJob || packageAuditJob.id !== id || !packageAuditJob.running) return;
+        ops.packageAuditJobProgress(packageAuditJob, p.done, p.total);
+      }
+    }, function(e2, report){
+      if(!packageAuditJob || packageAuditJob.id !== id) return;
+      if(e2 || !report) report = { items: [], count: 0, flagged: 0, error: (e2 && e2.message) || 'Could not read listings' };
+      packageAuditJob = ops.packageAuditJobFinish(packageAuditJob, report, Date.now());
+      savePackageAuditResult();
+    });
+  });
+  return begun.body;
+}
 function appPackageFromRecord(record){
   record = record || {};
   try { ensureEnteredMeasure(record); } catch(e){}
@@ -2594,50 +2637,25 @@ function appPackageFromRecord(record){
     scaleOz: scaleOz
   };
 }
-function sendPackageAudit(res, query, asCsv){
-  function send(report, status){
-    report = report || { readOnly: true, wrote: false, items: [], error: 'Could not read listings' };
-    if(asCsv){
-      res.writeHead(status || 200, {
-        'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': 'attachment; filename="package-audit.csv"',
-        'Cache-Control': 'no-store'
-      });
-      res.end(ops.packageAuditCsv(report));
-      return;
-    }
-    sendJSON(res, status || 200, report);
-  }
-  if(!ebayStatus().connected){
-    send({ readOnly: true, wrote: false, items: [], count: 0, flagged: 0, error: 'eBay is not connected', note: 'Read only. No listing was changed.' });
-    return;
-  }
-  if(packageAuditBusy){
-    send({ readOnly: true, wrote: false, items: [], error: 'A package audit is already running.' });
-    return;
-  }
-  packageAuditBusy = true;
-  withSellerClient(function(err, client){
-    if(err || !client){
-      packageAuditBusy = false;
-      send({ readOnly: true, wrote: false, items: [], error: 'eBay is not connected' });
-      return;
-    }
-    ops.pullPackageAudit(client, {
-      pauseMs: 250,
-      records: localShipRecords(),
-      appPackage: appPackageFromRecord
-    }, function(e2, report){
-      packageAuditBusy = false;
-      if(e2 || !report){
-        send({ readOnly: true, wrote: false, items: [], error: 'Could not read listings' });
-        return;
-      }
-      report.readOnly = true;
-      report.wrote = false;
-      send(report);
-    });
+function sendPackageAuditCsv(res, report){
+  res.writeHead(200, {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': 'attachment; filename="package-audit.csv"',
+    'Cache-Control': 'no-store'
   });
+  res.end(ops.packageAuditCsv(report || { items: [], error: 'No audit has finished yet.' }));
+}
+function sendPackageAudit(res, query, asCsv){
+  var view = ops.packageAuditJobView(packageAuditJob);
+  if(view.status === 'running'){
+    sendJSON(res, 200, view);
+    return;
+  }
+  if(asCsv){
+    sendPackageAuditCsv(res, view.status === 'finished' ? view : { items: [], error: view.error || 'No audit has finished yet.' });
+    return;
+  }
+  sendJSON(res, 200, view);
 }
 var profitBusy = false;
 function loadProfitListings(){
@@ -3029,11 +3047,27 @@ function handleSellerOps(req, res){
   }
   if(pathOnly === '/api/ops/package-audit'){
     if(!buddyAuth(req, res)) return true;
-    if(req.method !== 'GET'){
+    if(req.method !== 'GET' && req.method !== 'POST'){
       sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This check only reads.' });
       return true;
     }
+    if(req.method === 'POST' || query.start === '1'){
+      sendJSON(res, 200, startPackageAudit());
+      return true;
+    }
     sendPackageAudit(res, query, query.format === 'csv');
+    return true;
+  }
+  if(pathOnly === '/api/package-audit'){
+    if(req.method === 'POST'){
+      sendJSON(res, 200, startPackageAudit());
+      return true;
+    }
+    if(req.method === 'GET'){
+      sendJSON(res, 200, ops.packageAuditJobView(packageAuditJob));
+      return true;
+    }
+    sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This check only reads.' });
     return true;
   }
   if(pathOnly === '/api/ops/ebay-usage'){
@@ -3367,11 +3401,12 @@ function handleSellerOps(req, res){
   }
   if(req.method === 'GET' && pathOnly === '/package-audit'){
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(ops.packageAuditPageHtml(req.xrtRole || ''));
+    res.end(ops.packageAuditPageHtml(req.xrtRole || '', ops.packageAuditJobView(packageAuditJob)));
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/package-audit.csv'){
-    sendPackageAudit(res, query, true);
+    var savedAudit = ops.packageAuditJobView({ result: packageAuditJob && packageAuditJob.result });
+    sendPackageAuditCsv(res, savedAudit.status === 'finished' ? savedAudit : { items: [], error: 'No audit has finished yet.' });
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/ship-check'){
