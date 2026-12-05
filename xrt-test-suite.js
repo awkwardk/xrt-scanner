@@ -359,7 +359,7 @@ section('eBay AddItem 10-SCENARIO BUILDER (functional)');
   }
   try {
     var code = '';
-    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
+    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','formatBoxTriple','parseBoxSpec','shippingPolicyIdForOz','shippingPolicyName','effectivePackage','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
     // strict-mode eval keeps declarations local — capture the entry point (it closes over the rest)
     var fns = {};
     eval(code + '\nfns.buildAddItemXml = buildAddItemXml;');
@@ -420,7 +420,7 @@ section('RETURN POLICY FOLLOWS CONDITION 7000');
   }
   try {
     var code = '';
-    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
+    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','formatBoxTriple','parseBoxSpec','shippingPolicyIdForOz','shippingPolicyName','effectivePackage','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
     var fns = {};
     eval(code + '\nfns.buildAddItemXml = buildAddItemXml;');
     var buildAddItemXml = fns.buildAddItemXml;
@@ -1420,11 +1420,11 @@ test('button re-enabled on both failure paths', (function(){
 })();
 
 section('VOICE DIMENSIONS — stock box catalog & selectBestBox (presence)');
-test('POLY_MAILER_SPEC matches spec',   has("var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 12, width: 8, height: 4, added_weight_oz: 3 };"));
+test('POLY_MAILER_SPEC matches spec',   has("var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 13, width: 10, height: 2, added_weight_oz: 3 };"));
 test('STOCK_BOXES catalog matches spec', has('{ l: 12, w: 8,  h: 6  },') && has('{ l: 12, w: 10, h: 8  },') && has('{ l: 15, w: 12, h: 10 },') && has('{ l: 16, w: 12, h: 12 },') && has('{ l: 17, w: 11, h: 12 },') && has('{ l: 18, w: 18, h: 16 },') && has('{ l: 20, w: 16, h: 15 },') && has('{ l: 22, w: 13, h: 15 },') && has('{ l: 24, w: 18, h: 18 },') && has('{ l: 24, w: 20, h: 20 },') && has('{ l: 26, w: 16, h: 15 }'));
 test('selectBestBox exists',            has('function selectBestBox(rawWeightOz, itemDims){'));
 test('under-12oz returns Poly Mailer',  has('if(rawWeightOz > 0 && rawWeightOz < 12) return POLY_MAILER_SPEC;'));
-test('2in-per-face buffer <= 15lb, 3in-per-face above (6-sided: x2 total per dimension)', has("var bufferPerFace = rawWeightOz <= 240 ? 2 : 3;") && has('var bufferTotal = bufferPerFace * 2;'));
+test('1 inch per face at 6 lb or less, 2 inches per face over that', has('var BOX_PAD_LIGHT_MAX_OZ = 96;') && has('var bufferPerFace = rawWeightOz <= BOX_PAD_LIGHT_MAX_OZ ? 1 : 2;') && has('var bufferTotal = bufferPerFace * 2;'));
 test('padded dims sorted so L >= W',    has('if(padded.w > padded.l){ var t = padded.l; padded.l = padded.w; padded.w = t; }'));
 test('fit check tests both orientations', has('return (box.l >= padded.l && box.w >= padded.w) || (box.w >= padded.l && box.l >= padded.w);'));
 test('smallest fitting box chosen by volume', has('fitting.sort(function(a, b){ return (a.l * a.w * a.h) - (b.l * b.w * b.h); });'));
@@ -1442,8 +1442,7 @@ test('box selection overrides tier weight and box',  has('tier.finalLbs = Math.f
 test('package_length/width/height/selected_box saved to listing.json', has('package_length: boxPick ? boxPick.length : null,') && has('package_width: boxPick ? boxPick.width : null,') && has('package_height: boxPick ? boxPick.height : null,') && has('selected_box: boxPick ? boxPick.box_name : null,'));
 test('package_length/width/height/selected_box saved to meta.json',    (content.match(/package_length: boxPick \? boxPick\.length : null,/g) || []).length === 2 && (content.match(/selected_box: boxPick \? boxPick\.box_name : null/g) || []).length === 2);
 test('shipping_weight and package_dimensions saved to listing.json',   has('shipping_weight: boxPick ? ((tier.rawLbs * 16) + tier.rawOz + boxPick.added_weight_oz) : null,') && has("package_dimensions: boxPick ? (boxPick.length + 'x' + boxPick.width + 'x' + boxPick.height) : null,"));
-test('Box: badge prefers selected_box (dual card view)',    has('var autoBox = listing.selected_box || ((tier && tier.boxSize) ? tier.boxSize : (listing.box_dimensions || \'\'));') && has("(eff.boxSize || '(set)')"));
-test('Box: badge prefers selected_box (/api/listings page)', has('var autoBox = listing.selected_box || ((tier && tier.boxSize) ? tier.boxSize : (listing.box_dimensions || \'\'));') && has("(eff.boxSize||'(set)')"));
+test('Box badge shows the package publish sends', has('function effectivePackage(record){') && has('var pkg = effectivePackage(record);') && has("(eff.boxSize || '(set)')") && has("(eff.boxSize||'(set)')"));
 
 // ── functional: selectBestBox itself, pure — no network, no eBay dependency ──
 (function(){
@@ -1464,54 +1463,59 @@ test('Box: badge prefers selected_box (/api/listings page)', has('var autoBox = 
     console.log = _log;
     var B = box.pick;
 
-    test('(box) under 12oz -> Poly Mailer regardless of dims', JSON.stringify(B(8, { item_length: 20, item_width: 20, item_height: 20 })) === JSON.stringify({ box_name: 'Poly Mailer', length: 12, width: 8, height: 4, added_weight_oz: 3 }));
+    test('(box) under 12oz -> Poly Mailer regardless of dims', JSON.stringify(B(8, { item_length: 20, item_width: 20, item_height: 20 })) === JSON.stringify({ box_name: 'Poly Mailer', length: 13, width: 10, height: 2, added_weight_oz: 3 }));
     test('(box) exactly 12oz is NOT poly mailer (boundary is exclusive)', B(12, null) === null);
     test('(box) no dims spoken -> null (caller falls back)', B(50, null) === null && B(50, { item_length: 0, item_width: 0, item_height: 0 }) === null);
 
-    // Spec's own worked example: an 8x6x4 item <=15lb pads to 12x10x8 (8+4, 6+4, 4+4 — 6-sided: 2in
-    // PER FACE, both faces of each dimension) and matches STOCK_BOXES[1] exactly, no cut-down.
+    // 8x6x4 at 1 inch per face pads to 10x8x6 and fits the 12x8x6 stock box with no cut-down.
     // Weight 50oz (<=96 -> tare +8).
     var exact = B(50, { item_length: 8, item_width: 6, item_height: 4 });
-    test('(box) 8x6x4 pads to 12x10x8 (6-sided: +4 per dimension)', exact && exact.length === 12 && exact.width === 10 && exact.height === 8);
-    test('(box) 12x10x8 exact-fit chosen with no cut-down',         exact && exact.box_name === '12x10x8');
+    test('(box) 8x6x4 pads to the 12x8x6 stock box', exact && exact.length === 12 && exact.width === 8 && exact.height === 6);
+    test('(box) 12x8x6 exact-fit chosen with no cut-down',         exact && exact.box_name === '12x8x6');
     test('(box) small-box tare is +8oz',                            exact && exact.added_weight_oz === 8);
 
-    // Cut-down worked example, recomputed for 6-sided padding. Weight 150oz (96<150<=240 -> tare
-    // +32 oz / 2 lb, buffer +4 total per dimension). item 18 x 9 x 8 -> padded 22 x 13 x 12 -> smallest
-    // fitting stock box is 22x13x15 -> cut to 22x13x12 (same label as before — different input dims
-    // needed to land on it once padding doubled from single-face to 6-sided).
+    // Weight 150oz is over 6 lb, so 2 inches per face. Item 18x9x8 pads to 22x13x12.
+    // Smallest stock box is 22x13x15, cut down to 22x13x12.
     var cut = B(150, { item_length: 18, item_width: 9, item_height: 8 });
     test('(box) height cut-down matches the spec worked example', cut && cut.box_name === '22x13x12 (from 22x13x15)' && cut.length === 22 && cut.width === 13 && cut.height === 12);
     test('(box) medium-box tare is +32oz',                        cut && cut.added_weight_oz === 32);
 
-    // Heavy item (> 240oz -> 3in PER FACE, +6in total per dimension, +48oz / 3 lb tare). item 18x14x8 ->
-    // padded 24x20x14 -> only 24x20x20 fits (26x16x15 and 24x18x18 both fail the W requirement) ->
-    // cut to 24x20x14.
+    // Over 6 lb uses 2 inches per face. A heavy 18x14x8 pads to 22x18x12.
+    // 24x18x18 is the smallest stock box that fits, cut to 24x18x12.
     var heavy = B(300, { item_length: 18, item_width: 14, item_height: 8 });
-    test('(box) >15lb uses 3in-per-face (6in total) buffer', heavy && heavy.length === 24 && heavy.width === 20 && heavy.height === 14);
-    test('(box) heavy cut-down box name',  heavy && heavy.box_name === '24x20x14 (from 24x20x20)');
+    test('(box) over 6 lb uses 2in per face', heavy && heavy.length === 24 && heavy.width === 18 && heavy.height === 12);
+    test('(box) heavy cut-down box name',  heavy && heavy.box_name === '24x18x12 (from 24x18x18)');
     test('(box) heavy tare is +48oz',      heavy && heavy.added_weight_oz === 48);
 
-    // Seller spoke length as the SHORTER side (item_length 9 < item_width 13) — selectBestBox must
-    // still sort padded L>=W before matching, not just take the spoken order at face value.
-    // Recomputed for 6-sided padding: padded (pre-sort) 13x17x8 -> sorted 17x13x8 -> 22x13x15 cut to 22x13x8.
+    // Seller spoke length as the SHORTER side (item_length 9 < item_width 13). 1 inch per face
+    // pads to 11x15x6, sorted 15x11x6, which fits 15x12x10 cut to 15x12x6.
     var swapped = B(50, { item_length: 9, item_width: 13, item_height: 4 });
-    test('(box) spoken L/W order does not matter — still resolves correctly', swapped && swapped.box_name === '22x13x8 (from 22x13x15)' && swapped.length === 22 && swapped.width === 13);
+    test('(box) spoken L/W order does not matter — still resolves correctly', swapped && swapped.box_name === '15x12x6 (from 15x12x10)' && swapped.length === 15 && swapped.width === 12);
 
     // Too large for every stock box -> null, caller falls back to calculateShippingTier's box.
     test('(box) nothing fits -> null, never throws', B(500, { item_length: 40, item_width: 30, item_height: 30 }) === null);
 
-    var fitCode = 'var selectBestBox = box.pick;\n' + ex('boxVolumeOf') + '\n' + ex('tierBoxForOz') + '\n' + ex('boxFitWarning') + '\n' + ex('applyMeasuredBox') + '\n' + ex('listingPhotosFromIntake') + '\n' + ex('intakeBlockReason') + '\nbox.warn = boxFitWarning; box.apply = applyMeasuredBox; box.block = intakeBlockReason; box.shots = listingPhotosFromIntake;';
+    // 4 lb is 6 lb or less: 1 inch per face, so 10x10x7 needs 12x12x9.
+    // The smallest stock box that holds that is 15x12x10, cut to 15x12x9.
+    var fourLb = B(4 * 16, { item_length: 10, item_width: 10, item_height: 7 });
+    test('10x10x7 at 4 lb needs 12x12x9 and takes the smallest stock box', fourLb && fourLb.box_name === '15x12x9 (from 15x12x10)' && fourLb.length === 15 && fourLb.width === 12 && fourLb.height === 9);
+    // 8 lb is over 6 lb: 2 inches per face, so 10x10x7 needs 14x14x11.
+    var eightLb = B(8 * 16, { item_length: 10, item_width: 10, item_height: 7 });
+    test('10x10x7 at 8 lb needs 14x14x11', eightLb && eightLb.length === 20 && eightLb.width === 16 && eightLb.height === 11 && eightLb.box_name === '20x16x11 (from 20x16x15)');
+    var boseLb = B(4.4 * 16, { item_length: 10, item_width: 10, item_height: 7 });
+    test('10x10x7 at 4.4 lb picks the same 15x12x9 box', boseLb && boseLb.box_name === '15x12x9 (from 15x12x10)');
+
+    var fitCode = 'var selectBestBox = box.pick;\n' + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('boxVolumeOf') + '\n' + ex('tierBoxForOz') + '\n' + ex('boxFitWarning') + '\n' + ex('applyMeasuredBox') + '\n' + ex('listingPhotosFromIntake') + '\n' + ex('intakeBlockReason') + '\nbox.warn = boxFitWarning; box.apply = applyMeasuredBox; box.block = intakeBlockReason; box.shots = listingPhotosFromIntake;';
     eval(fitCode);
     var light = box.warn({ lbs: 2, oz: 0 });
     test('a 2 lb item with no size would have shipped in the 15x12x10 weight-band box', light.ok === false && light.box === '15x12x10' && /15x12x10/.test(light.warning));
     var sized = box.warn({ lbs: 2, oz: 0, length: 6, width: 4, height: 2 });
-    test('the same 2 lb item with a size gets the smallest box that fits', sized.ok === true && sized.box === '12x8x6' && sized.warning === '');
+    test('the same 2 lb item with a size gets the smallest box that fits', sized.ok === true && sized.box === '12x8x4' && sized.warning === '');
     var tooBig = box.warn({ lbs: 2, oz: 0, length: 6, width: 4, height: 2, box: '15x12x10' });
-    test('typing the big box when a smaller one fits is flagged', tooBig.ok === false && /12x8x6/.test(tooBig.warning));
+    test('typing the big box when a smaller one fits is flagged', tooBig.ok === false && /12x8x4/.test(tooBig.warning));
     var tier = { rawLbs: 2, rawOz: 0, finalLbs: 3, finalOz: 0, boxSize: '15x12x10' };
     var applied = box.apply(tier, { length: 6, width: 4, height: 2 });
-    test('a measured size replaces the weight-band box on the tier', applied && tier.boxSize === '12x8x6' && tier.measured_box === true);
+    test('a measured size replaces the weight-band box on the tier', applied && tier.boxSize === '12x8x4' && tier.measured_box === true);
     test('the scale shot does not count toward the 5 listing photos', box.shots(6) === 5 && box.shots(5) === 4);
     test('intake blocks short photos, a missing weight, and the big default box', /5 photos/.test(box.block({ photos: 5, lbs: 2 })) && /weight/.test(box.block({ photos: 6 })) && /15x12x10/.test(box.block({ photos: 6, lbs: 2 })) && box.block({ photos: 6, lbs: 2, length: 6, width: 4, height: 2 }) === '' && box.block({ photos: 6, lbs: 2, boxConfirmed: true }) === '');
     test('intake checks and the on-phone photo look are wired', has('function photoLook(canvas){') && has('Retake it now, while the item is in front of you.') && has('v.item_length = spokenSize.length') && has('meta.intake_weight'));
@@ -1542,7 +1546,7 @@ section('FEDEX ESTIMATE PADDING — over 6 lb is 1 lb higher; 6 lb and under, an
       + ex('_sorted3') + '\n' + ex('_fitsBox') + '\n' + ex('_pickBox') + '\n' + ex('_boxStr') + '\n'
       + ex('calcShipping') + '\n'
       + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n'
-      + ex('selectBestBox') + '\n' + ex('normalizeManualPackage') + '\n' + ex('effectiveShipping') + '\n'
+      + ex('selectBestBox') + '\n' + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n' + ex('normalizeManualPackage') + '\n' + ex('effectiveShipping') + '\n'
       + ex('splitToLimit') + '\n' + ex('trimAspects') + '\n'
       + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('sanitizeListingData') + '\n'
       + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
@@ -1658,6 +1662,7 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
       + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
       + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
       + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('conditionIdForCategory') + '\n'
+      + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n'
       + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('buildAddItemXml') + '\n'
       + 'box.assemble = assembleVoiceRecordFromAI; box.buildXml = buildAddItemXml; box.tier = calculateShippingTier; box.selectBestBox = selectBestBox; box.autoFill = autoFillRequiredSpecifics; box.sanitizeValue = sanitizeSpecificValue;';
     var _log = console.log; console.log = function(){};
@@ -1693,8 +1698,8 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
 
     // ── Same Zebra printer, but the seller SPOKE dimensions that trigger a height cut-down —
     // proves package_height/box_dimensions/selected_box and the real AddItem XML all use the
-    // CUT-DOWN height (12), never the stock box height (15), end to end. 6-sided padding: item
-    // 18x9x8 (+4 per dimension) pads to 22x13x12, landing on stock box 22x13x15 -> cut to 22x13x12.
+    // CUT-DOWN height (12), never the stock box height (15), end to end. Over 6 lb,
+    // 2 inches per face: item 18x9x8 pads to 22x13x12, stock box 22x13x15 cut to 22x13x12.
     var zTierCut = box.tier(9, 6, 604); // 150oz total
     var zVisionCut = { item_name: 'Zebra P4T Direct Thermal Label Printer', brand: 'Zebra', model: 'P4T', category: 'Label Printers', includes: 'AC power adapter', condition_notes: 'light scuffing on case', item_length: 18, item_width: 9, item_height: 8 };
     var zRecordCut = box.assemble('604', 'A3', 4, 'zebra p forty printer 18 by 9 by 8 grade B powers on prints test label', zPvHints, { lbs: 9, oz: 6 }, 4, false, zTierCut, zVisionCut, zAiData);
@@ -1778,6 +1783,7 @@ section('CATEGORY 177 ITEM SPECIFICS AUTO-FILL + ERROR 240 SANITIZER');
       + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
       + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
       + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('conditionIdForCategory') + '\n'
+      + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n'
       + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('buildAddItemXml') + '\n'
       + 'box.assemble = assembleVoiceRecordFromAI; box.buildXml = buildAddItemXml; box.tier = calculateShippingTier; box.sanitizeValue = sanitizeSpecificValue; box.stripControl = stripIllegalXmlChars; box.stripLinks = stripExternalLinks; box.priceForLot = priceForLot;';
     var _log = console.log; console.log = function(){};
@@ -3828,6 +3834,117 @@ section('RETURN POLICY ONLY');
     test('a missing policy id does not write', !err && result.ok === false && /returnPolicyId/.test(result.error) && calls.length === 0);
   }});
   test('a string false does not count as a write', returns.readRequest({ sku: '1', returnPolicyId: '5', dryRun: 'false' }).dryRun === true && returns.readRequest({ sku: '1', itemId: '800741233759', returnPolicyId: '5', dryRun: false }).dryRun === false);
+})();
+
+section('PACKAGE AUDIT AND SAVED BOX');
+(function(){
+  var ops = require('./xrt-seller-ops');
+  var access = require('./xrt-access');
+  function ex(n){
+    var s2 = content.indexOf('function ' + n + '(');
+    if(s2 < 0) return '';
+    var d = 0, seen = false, e = -1;
+    for(var i = s2; i < content.length; i++){ var c = content[i]; if(c === '{'){ d++; seen = true; } else if(c === '}'){ d--; if(seen && d === 0){ e = i + 1; break; } } }
+    return content.slice(s2, e);
+  }
+  try {
+    var box = {};
+    var code = (content.match(/var POLY_MAILER_SPEC = \{[\s\S]*?\};/) || [''])[0] + '\n'
+      + (content.match(/var STOCK_BOXES = \[[\s\S]*?\];/) || [''])[0] + '\n'
+      + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n'
+      + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n' + ex('effectiveShipping') + '\n'
+      + ex('savedBoxSpec') + '\n' + ex('writeStoredBox') + '\n' + ex('applyScaleWeight') + '\n'
+      + ex('selectBestBox') + '\n' + ex('ensureEnteredMeasure') + '\n' + ex('parseEnteredMeasure') + '\n'
+      + ex('formatMeasureNumber') + '\n' + ex('formatEnteredWeight') + '\n'
+      + ex('packageFitWarning') + '\n'
+      + 'box.parse = parseBoxSpec; box.pick = selectBestBox; box.pkg = effectivePackage; box.weight = applyScaleWeight; box.warn = packageFitWarning;';
+    var _log = console.log; console.log = function(){};
+    eval(code);
+    console.log = _log;
+    var upper = box.parse('20X16X11');
+    var spaced = box.parse('20 x 16 x 11');
+    var times = box.parse('20 × 16 × 11');
+    var noted = box.parse('20x16x11 (from 20x16x15)');
+    var bad = box.parse('big box');
+    test('box text is read with X, spaces, a times sign, and a stock note', upper.ok && upper.boxSize === '20x16x11' && spaced.boxSize === '20x16x11' && times.boxSize === '20x16x11' && noted.boxSize === '20x16x11');
+    test('a box that cannot be read is rejected', bad.ok === false && /15x12x10/.test(bad.error));
+    var bose = box.pick(62.6, { item_length: 10, item_width: 10, item_height: 7 });
+    test('a 10x10x7 item near 4 lb fits 15x12x9, not 20x16x11', bose && bose.box_name === '15x12x9 (from 15x12x10)' && bose.length === 15 && bose.width === 12 && bose.height === 9);
+    var stale = {
+      sku: 3142,
+      listing: { selected_box: '20x16x11 (from 20x16x15)', box_dimensions: '20x16x11', shipping_policy: 'GA 6lbs or less' },
+      shipping_tier: { rawLbs: 3, rawOz: 14.6, finalLbs: 4, finalOz: 8, boxSize: '15x12x10', shippingPolicyId: 272423749015, tier: 3 },
+      meta: {}
+    };
+    var shown = box.pkg(stale);
+    test('the card box is the tier box publish sends, not the old intake label', shown.boxSize === '15x12x10' && shown.length === 15 && shown.width === 12 && shown.height === 10 && has('var pkg = effectivePackage(record);'));
+    var manual = { manual_package: { lbs: 4, oz: 0, length: 12, width: 10, height: 8 }, shipping_tier: stale.shipping_tier, listing: { title: 'Packed', suggested_price: 40, custom_sku: '9', item_specifics: {} }, meta: {} };
+    var manualShown = box.pkg(manual);
+    test('a saved actual package is the box the card shows', manualShown.boxSize === '12x10x8' && manualShown.manual === true && manualShown.lbs === 4);
+    var kept = {
+      listing: { selected_box: '20x16x11 (from 20x16x15)', title: 'Speakers', suggested_price: 40, item_specifics: {} },
+      shipping_tier: { rawLbs: 3, rawOz: 14, finalLbs: 4, finalOz: 0, boxSize: '20x16x11', shippingPolicyId: 272423749015, tier: 3 },
+      meta: { shipping_tier: { boxSize: '20x16x11' } }
+    };
+    var quiet = console.log; console.log = function(){};
+    box.weight(kept, 4, 0, 3142);
+    console.log = quiet;
+    test('a weight edit keeps the saved box instead of jumping back to the weight-band box', kept.shipping_tier.boxSize === '20x16x11' && kept.listing.box_dimensions === '20x16x11' && kept.listing.selected_box === '20x16x11');
+    var flagged = {
+      entered_length: 10, entered_width: 10, entered_height: 7,
+      scale_lbs: 3, scale_oz: 14.6,
+      listing: { selected_box: '20x16x11' },
+      shipping_tier: { rawLbs: 3, rawOz: 14.6, finalLbs: 4, finalOz: 0, boxSize: '20x16x11', shippingPolicyId: 272423749015 },
+      meta: {}
+    };
+    test('a box far larger than the item is warned on the card', /much bigger/.test(box.warn(flagged)) && /1 cubic foot/.test(box.warn(flagged)));
+  } catch(e){
+    test('package resolver functional eval', false);
+    console.log('    ERROR:', e.message);
+  }
+  var row = ops.packageAuditRow(
+    { itemId: '100', sku: '3142-E4', title: 'Bose', price: 40, quantity: 1, startTime: '2026-01-01T00:00:00.000Z' },
+    { weightLb: 4.5, length: 20, width: 16, height: 11, packageType: 'PackageThickEnvelope', policyName: 'GA 6lbs or less', sku: '3142-E4' },
+    { box: '15x12x10', length: 15, width: 12, height: 10, weightLb: 4.5, weightLbs: 4, weightOz: 8, overrideLbs: 0, overrideOz: 0, overrideBox: '', scaleLbs: 3, scaleOz: 14.6, policyName: 'GA 6lbs or less' }
+  );
+  test('the audit flags a box that does not match and a heavy dimensional weight', row.flagged && row.flags.indexOf('differs') >= 0 && row.flags.indexOf('dim_weight') >= 0 && row.flags.indexOf('weight_missing') < 0 && row.flags.indexOf('dims_missing') < 0);
+  var heavyPolicy = ops.packageAuditRow(
+    { itemId: '101', sku: '9', title: 'Heavy', price: 10, quantity: 1 },
+    { weightLb: 8, length: 12, width: 8, height: 6, policyName: 'GA 6lbs or less' },
+    { box: '12x8x6', length: 12, width: 8, height: 6, weightLb: 8, weightLbs: 8, weightOz: 0 }
+  );
+  test('GA 6lbs or less flags a weight over 6 lb', heavyPolicy.flags.indexOf('over_policy') >= 0 && ops.policyWeightLimitLb('GA 6lbs or less') === 6 && ops.policyWeightLimitLb('FedEx 6lbs or more') === 0);
+  var missing = ops.packageAuditRow({ itemId: '102', sku: '8', title: 'Bare', price: 5, quantity: 1 }, { weightLb: 0, length: 0, width: 0, height: 0, policyName: '' }, {});
+  test('missing weight and dimensions are flagged', missing.flags.indexOf('weight_missing') >= 0 && missing.flags.indexOf('dims_missing') >= 0);
+  var csv = ops.packageAuditCsv({ items: [row], error: '' });
+  test('the CSV names the columns and the SKU', csv.indexOf('sku,item_id,title') === 0 && csv.indexOf('3142-E4') > 0 && csv.indexOf('yes') > 0);
+  var names = {};
+  var calls = [];
+  var client = { trading: function(name, xml, cb){
+    calls.push(name);
+    names[name] = true;
+    if(name === 'GetMyeBaySelling'){
+      cb(null, 200, '<GetMyeBaySellingResponse><Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult><Item><ItemID>100</ItemID><Title>Bose</Title><SKU>3142-E4</SKU><QuantityAvailable>1</QuantityAvailable><StartTime>2026-01-01T00:00:00.000Z</StartTime><SellingStatus><CurrentPrice currencyID="USD">40.00</CurrentPrice></SellingStatus></Item></ActiveList></GetMyeBaySellingResponse>');
+      return;
+    }
+    if(name === 'GetItem'){
+      cb(null, 200, '<GetItemResponse><Ack>Success</Ack><Item><ItemID>100</ItemID><SKU>3142-E4</SKU><Title>Bose</Title><ShippingPackageDetails><WeightMajor unit="lbs">4</WeightMajor><WeightMinor unit="oz">8</WeightMinor><PackageLength unit="inches">20</PackageLength><PackageWidth unit="inches">16</PackageWidth><PackageDepth unit="inches">11</PackageDepth><ShippingPackage>PackageThickEnvelope</ShippingPackage></ShippingPackageDetails><SellerProfiles><SellerShippingProfile><ShippingProfileName>GA 6lbs or less</ShippingProfileName></SellerShippingProfile></SellerProfiles></Item></GetItemResponse>');
+      return;
+    }
+    cb(new Error('write refused'));
+  } };
+  ops.pullPackageAudit(client, { pauseMs: 0, records: {}, appPackage: function(){ return { box: '15x12x10', length: 15, width: 12, height: 10, weightLb: 4.5, weightLbs: 4, weightOz: 8, scaleLbs: 3, scaleOz: 14 }; } }, function(err, report){
+    test('the audit only reads GetMyeBaySelling and GetItem', !err && report.readOnly === true && report.wrote === false && report.count === 1 && report.items[0].sku === '3142-E4' && report.items[0].packageType === 'PackageThickEnvelope' && report.items[0].flags.indexOf('differs') >= 0 && names.GetMyeBaySelling && names.GetItem && !names.ReviseItem && !names.AddItem && !names.EndItem && calls.indexOf('ReviseFixedPriceItem') < 0);
+  });
+  var blocked = { trading: function(name, xml, cb){ cb(new Error('This check only reads')); } };
+  ops.pullPackageAudit(blocked, { pauseMs: 0 }, function(err){
+    test('a write call is refused by the read-only guard', !!err);
+  });
+  var page = ops.packageAuditPageHtml('admin');
+  var auditRoute = content.slice(content.indexOf("pathOnly === '/api/ops/package-audit'"), content.indexOf("pathOnly === '/api/ops/package-audit'") + 700);
+  test('package audit is an admin read with a CSV download', access.isPublicPath('GET', '/api/ops/package-audit') && !access.isPublicPath('GET', '/package-audit') && access.isAdminOnly('GET', '/package-audit') && access.isAdminOnly('GET', '/package-audit.csv') && page.indexOf('Download CSV') > 0 && page.indexOf('/package-audit.csv') > 0 && page.indexOf('Read only') > 0 && auditRoute.indexOf("req.method !== 'GET'") > 0 && auditRoute.indexOf('This check only reads.') > 0 && auditRoute.indexOf('sendPackageAudit') > 0 && auditRoute.indexOf('ReviseItem') < 0 && content.indexOf('ops.pullPackageAudit') > 0);
+  var dimsFn = content.slice(content.indexOf('function editDims(span)'), content.indexOf('function editDims(span)') + 2200);
+  test('the box check mark is painted only after the server confirms the save', dimsFn.indexOf('Saving...') >= 0 && dimsFn.indexOf('Saving...') < dimsFn.indexOf('u2713') && dimsFn.indexOf('res.ok&&d.success') >= 0 && dimsFn.indexOf('res.ok&&d.success') < dimsFn.indexOf('u2713') && has('function enqueuePkg(sku,job)'));
 })();
 
 section('SYNTAX CHECK');

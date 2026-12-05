@@ -1231,6 +1231,7 @@ function toolsNav(role){
     + link('/profit-checks', 'Profit checks')
     + link('/payouts', 'Payouts')
     + link('/promoted', 'Promoted')
+    + (role === 'admin' ? link('/package-audit', 'Package audit') : '')
     + (role === 'admin' ? link('/condition-fix', 'Fix sealed listings') : '')
     + (role === 'admin' ? link('/settings', 'Settings') : '')
     + '</div>';
@@ -1593,7 +1594,13 @@ module.exports = {
   shipGetItemXml: shipGetItemXml,
   shipGetRateXml: shipGetRateXml,
   pullShipCheck: pullShipCheck,
-  shipCheckPageHtml: shipCheckPageHtml
+  shipCheckPageHtml: shipCheckPageHtml,
+  policyWeightLimitLb: policyWeightLimitLb,
+  packageAuditRow: packageAuditRow,
+  packageAuditCsv: packageAuditCsv,
+  packageAuditReport: packageAuditReport,
+  pullPackageAudit: pullPackageAudit,
+  packageAuditPageHtml: packageAuditPageHtml
 };
 
 function pictureRepairExcluded(sku, rec){
@@ -2585,6 +2592,7 @@ function parseShipGetItem(xml){
     length: parseFloat(tag(pkg, 'PackageLength')) || 0,
     width: parseFloat(tag(pkg, 'PackageWidth')) || 0,
     height: parseFloat(tag(pkg, 'PackageDepth')) || 0,
+    packageType: tag(pkg, 'ShippingPackage'),
     shippingType: tag(details, 'ShippingType') || tag(text, 'ShippingType'),
     policyId: policyId,
     policyName: policyName,
@@ -2981,4 +2989,143 @@ function shipCheckPageHtml(result, role){
     + (body || '<tr><td colspan="6" style="padding:8px;">No multi-quantity listings in the last check.</td></tr>')
     + '</table></div>';
   return pageShell('Shipping check', role, intro + summary + table);
+}
+function policyWeightLimitLb(name){
+  var m = String(name || '').match(/(\d+(?:\.\d+)?)\s*lbs?\s+or\s+less/i);
+  return m ? parseFloat(m[1]) : 0;
+}
+function splitAuditLb(lb){
+  if(!(lb > 0)) return { lb: 0, oz: 0 };
+  var total = Math.round(lb * 16);
+  return { lb: Math.floor(total / 16), oz: total % 16 };
+}
+function packageAuditRow(listItem, parsed, app){
+  listItem = listItem || {};
+  app = app || {};
+  var ebay = (parsed && !parsed.error) ? parsed : {};
+  var failed = !parsed || parsed.error;
+  var weightLb = ebay.weightLb > 0 ? ebay.weightLb : 0;
+  var parts = splitAuditLb(weightLb);
+  var length = ebay.length > 0 ? ebay.length : 0;
+  var width = ebay.width > 0 ? ebay.width : 0;
+  var height = ebay.height > 0 ? ebay.height : 0;
+  var policy = ebay.policyName || app.policyName || '';
+  var flags = [];
+  if(!(weightLb > 0)) flags.push('weight_missing');
+  if(!(length > 0 && width > 0 && height > 0)) flags.push('dims_missing');
+  var limit = policyWeightLimitLb(policy);
+  if(weightLb > 0 && limit > 0 && weightLb > limit + 0.02) flags.push('over_policy');
+  var vol = (length > 0 && width > 0 && height > 0) ? length * width * height : 0;
+  var dimLb = vol > 0 ? vol / 166 : 0;
+  if(weightLb > 0 && dimLb > weightLb * 2 && vol > 1728) flags.push('dim_weight');
+  var appLb = parseFloat(app.weightLb) || 0;
+  var differs = false;
+  if(weightLb > 0 || appLb > 0){
+    if(Math.abs(weightLb - appLb) > 0.05) differs = true;
+  }
+  if(length > 0 || (parseFloat(app.length) || 0) > 0){
+    if(Math.abs(length - (parseFloat(app.length) || 0)) > 0.2) differs = true;
+    if(Math.abs(width - (parseFloat(app.width) || 0)) > 0.2) differs = true;
+    if(Math.abs(height - (parseFloat(app.height) || 0)) > 0.2) differs = true;
+  }
+  if(differs) flags.push('differs');
+  return {
+    sku: String(listItem.sku || ebay.sku || app.sku || ''),
+    itemId: String(listItem.itemId || ebay.itemId || ''),
+    title: String(listItem.title || ebay.title || ''),
+    price: listItem.price != null ? listItem.price : (ebay.price || 0),
+    qty: parseInt(listItem.quantity, 10) || 0,
+    startTime: listItem.startTime || '',
+    weightLb: parts.lb,
+    weightOz: parts.oz,
+    weightDecimal: weightLb,
+    length: length, width: width, height: height,
+    packageType: ebay.packageType || '',
+    policyName: policy,
+    appBox: app.box || '',
+    appWeightLb: app.weightLbs != null ? app.weightLbs : '',
+    appWeightOz: app.weightOz != null ? app.weightOz : '',
+    appOverrideLb: app.overrideLbs || 0,
+    appOverrideOz: app.overrideOz || 0,
+    appOverrideBox: app.overrideBox || '',
+    appScaleLb: app.scaleLbs || 0,
+    appScaleOz: app.scaleOz || 0,
+    flags: flags,
+    flagged: flags.length > 0,
+    error: failed ? (parsed && parsed.error ? parsed.error : 'eBay did not return this listing') : ''
+  };
+}
+function csvAuditCell(value){
+  var s = String(value == null ? '' : value);
+  if(/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+function packageAuditCsv(report){
+  report = report || {};
+  var header = ['sku','item_id','title','price','qty','weight_lb','weight_oz','length','width','height','package_type','policy_name','app_box','app_weight_lb','app_weight_oz','app_override_lb','app_override_oz','app_override_box','app_scale_lb','app_scale_oz','ebay_differs','dim_weight','weight_missing','over_policy','dims_missing','error'];
+  var lines = [header.join(',')];
+  (report.items || []).forEach(function(row){
+    var flags = row.flags || [];
+    function has(name){ return flags.indexOf(name) >= 0 ? 'yes' : ''; }
+    lines.push([
+      row.sku, row.itemId, row.title, row.price, row.qty, row.weightLb, row.weightOz,
+      row.length, row.width, row.height, row.packageType, row.policyName,
+      row.appBox, row.appWeightLb, row.appWeightOz, row.appOverrideLb, row.appOverrideOz, row.appOverrideBox,
+      row.appScaleLb, row.appScaleOz,
+      has('differs'), has('dim_weight'), has('weight_missing'), has('over_policy'), has('dims_missing'),
+      row.error || report.error || ''
+    ].map(csvAuditCell).join(','));
+  });
+  if(!(report.items || []).length && report.error){
+    lines.push(csvAuditCell(report.error));
+  }
+  return lines.join('\n') + '\n';
+}
+function packageAuditReport(items){
+  items = items || [];
+  var flagged = 0;
+  items.forEach(function(row){ if(row.flagged) flagged++; });
+  return {
+    readOnly: true,
+    wrote: false,
+    count: items.length,
+    flagged: flagged,
+    items: items,
+    note: 'Read only. No listing was changed.'
+  };
+}
+function pullPackageAudit(client, opts, cb){
+  opts = opts || {};
+  var pause = opts.pauseMs != null ? Number(opts.pauseMs) : 250;
+  var records = opts.records || {};
+  var appFor = typeof opts.appPackage === 'function' ? opts.appPackage : function(){ return {}; };
+  var safe = { trading: function(name, xml, done){ shipTrading(client, name, xml, done); } };
+  pullActiveListings(safe, function(err, items){
+    if(err){ cb(err); return; }
+    items = items || [];
+    var out = [];
+    var i = 0;
+    function next(){
+      if(i >= items.length){ cb(null, packageAuditReport(out)); return; }
+      var listItem = items[i++];
+      shipTrading(client, 'GetItem', shipGetItemXml(listItem.itemId), function(e2, status, xml){
+        var parsed = (!e2 && xml) ? parseShipGetItem(xml) : { error: e2 ? e2.message : 'eBay did not return this listing' };
+        if(parsed && parsed.error){ /* keep the error on the row */ }
+        var record = recordForShipItem(records, listItem);
+        var app = {};
+        try { app = appFor(record, listItem) || {}; } catch(appErr){ app = {}; }
+        out.push(packageAuditRow(listItem, parsed, app));
+        shipLater(next, pause);
+      });
+    }
+    next();
+  });
+}
+function packageAuditPageHtml(role){
+  var intro = '<h1>Package audit</h1>'
+    + '<p>Read only. This does not change a listing, a price, or a shipping policy. It reads every active listing and compares the box and weight on eBay with the box and weight this app would send.</p>'
+    + '<p>It can take a few minutes. Each listing is one read, with a short pause between them.</p>'
+    + '<p><a href="/package-audit.csv" style="display:inline-block;padding:12px 16px;background:#1565c0;color:#fff;border-radius:6px;text-decoration:none;font-weight:bold;">Download CSV</a></p>'
+    + '<p>A script with the backup token can use <span style="font-family:monospace;">GET /api/ops/package-audit</span>. Add <span style="font-family:monospace;">?format=csv</span> for the spreadsheet.</p>';
+  return pageShell('Package audit', role, intro);
 }
