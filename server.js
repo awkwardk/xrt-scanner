@@ -2989,6 +2989,7 @@ function setListingReturnPolicy(body, callback){
     });
   });
 }
+var revenueCache = null;
 function handleSellerOps(req, res){
   var pathOnly = req.url.split('?')[0];
   var query = require('url').parse(req.url, true).query;
@@ -3246,6 +3247,35 @@ function handleSellerOps(req, res){
       return true;
     }
     sendProfitReport(res, query, '', true);
+    return true;
+  }
+  if(pathOnly === '/api/ops/revenue-mtd'){
+    // Read-only month-to-date revenue (sales + buyer shipping) for the finance
+    // app. Its own narrow token (XRT_REVENUE_TOKEN); the Buddy backup token works too.
+    var revHeader = req.headers.authorization || req.headers['x-backup-token'];
+    var revAuth = access.revenueTokenOk(revHeader, process.env);
+    if(!revAuth.ok && access.backupTokenOk(revHeader, process.env).ok) revAuth = { ok: true };
+    if(!revAuth.ok){ sendJSON(res, revAuth.status, { error: revAuth.error }); return true; }
+    if(req.method !== 'GET'){
+      sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This report only reads.' });
+      return true;
+    }
+    var revNow = Date.now();
+    if(revenueCache && revNow - revenueCache.at < 10 * 60 * 1000){
+      sendJSON(res, 200, Object.assign({ success: true, readOnly: true, cached: true }, revenueCache.body));
+      return true;
+    }
+    withSellerClient(function(err, client){
+      if(err || !client){ sendJSON(res, 200, { success: false, readOnly: true, error: 'eBay is not connected' }); return; }
+      var revPeriod = profit.monthToDatePeriod(revNow);
+      profit.pullOrdersForPeriod(client, revPeriod, function(e2, pulledOrders){
+        if(e2 || !pulledOrders || pulledOrders.failed){ sendJSON(res, 200, { success: false, readOnly: true, error: 'Could not read eBay orders' }); return; }
+        var body = profit.revenueMonthToDate(pulledOrders.rows, revPeriod, revNow);
+        body.truncated = !!pulledOrders.truncated;
+        revenueCache = { at: revNow, body: body };
+        sendJSON(res, 200, Object.assign({ success: true, readOnly: true, cached: false }, body));
+      });
+    });
     return true;
   }
   if(pathOnly === '/api/reese-hours'){

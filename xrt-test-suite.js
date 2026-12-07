@@ -3340,6 +3340,18 @@ section('PROFIT CHECKS');
   });
   var month = profit.profitPeriod({ month: 'prev' }, now);
   test('last calendar month is the previous Pacific month', profit.pacificYmd(month.from) === '2026-11-01' && profit.pacificYmd(month.to) === '2026-11-30' && month.label === 'Last calendar month');
+  var revNow = Date.parse('2026-12-07T14:05:00Z');
+  var revPeriod = profit.monthToDatePeriod(revNow);
+  test('month to date starts at Pacific midnight on the 1st and ends now', revPeriod.ym === '2026-12' && revPeriod.from === '2026-12-01T08:00:00.000Z' && revPeriod.to === '2026-12-07T14:05:00.000Z' && profit.monthToDatePeriod(Date.parse('2026-12-01T07:30:00Z')).ym === '2026-11');
+  function revOrder(id, sale, ship, extra){
+    return Object.assign({ orderId: id, creationDate: '2026-12-03T18:00:00.000Z',
+      pricingSummary: { priceSubtotal: { value: String(sale) }, deliveryCost: { value: String(ship) }, total: { value: String(sale + ship) } },
+      lineItems: [{ lineItemId: id + '-1', lineItemCost: { value: String(sale) }, quantity: 1, deliveryCost: { shippingCost: { value: String(ship) } } }] }, extra || {});
+  }
+  var rev = profit.revenueMonthToDate([revOrder('A', 100, 12.5), revOrder('B', 50.25, 0), revOrder('C', 999, 9, { cancelStatus: { cancelState: 'CANCELED' } }), { orderId: 'D', lineItems: [] }], revPeriod, revNow);
+  test('month-to-date revenue is sales plus buyer shipping; cancelled and unreadable orders are not counted', rev.sales === 150.25 && rev.buyerShipping === 12.5 && rev.revenue === 162.75 && rev.orders === 2 && rev.cancelledOrders === 1 && rev.unknownOrders === 1 && rev.month === '2026-12' && rev.asOf === '2026-12-07T14:05:00.000Z');
+  test('revenue token is its own narrow token and closed until set', access.revenueTokenOk('Bearer abc', { XRT_REVENUE_TOKEN: 'abc' }).ok === true && access.revenueTokenOk('Bearer nope', { XRT_REVENUE_TOKEN: 'abc' }).status === 401 && access.revenueTokenOk('Bearer abc', {}).status === 503 && access.revenueTokenOk('Bearer abc', { XRT_BACKUP_TOKEN: 'abc' }).ok === false);
+  test('revenue-mtd route only reads and sits behind a token', access.isPublicPath('GET', '/api/ops/revenue-mtd') && has("pathOnly === '/api/ops/revenue-mtd'") && has('access.revenueTokenOk(') && has('This report only reads.') && profit.pullOrdersForPeriod.toString().indexOf('POST') < 0 && profit.pullOrdersForPeriod.toString().indexOf('/sell/finances/') < 0);
   test('hours entry rejects a bad day and keeps a valid one', profit.hoursEntry({ date: 'tomorrow', hours: 5 }).ok === false && profit.hoursEntry({ date: '2026-12-01', hours: 6.5 }).hours === 6.5 && profit.applyHours({ days: {} }, { date: '2026-12-01', hours: 6.5 }, now).days['2026-12-01'].hours === 6.5);
   var calls = [];
   var client = { rest: function(spec, cb){
