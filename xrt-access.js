@@ -77,7 +77,7 @@ function isPublicPath(method, url){
   if(p === '/ping' || p === '/ping/') return true;
   if(p === '/login' || p === '/api/login' || p === '/api/logout') return true;
   if(p === '/api/backup') return true;
-  if(p === '/api/ops/orders' || p === '/api/ops/payouts' || p === '/api/ops/offer-status' || p === '/api/ops/repair-photos' || p === '/api/ops/snapshots' || p === '/api/ops/snapshots/restore' || p === '/api/ops/disk' || p === '/api/ops/listing-condition' || p === '/api/ops/condition-fix' || p === '/api/ops/ship-check' || p === '/api/ops/package-audit' || p === '/api/ops/profit-checks' || p === '/api/ops/photo-check' || p === '/api/ops/ebay-usage') return true;
+  if(p === '/api/ops/orders' || p === '/api/ops/payouts' || p === '/api/ops/offer-status' || p === '/api/ops/repair-photos' || p === '/api/ops/snapshots' || p === '/api/ops/snapshots/restore' || p === '/api/ops/disk' || p === '/api/ops/listing-condition' || p === '/api/ops/condition-fix' || p === '/api/ops/ship-check' || p === '/api/ops/package-audit' || p === '/api/ops/profit-checks' || p === '/api/ops/revenue-mtd' || p === '/api/ops/photo-check' || p === '/api/ops/ebay-usage') return true;
   if(/^\/api\/ops\/photos\/\d+$/.test(p)) return true;
   if(/^\/(manifest-.*\.json|icon-.*\.png|pick-icon\.svg|pick-manifest\.json|favicon\.ico)$/.test(p)) return true;
   return false;
@@ -108,6 +108,17 @@ function backupTokenOk(header, env){
   var m = got.match(/^Bearer\s+(\S+)$/i);
   var token = m ? m[1] : got;
   if(!token || !pinEquals(token, expected)) return { ok:false, status:401, error:'Bad backup token' };
+  return { ok:true };
+}
+// A narrow read-only token for the finance app: it can read month-to-date
+// revenue and nothing else. Separate from XRT_BACKUP_TOKEN on purpose.
+function revenueTokenOk(header, env){
+  var expected = String((env || {}).XRT_REVENUE_TOKEN || '');
+  if(!expected) return { ok:false, status:503, error:'Set XRT_REVENUE_TOKEN on Render. Revenue reads are closed until that is set.' };
+  var got = String(header || '');
+  var m = got.match(/^Bearer\s+(\S+)$/i);
+  var token = m ? m[1] : got;
+  if(!token || !pinEquals(token, expected)) return { ok:false, status:401, error:'Bad revenue token' };
   return { ok:true };
 }
 function backupExcluded(name){
@@ -577,6 +588,7 @@ module.exports = {
   isAdminOnly: isAdminOnly,
   corsAllowOrigin: corsAllowOrigin,
   backupTokenOk: backupTokenOk,
+  revenueTokenOk: revenueTokenOk,
   backupExcluded: backupExcluded,
   clearConfirmed: clearConfirmed,
   deleteConfirmed: deleteConfirmed,

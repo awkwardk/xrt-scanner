@@ -166,6 +166,60 @@ function profitPeriod(query, now){
   return { days: days, month: '', label: label, from: from.toISOString(), to: to.toISOString() };
 }
 
+// This Pacific calendar month so far, like eBay's Seller Hub overview.
+function monthToDatePeriod(now){
+  now = now || Date.now();
+  var p = pacificParts(now);
+  var fromMs = pacificMidnight(p.year, p.month, 1);
+  return {
+    days: null,
+    month: 'current',
+    label: 'This month so far',
+    ym: p.year + '-' + pad2(p.month),
+    from: new Date(fromMs).toISOString(),
+    to: new Date(now).toISOString()
+  };
+}
+// Total eBay revenue for the period: item sales plus the shipping buyers paid,
+// the same two parts as eBay's overview. Cancelled orders are left out. An
+// order whose sale or shipping eBay did not return is counted in unknownOrders,
+// never guessed.
+function revenueMonthToDate(orders, period, now){
+  var sales = 0;
+  var shipping = 0;
+  var counted = 0;
+  var unknown = 0;
+  var cancelled = 0;
+  (orders || []).forEach(function(raw){
+    var cs = raw && raw.cancelStatus && raw.cancelStatus.cancelState;
+    if(String(cs || '').toUpperCase() === 'CANCELED'){ cancelled++; return; }
+    var o = normalizeOrder(raw);
+    if(!o.saleKnown || !o.buyerShippingKnown || o.buyerShipping == null){ unknown++; return; }
+    sales += o.sale;
+    shipping += o.buyerShipping;
+    counted++;
+  });
+  sales = moneyRound(sales);
+  shipping = moneyRound(shipping);
+  return {
+    month: period.ym,
+    from: period.from,
+    through: period.to,
+    asOf: new Date(now || Date.now()).toISOString(),
+    orders: counted,
+    unknownOrders: unknown,
+    cancelledOrders: cancelled,
+    sales: sales,
+    buyerShipping: shipping,
+    revenue: moneyRound(sales + shipping)
+  };
+}
+// Orders only (one read-only GET per page); no fees, labels or returns.
+function pullOrdersForPeriod(client, period, cb){
+  var orderPath = '/sell/fulfillment/v1/order?limit=200&filter=' + encodeURIComponent('creationdate:[' + period.from + '..' + period.to + ']');
+  pullGetPages(client, { host: 'api.ebay.com', path: orderPath, listKey: 'orders', maxPages: 12 }, cb);
+}
+
 function suppliesAmount(raw){
   if(raw == null || raw === '') return SUPPLIES_DEFAULT;
   var n = parseFloat(raw);
@@ -1766,6 +1820,9 @@ module.exports = {
   SUPPLIES_DEFAULT: SUPPLIES_DEFAULT,
   WHO_NOTE: WHO_NOTE,
   profitPeriod: profitPeriod,
+  monthToDatePeriod: monthToDatePeriod,
+  revenueMonthToDate: revenueMonthToDate,
+  pullOrdersForPeriod: pullOrdersForPeriod,
   suppliesAmount: suppliesAmount,
   hoursEntry: hoursEntry,
   hoursMap: hoursMap,
