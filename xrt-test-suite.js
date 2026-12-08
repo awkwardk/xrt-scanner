@@ -3990,6 +3990,56 @@ section('PACKAGE AUDIT AND SAVED BOX');
   test('the box check mark is painted only after the server confirms the save', dimsFn.indexOf('Saving...') >= 0 && dimsFn.indexOf('Saving...') < dimsFn.indexOf('u2713') && dimsFn.indexOf('res.ok&&d.success') >= 0 && dimsFn.indexOf('res.ok&&d.success') < dimsFn.indexOf('u2713') && has('function enqueuePkg(sku,job)'));
 })();
 
+
+section('AS-IS LEAD AND SEALED UNTESTED (DEC 7)');
+(function(){
+  var cond = require('./xrt-condition');
+  function rec(o){
+    return {
+      sku: o.sku || 9000,
+      condition_override: o.override ? { id: o.override, by: 'intake' } : undefined,
+      meta: { grade: 'B', grade_explicit: !!o.override, notes: o.notes || '', voice_transcript: o.notes || '' },
+      listing: { title: o.title || '', condition_box: o.box || '', description_html: o.html || '', condition_id: o.override || 3000 }
+    };
+  }
+  var desc = '<h3>Overview</h3>\n<p>An item.</p>\n<h3>Condition</h3>\n<p>Good cosmetic condition.</p>\n<h3>Testing Notes</h3>\n<p>Item is untested and sold as-is.</p>';
+
+  // 3155-style: Reese picked Used at intake, notes say sold as is.
+  var asIs = rec({ override: 3000, notes: 'Quixant computer untested sold as is, solid state drive removed.',
+    title: 'Quixant Embedded Computer', box: 'Used condition computer motherboard assembly. Untested, sold as-is.', html: desc });
+  var d1 = cond.applyRecord(asIs);
+  test('as-is condition description leads with the as-is sentence', asIs.listing.condition_box.indexOf('This item is being sold as-is. Used condition') === 0);
+  test('as-is description Condition section leads with the as-is sentence', /<h3>Condition<\/h3>\s*<p>This item is being sold as-is\.<\/p>/.test(asIs.listing.description_html));
+  test('as-is lead does not change the chosen condition', d1.id === 3000 && asIs.listing.condition_id === 3000 && asIs.condition_override.id === 3000);
+  cond.applyRecord(asIs);
+  test('as-is lead is added only once', (asIs.listing.condition_box.match(/This item is being sold as-is/g) || []).length === 1 && (asIs.listing.description_html.match(/This item is being sold as-is/g) || []).length === 1);
+
+  var notAsIs = rec({ override: 3000, notes: 'Dell monitor tested works', title: 'Dell Monitor', box: 'Used condition with scratches.', html: desc });
+  cond.applyRecord(notAsIs);
+  test('an item not marked as-is gets no as-is lead', notAsIs.listing.condition_box === 'Used condition with scratches.' && notAsIs.listing.description_html === desc);
+
+  var genOnly = rec({ override: 3000, notes: 'Ubiquiti Bullet M5 Untested.', title: 'Ubiquiti Bullet M5', box: 'Used unit. Untested and sold as-is.', html: desc });
+  cond.applyRecord(genOnly);
+  test('generated "sold as-is" alone does not mark an item as-is', genOnly.listing.condition_box.indexOf('This item is being sold as-is') !== 0);
+
+  // Warning only, no condition change.
+  var warn = cond.conditionConflictWarning(asIs, 3000);
+  test('Used on an untested as-is item shows a not-as-described warning', /as-is item is untested/.test(warn) && /7000/.test(warn));
+  test('no as-is warning when the condition is For parts', cond.conditionConflictWarning(asIs, 7000) === '');
+
+  // 3096-style sealed with an intake override of New.
+  var sealedNew = rec({ override: 1000, notes: 'HP LaserJet CE255XC black toner new old stock. Box has wear.',
+    title: 'HP LaserJet CE255XC Toner New Old Stock', box: 'New old stock toner. Untested, factory sealed.',
+    html: '<h3>Testing Notes</h3><p>New old stock item, box is unopened/untested.</p>' });
+  cond.applyRecord(sealedNew);
+  test('sealed item with a chosen New keeps no untested wording', !cond.hasUntestedWording(sealedNew.listing.condition_box + ' ' + sealedNew.listing.description_html + ' ' + sealedNew.listing.title));
+  test('slash-joined unopened/untested becomes unopened', /box is unopened\./.test(sealedNew.listing.description_html));
+  test('chosen New on a sealed item stays 1000', sealedNew.listing.condition_id === 1000);
+
+  var semi = cond.stripUntestedHtml('<p>New old stock unit. Packaging was inspected visually; no functionality testing was performed.</p>');
+  test('a dangling semicolon after a removed untested sentence becomes a period', semi === '<p>New old stock unit. Packaging was inspected visually.</p>');
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});

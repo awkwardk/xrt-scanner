@@ -3806,8 +3806,14 @@ function listingHoldHtml(record, skuStr){
   return '<div id="listhold_' + skuStr + '"' + blocks + ' style="background:#fff8e1;border:1px solid #f9a825;color:#6d4c00;padding:10px 12px;border-radius:8px;margin:0 0 12px;font-size:16px;line-height:1.45;overflow-wrap:anywhere;max-width:100%;">'
     + '<div style="font-weight:bold;">Fix these before listing</div>' + body + '</div>';
 }
+// Same condition as the "eBay condition" line and the publish path. The stored
+// id can be a stale default (3096-3098-B1: stored Used 3000, sent and live New 1000).
 function listingConditionBadge(record, skuStr){
-  var label = conditionPolicy.displayConditionLabel(record);
+  var view = conditionSubmitView(record);
+  var decision = view.decision || {};
+  var stored = parseInt((record && record.listing && record.listing.condition_id) || (record && record.condition_id), 10) || 0;
+  var id = (decision.source === 'default' && stored > 0) ? stored : view.id;
+  var label = conditionPolicy.conditionBadgeLabel(id);
   if(!label) return '';
   return '<span id="condbadge_' + skuStr + '" style="background:rgba(255,255,255,0.2);padding:2px 8px;border-radius:4px;font-size:12px;">' + escHtml(label) + '</span>';
 }
@@ -8563,7 +8569,8 @@ function buildListingSystemPrompt(){
     'facts already stated above. Specifically:',
     '- Do NOT mention condition or wear in Overview or Testing Notes — Condition only.',
     '- Do NOT mention what is included in Overview or Condition — What\'s Included only.',
-    '- Do NOT mention test results or "sold as-is" in Overview or Condition — Testing Notes only.',
+    '- Do NOT mention test results in Overview or Condition — Testing Notes only. Do NOT mention "sold as-is" in Overview or Condition either, except for the as-is lead sentence below.',
+    '- AS-IS ITEMS: if the seller notes say the item is sold as-is or as is, the condition_box must START with the exact sentence "This item is being sold as-is." before anything else (before "Used condition..."). The Condition section of description_html must also start with that sentence. Do not change the eBay condition because of this.',
     '- Do NOT repeat specs in Overview — Specifications only.',
     '- Do NOT append a closing paragraph, a sales pitch, a shipping paragraph, or an "Important',
     '  Notice" block after Specifications. The Specifications section is the end of the description.',
@@ -10198,11 +10205,20 @@ function buildAddItemXml(record, opts){
       explicitGrade: (meta && meta.grade_explicit) ? meta.grade : '',
       partsSpoken: !!(meta && (meta.parts_spoken || meta.powerTest === 'Fail'))
     });
-    if(condCheck.forbidUntested){
+    var sentCond = parseInt(opts.conditionId, 10) || storedCond;
+    var newSent = sentCond === 1000 || sentCond === 1500;
+    var sealedNotes = !!(condCheck.pack && condCheck.pack.sealed && !condCheck.pack.opened);
+    if(condCheck.forbidUntested || newSent){
       title = condMod.stripUntested(title);
       condDesc = condMod.stripUntested(condDesc);
       descHtml = condMod.stripUntestedHtml(descHtml);
-      if(condCheck.pack && condCheck.pack.sealed && !/\bsealed\b/i.test(title)) title = condMod.ensureSealedTitle(title, condCheck.pack);
+      if(sealedNotes && !/\bsealed\b/i.test(title)) title = condMod.ensureSealedTitle(title, condCheck.pack);
+    }
+    // As-is items lead the condition description with the as-is sentence.
+    // Only for the request being built; the saved draft is not rewritten here.
+    if(!(sealedNotes && sentCond === 1000) && condMod.isAsIsRecord(record)){
+      condDesc = condMod.leadAsIsText(condDesc);
+      descHtml = condMod.leadAsIsHtml(descHtml);
     }
   } catch(wordErr){}
   var desc = cdataSafe(descHtml);
