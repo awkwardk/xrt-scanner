@@ -4127,6 +4127,167 @@ section('WORKING LINE (DEC 7)');
   test('prior test result text includes the prior testing sentence', /plays video successfully/.test(prior) && /Prior title: Orion/.test(prior));
 })();
 
+section('REVISE LISTING TEXT (DEC 7)');
+(function(){
+  var fs = require('fs');
+  var tr = require('./xrt-text-revise');
+  var access = require('./xrt-access');
+  function live(o){
+    return Object.assign({ itemId: '800000000001', sku: '3137', title: 'Sony STR-DA1000ES Receiver Tested', conditionId: '3000', conditionDisplayName: 'Used',
+      conditionDescription: 'In good cosmetic condition. Powers on.', description: '<h3>Condition</h3><p>Good.</p><h3>Testing Notes</h3><p>Powers on.</p>', listingStatus: 'Active', quantitySold: 0 }, o || {});
+  }
+  var SAYS_WORKING = { sku: '3137', meta: { notes: 'Sony receiver, tested, works well.' } };
+
+  // Groups
+  var w = tr.planRow(live(), SAYS_WORKING);
+  test('tested-and-works notes land in the working-line group', !!w && w.group === 'working');
+  test('the working-line row adds the line to the condition description only', w && / Tested and working\.$/.test(w.after.conditionDescription) && w.changed.conditionDescription && !w.changed.title && !w.changed.description);
+  test('working rows start checked', w && w.checked === true);
+  var asis = tr.planRow(live({ sku: '3155-F4', conditionId: '7000', title: 'Quixant QXc-63 Computer As-Is', conditionDescription: 'Used condition computer. Untested, sold as-is.' }), { sku: '3155-F4', meta: { notes: 'untested sold as is' } });
+  test('a missing as-is lead lands in the as-is group', !!asis && asis.group === 'asis' && asis.after.conditionDescription.indexOf('This item is being sold as-is. ') === 0);
+  var review = tr.planRow(live({ sku: '2324-H2', conditionDescription: 'Used. No power adapter was included, and therefore, the unit was not powered on or tested for functionality.' }),
+    { sku: '2324-H2', prior: { title: 'Avaya IP406', description_html: '<p>The unit has been tested and confirmed to be in working condition.</p>' } });
+  test('live text that says untested while an older listing said working goes to Review first', !!review && review.group === 'review');
+  test('Review first rows start unchecked', review && review.checked === false);
+  var power = tr.planRow(live({ sku: '2335-I2', conditionDescription: 'Used switch.', description: '<h3>Testing Notes</h3><p>This unit has been power tested only.</p>' }),
+    { sku: '2335-I2', prior: { title: 'HPE switch', description_html: '<p>This unit has been tested and confirmed to be in full working order.</p>' } });
+  test('"power tested only" live text with an older working claim is Review first', !!power && power.group === 'review');
+  var sealed = tr.planRow(live({ sku: '3097-B1', conditionId: '1000', title: 'HP LaserJet 55X Toner New Old Stock #1', conditionDescription: '', description: '<h3>Condition</h3><p>Untested.</p>' }), { sku: '3097-B1', meta: { notes: 'new old stock sealed toner' } });
+  test('a New (1000) listing is Sealed / open box and sends no condition description', !!sealed && sealed.group === 'sealed' && sealed.sendCondition === false && sealed.changed.conditionDescription === false);
+  test('no fields are sent for the New listing condition description', sealed && tr.fieldsToSend(sealed.before, sealed.after, sealed.sendCondition).conditionDescription === undefined);
+  var none = tr.planRow(live({ conditionDescription: 'In good cosmetic condition. Powers on. Tested and working.' }), SAYS_WORKING);
+  test('a listing the rules already match gives no row', none === null);
+  var forced = tr.planRow(live({ conditionDescription: 'In good cosmetic condition. Powers on. Tested and working.' }), { sku: '3137', meta: SAYS_WORKING.meta, forceRow: true });
+  test('single-listing edit still returns a row when nothing changes', !!forced && forced.group === 'manual' && !forced.changed.any);
+
+  // Protected SKUs
+  var prot = tr.planRow(live({ sku: '3099-B1', conditionId: '1000', title: 'HP Toner New Old Stock', conditionDescription: '', description: '<h3>Condition</h3><p>Untested.</p>' }), { sku: '3099-B1' });
+  test('3099-B1 is a blocked row, unchecked', !prot || (prot.blocked === true && prot.checked === false && prot.group === 'blocked'));
+  var prot2 = tr.planRow(live({ sku: '3100-B1', conditionDescription: 'Used. Untested sold as-is.' }), { sku: '3100-B1', meta: { notes: 'sold as is' } });
+  test('3100-B1 is a blocked row, unchecked', !prot2 || (prot2.blocked === true && prot2.checked === false));
+  test('both protected SKUs are recognised', tr.isProtectedSku('3099-B1') && tr.isProtectedSku('3100-B1') && !tr.isProtectedSku('3097-B1'));
+
+  // Orion hand fix
+  var orionLive = live({ itemId: '800883713913', sku: '2254-E2', title: 'Orion VR0211C VHS VCR Player Recorder Digital Auto Tracking HQ',
+    conditionDescription: 'This Orion VR0211C VCR is in good cosmetic condition with some minor scuffs and scratches consistent with normal use. All buttons and ports are intact. Please see photos for full details.',
+    description: '<h3>Condition</h3><p>Minor scuffs.</p><h3>Testing Notes</h3>\n<p>The unit powers on. No further testing was conducted to confirm playback, recording, or other advanced functions. No remote control or AV cables are included.</p><h3>Specifications</h3><ul><li>Brand: Orion</li></ul>' });
+  var orion = tr.planRow(orionLive, { sku: '2254-E2', prior: { title: 'Orion VVHS HQ VCR VR0211C Tested', description_html: '&lt;p&gt;The unit has been power-tested and confirmed to be fully functional, playing tapes as expected.&lt;/p&gt;' } });
+  test('Orion row is the approved hand fix', !!orion && orion.group === 'manual' && /bring back the tested claim/.test(orion.label));
+  test('Orion title gains Tested and stays within 80 characters', orion && orion.after.title === orionLive.title + ' Tested' && orion.after.title.length === 69);
+  test('Orion condition description keeps the cosmetic note and adds the VHS line', orion && orion.after.conditionDescription === orionLive.conditionDescription + ' Tested and confirmed to play VHS tapes.');
+  test('Orion testing notes say tested and plays VHS tapes', orion && orion.after.description.indexOf('The unit was tested and plays VHS tapes. No remote control or AV cables are included.') >= 0);
+  test('Orion testing notes drop "No further testing was conducted to confirm playback"', orion && !/No further testing was conducted to confirm playback/.test(orion.after.description));
+  test('Orion fix leaves the rest of the description alone', orion && orion.after.description.indexOf('<h3>Specifications</h3><ul><li>Brand: Orion</li></ul>') > 0 && orion.after.description.indexOf('<h3>Condition</h3><p>Minor scuffs.</p>') === 0);
+  var orionSent = tr.fieldsToSend(orion.before, orion.after, orion.sendCondition);
+  test('Orion sends exactly title, description, and condition description', Object.keys(orionSent).sort().join(',') === 'conditionDescription,description,title');
+  var drifted = tr.planRow(Object.assign({}, orionLive, { description: '<h3>Testing Notes</h3><p>Something else.</p>' }), { sku: '2254-E2' });
+  test('if the live sentence changed, the hand fix says so and does not guess', drifted && drifted.notes.some(function(n){ return /no longer has the sentence/.test(n); }) && drifted.after.description === drifted.before.description);
+  var longTitle = 'Orion VR0211C VHS VCR Player Recorder Digital Auto Tracking HQ Extra Words Here';
+  var tooLong = tr.planRow(Object.assign({}, orionLive, { title: longTitle }), { sku: '2254-E2' });
+  test('"Tested" is not added when the title would pass 80 characters', tooLong && tooLong.after.title === longTitle && tooLong.notes.some(function(n){ return /does not fit/.test(n); }));
+
+  // The request
+  var xml = tr.reviseXml('800883713913', { title: 'A & B', conditionDescription: 'x<y', description: '<p>hi ]]> there</p>' });
+  test('revise XML is a ReviseFixedPriceItem with the item id', /^<\?xml[^>]*\?><ReviseFixedPriceItemRequest\b/.test(xml) && /<ItemID>800883713913<\/ItemID>/.test(xml));
+  test('revise XML carries only Title, Description, and ConditionDescription', !/<(ConditionID|StartPrice|BuyItNowPrice|Quantity|PictureDetails|ShippingDetails|ReturnPolicy|SellerProfiles|PrimaryCategory|ItemSpecifics|SKU)\b/.test(xml));
+  test('revise XML escapes the title and condition text and protects the CDATA', /<Title>A &amp; B<\/Title>/.test(xml) && /<ConditionDescription>x&lt;y<\/ConditionDescription>/.test(xml) && xml.indexOf(']]]]><![CDATA[>') > 0);
+  var onlyTitle = tr.reviseXml('1', { title: 'T' });
+  test('a field that is not being changed is left out of the request', onlyTitle.indexOf('<Description>') < 0 && onlyTitle.indexOf('<ConditionDescription>') < 0);
+  test('fields that match the live text are not sent', Object.keys(tr.fieldsToSend({ title: 'a', conditionDescription: 'b', description: 'c' }, { title: 'a', conditionDescription: 'b2', description: 'c' }, true)).join(',') === 'conditionDescription');
+
+  // Validation
+  test('validation refuses a price or photo field', /Only the title/.test(tr.validateFields({ title: 'x', price: 5 }, { conditionId: '3000' })) && /Only the title/.test(tr.validateFields({ pictureUrls: ['a'] }, {})));
+  test('validation refuses a long title, an empty one, and a condition note on a New listing', /allows 80/.test(tr.validateFields({ title: new Array(83).join('a') }, {})) && /empty/.test(tr.validateFields({ title: ' ' }, {})) && /New listings/.test(tr.validateFields({ conditionDescription: 'x' }, { conditionId: '1000' })));
+  test('validation accepts a normal edit', tr.validateFields({ title: 'Fine title', conditionDescription: 'Fine note.' }, { conditionId: '3000' }) === '');
+
+  // Job runner with fake eBay
+  function fake(script){
+    var calls = [];
+    var logs = [];
+    var saves = { n: 0 };
+    var records = [];
+    var i = 0;
+    return {
+      calls: calls, logs: logs, records: records, saves: saves,
+      deps: {
+        limitText: 'limit',
+        halted: function(){ return null; },
+        asLimit: function(err, body){ return /<ErrorCode>518<\/ErrorCode>/.test(String(body || '')) ? { code: '518', resetAt: '2026-12-08T08:00:00.000Z' } : null; },
+        send: function(row, cb){ calls.push(row.itemId); var s = script[i++] || 'ok'; if(s === 'ok') cb(null, 200, '<Ack>Success</Ack>'); else if(s === '518') cb(null, 200, '<Ack>Failure</Ack><Errors><ErrorCode>518</ErrorCode></Errors>'); else cb(null, 200, '<Ack>Failure</Ack><Errors><LongMessage>' + s + '</LongMessage></Errors>'); },
+        readBack: function(row, cb){ cb(null, { title: row.fields.title || 'same', conditionDescription: 'stale', description: '' }); },
+        updateRecords: function(row, by){ records.push(row.itemId + ':' + by); return { item: true, queue: 1, active: false }; },
+        log: function(e){ logs.push(e); },
+        save: function(){ saves.n++; }
+      }
+    };
+  }
+  function mkJob(n, extra){
+    var rows = [];
+    for(var k = 1; k <= n; k++) rows.push({ itemId: '8000000000' + k, sku: 'S' + k, title: 'T' + k, fields: { conditionDescription: 'after ' + k }, before: { title: 'T' + k, conditionDescription: 'before ' + k, description: '' }, group: 'working' });
+    var job = tr.newJob({ by: 'Kendall (admin)', rows: rows, reserve: 5, verify: extra && extra.verify });
+    job.status = 'running';
+    return job;
+  }
+  function drive(job, f){
+    var guard = 0;
+    (function again(){
+      tr.step(job, f.deps, function(delay){ if(delay != null && guard++ < 50) again(); });
+    })();
+  }
+  var f1 = fake(['ok', 'ok', 'ok']); var j1 = mkJob(3); drive(j1, f1);
+  test('a clean job sends each row once and finishes', f1.calls.length === 3 && j1.status === 'done' && tr.jobCounts(j1).ok === 3);
+  test('each successful revise updates the app record, with who did it', f1.records.length === 3 && f1.records[0] === '80000000001:Kendall (admin)');
+  test('each revise is logged with who, before, and after', f1.logs.length === 3 && f1.logs[0].by === 'Kendall (admin)' && f1.logs[0].before.conditionDescription === 'before 1' && f1.logs[0].after.conditionDescription === 'after 1' && f1.logs[0].sent.join() === 'conditionDescription' && f1.logs[0].ok === true && !!f1.logs[0].at);
+  var f2 = fake(['ok', '518', 'ok']); var j2 = mkJob(4); drive(j2, f2);
+  test('eBay 518 stops the job', j2.status === 'stopped-518' && f2.calls.length === 2);
+  test('after 518 the rest stay waiting and nothing more is sent', tr.jobCounts(j2).ok === 1 && tr.jobCounts(j2).pending === 3 && tr.jobCounts(j2).failed === 0);
+  test('518 records the reset time and a log line that nothing changed', j2.resetAt === '2026-12-08T08:00:00.000Z' && f2.logs[f2.logs.length - 1].ok === false && /518/.test(f2.logs[f2.logs.length - 1].error));
+  test('resume is refused before the reset time and allowed after', tr.canResume(j2, Date.parse('2026-12-08T07:00:00.000Z')).ok === false && tr.canResume(j2, Date.parse('2026-12-08T08:00:01.000Z')).ok === true);
+  var f2b = fake(['ok', 'ok', 'ok']); j2.status = 'running'; drive(j2, f2b);
+  test('resume sends only the rows still waiting', f2b.calls.join() === '80000000002,80000000003,80000000004' && j2.status === 'done' && tr.jobCounts(j2).ok === 4);
+  var f3 = fake(['No.', 'No.', 'No.', 'ok']); var j3 = mkJob(5); drive(j3, f3);
+  test('three failures in a row stop the job and keep the rest waiting', j3.status === 'stopped-errors' && tr.jobCounts(j3).failed === 3 && tr.jobCounts(j3).pending === 2 && f3.calls.length === 3);
+  var f4 = fake(['Title cannot be changed.', 'ok']); var j4 = mkJob(2); drive(j4, f4);
+  test('one rejected listing does not stop the others, and its text is not recorded', j4.status === 'done-with-errors' && j4.rows[0].status === 'failed' && /Title cannot/.test(j4.rows[0].error) && f4.records.length === 1);
+  var f5 = fake([]); var j5 = mkJob(2); j5.rows[0].sku = '3099-B1'; drive(j5, f5);
+  test('a protected SKU is never sent even if it reaches the job', f5.calls.indexOf('80000000001') < 0 && j5.rows[0].status === 'failed' && f5.calls.length === 1);
+  var f6 = fake(['ok', 'ok']); var j6 = mkJob(2); j6.stopRequested = true; drive(j6, f6);
+  test('stop prevents the next send and keeps rows waiting', j6.status === 'stopped-manual' && f6.calls.length === 0 && tr.jobCounts(j6).pending === 2);
+  var f7 = fake(['ok']); var j7 = mkJob(1, { verify: true }); j7.rows[0].fields = { title: 'New T', conditionDescription: 'after 1' }; drive(j7, f7);
+  test('read-back that does not show the new text is flagged, not hidden', j7.rows[0].status === 'ok' && j7.rows[0].verified === false && /condition description/.test(j7.rows[0].error));
+  var hold = fake(['ok']); hold.deps.halted = function(){ return { resetAt: '2026-12-08T08:00:00.000Z' }; }; var j8 = mkJob(2); drive(j8, hold);
+  test('an eBay halt already in effect stops before any send', j8.status === 'stopped-518' && hold.calls.length === 0);
+  var f9 = fake([]); f9.deps.send = function(row, cb){ var e = new Error('x'); e.noToken = true; cb(e, 0, ''); }; var j9 = mkJob(1); drive(j9, f9);
+  test('a missing eBay connection stops the job without marking the row failed', j9.status === 'stopped-errors' && j9.rows[0].status === 'pending');
+
+  // Keeping records in step
+  var rec = { listing: { title: 'old', condition_box: 'oldc', description_html: '<p>old</p>' } };
+  tr.applyToListingRecord(rec, { title: 'new', conditionDescription: 'newc' }, 'Kendall (admin)', '2026-12-07T00:00:00Z');
+  test('the item record takes the new title and condition text and keeps the old description', rec.listing.title === 'new' && rec.listing.condition_box === 'newc' && rec.listing.description_html === '<p>old</p>' && rec.text_revised.by === 'Kendall (admin)');
+  var q = { improved: { title: 'old', condition_box: 'oldc', description_html: '<p>old</p>' } };
+  tr.applyToQueueEntry(q, { description: '<p>new</p>' }, 'K', 'now');
+  test('the refresh queue entry takes the new description', q.improved.description_html === '<p>new</p>' && q.improved.title === 'old' && q.text_revised.fields.join() === 'description');
+  var act = { items: [{ itemId: '1', title: 'old' }, { itemId: '2', title: 'keep' }] };
+  test('the active list takes the new title for that item only', tr.applyToActiveList(act, '1', 'new') === true && act.items[0].title === 'new' && act.items[1].title === 'keep');
+
+  // Dry-run seed and server wiring
+  var seed = tr.seedItems();
+  test("tonight's list has 94 listings and neither protected SKU", seed.length === 94 && !seed.some(function(s){ return tr.isProtectedSku(s.sku); }));
+  test("tonight's list includes the Orion, 3137, and the as-is items", ['2254-E2', '3137', '3155-F4', '3156-F4', '3157-F4', '3158-C2', '3160-C3', '3127-G2', '3132-D3', '3135-C4', '3146-D3', '3149-G4'].every(function(s){ return seed.some(function(x){ return x.sku === s; }); }));
+  test('the page and its API are admin-only, not backup-token routes', access.isAdminOnly('GET', '/revise-text') && access.isAdminOnly('POST', '/api/text-revise/apply') && access.isAdminOnly('GET', '/api/text-revise/state') && access.isAdminOnly('POST', '/api/text-revise/resume') && !access.isPublicPath('POST', '/api/text-revise/apply') && !access.isPublicPath('GET', '/revise-text'));
+  var src = fs.readFileSync(serverFile, 'utf8');
+  var from = src.indexOf('// ---- Revise listing text (admin only) ----');
+  var to = src.indexOf('var conditionFixBusy = false;');
+  var block = src.slice(from, to);
+  test('the revise code is admin-checked inside the handler', /req\.xrtRole !== 'admin'/.test(block) && block.indexOf('buddyAuth') < 0);
+  test('the revise code uses ReviseFixedPriceItem only', /ReviseFixedPriceItem/.test(block) && !/'ReviseItem'/.test(block) && !/AddItem|EndItem|RelistItem|ReviseInventoryStatus/.test(block));
+  test('the revise code never touches price, photos, or quantity', !/StartPrice|PictureDetails|revisePicturesXml|revisePriceXml|ConditionID/.test(block));
+  test('the apply route needs the confirm word, a name, and a fresh preview', /Type ' \+ textRevisePolicy\.CONFIRM_WORD/.test(block) && /so the log shows who did it/.test(block) && /more than 24 hours old/.test(block));
+  test('the apply route rechecks the room left before it sends', /ensureRoom\(\{ aggregate: rows\.length/.test(block));
+  test('a successful revise updates item records, the refresh queue, and the active list', /applyToListingRecord/.test(block) && /applyToQueueEntry/.test(block) && /applyToActiveList/.test(block));
+  test('the page is linked from Settings and the listings header for admins', /link\('\/revise-text', 'Revise listing text'\)/.test(fs.readFileSync('./xrt-seller-ops.js', 'utf8')) && /href="\/revise-text"/.test(src));
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});
