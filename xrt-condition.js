@@ -51,6 +51,8 @@ var UNTESTED_RES = [
   [/\bno further testing(?:\s+(?:was\s+)?(?:done|performed))?\b/gi, ''],
   [/\b(?:did not|didn['’]t)\s+test\b/gi, ''],
   [/\bno tests? (?:was|were) performed\b/gi, ''],
+  [/\b((?:unopened|unused|sealed|new))\s*\/\s*untested\b/gi, '$1'],
+  [/\buntested\s*\/\s*(unopened|unused|sealed|new)\b/gi, '$1'],
   [/\buntested\b/gi, '']
 ];
 
@@ -195,7 +197,18 @@ function conditionConflictWarning(record, conditionId){
   var sealed = !opened && /\b(factory sealed|new old stock|\bnos\b|sealed)\b/i.test(head);
   if(sealed && id !== 1000) return 'This reads as sealed, but the condition is ' + label + '.';
   if(opened && id !== 1500) return 'This reads as open box, but the condition is ' + label + '.';
+  // Warning only. The condition is not changed; Kendall decides.
+  if(id === 3000 && isAsIsRecord(record) && isUntestedRecord(record)){
+    return 'This as-is item is untested and listed as Used (3000). Used on an untested as-is item risks "not as described" returns. Consider For parts or not working (7000).';
+  }
   return '';
+}
+
+function isUntestedRecord(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var text = sellerNotesBlob(record) + '\n' + String(listing.condition_box || '') + '\n' + String(listing.title || '');
+  return hasUntestedWording(text);
 }
 
 function classifyNotes(notes){
@@ -333,6 +346,9 @@ function tidyLooseText(s){
     .replace(/\s+(?:and|but|or)\s*(?=[.!?])/gi, '')
     .replace(/[\s\-–—,;:]+(?=[.!?])/g, '')
     .replace(/(^|>)\s*[,;:]+\s*/g, '$1')
+    .replace(/([A-Za-z0-9])\s*\/+\s*(?=[.,;:!?]|$)/g, '$1')
+    .replace(/\s*[;:]+\s*(?=<\/|$)/g, '.')
+    .replace(/\s*;\s+(?=[A-Z])/g, '. ')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -452,7 +468,82 @@ function ensureSealedTitle(title, pack){
   return capTitle(t, 'Sealed');
 }
 
-function applyToListing(listing, decision, notes){
+
+// As-is is not a stored flag. It is how Reese's notes (or the title) say it:
+// "sold as is", "as-is", "AS IS". Generated copy is not used to decide this,
+// because the writer adds "sold as-is" to untested items on its own.
+var AS_IS_RE = /\bas[\s\-]?is\b/i;
+var AS_IS_LEAD = 'This item is being sold as-is.';
+
+function sellerNotesBlob(record, extraNotes){
+  var meta = (record && record.meta) || {};
+  return [extraNotes, meta.voice_transcript, meta.notes, meta.test_notes].filter(Boolean).join('\n');
+}
+
+function isAsIsRecord(record, extraNotes){
+  record = record || {};
+  var listing = record.listing || {};
+  if(AS_IS_RE.test(sellerNotesBlob(record, extraNotes))) return true;
+  return AS_IS_RE.test(String(listing.title || ''));
+}
+
+function textIsAsIs(notes, title){
+  return AS_IS_RE.test(String(notes || '')) || AS_IS_RE.test(String(title || ''));
+}
+
+function leadsWithAsIs(text){
+  var s = String(text || '').replace(/^\s+/, '');
+  return /^this item is being sold as[\s\-]?is\b/i.test(s);
+}
+
+// Plain condition description (eBay ConditionDescription).
+function leadAsIsText(text){
+  var s = String(text == null ? '' : text);
+  if(leadsWithAsIs(s)) return s;
+  s = s.replace(/^\s+/, '');
+  return s ? (AS_IS_LEAD + ' ' + s) : AS_IS_LEAD;
+}
+
+// Description body. The template starts with <h3>Overview</h3>; the buyer-facing
+// condition text starts the <h3>Condition</h3> section, so the lead goes there.
+// With no Condition section, it goes at the very top.
+function leadAsIsHtml(html){
+  var src = String(html == null ? '' : html);
+  var block = '<p>' + AS_IS_LEAD + '</p>';
+  var condHead = /<h3[^>]*>\s*Condition\s*<\/h3>/i;
+  var m = src.match(condHead);
+  if(m){
+    var at = m.index + m[0].length;
+    var after = src.slice(at);
+    var firstP = after.match(/^\s*<p[^>]*>([\s\S]*?)<\/p>/i);
+    if(firstP && leadsWithAsIs(firstP[1].replace(/<[^>]+>/g, ' '))) return src;
+    if(!firstP && leadsWithAsIs(after.replace(/<[^>]+>/g, ' '))) return src;
+    return src.slice(0, at) + '\n' + block + after;
+  }
+  if(leadsWithAsIs(src.replace(/<[^>]+>/g, ' '))) return src;
+  return block + '\n' + src;
+}
+
+function applyAsIsLead(listing, asIs){
+  if(!asIs || !listing) return listing;
+  listing.condition_box = leadAsIsText(listing.condition_box);
+  if(listing.description_html) listing.description_html = leadAsIsHtml(listing.description_html);
+  return listing;
+}
+
+// Untested wording is forbidden on New (1000), New other (1500), and anything
+// the notes call sealed, unopened, or new old stock, even when a person chose
+// the condition on the card.
+function chosenIsNewFamily(id, pack){
+  var n = parseInt(id, 10);
+  pack = pack || {};
+  if(n === 1000 || n === 1500) return true;
+  return !!(pack.sealed && !pack.opened);
+}
+
+// Copy rules only (sealed wording, no "untested" on new/sealed, as-is lead).
+// Never changes listing.condition_id.
+function applyTextRules(listing, decision, notes, asIs){
   listing = listing || {};
   decision = decision || resolveCondition({ notes: notes });
   var pack = decision.pack || classifyNotes(notes);
@@ -477,6 +568,15 @@ function applyToListing(listing, decision, notes){
   if(listing.title && String(listing.title).length > TITLE_MAX){
     listing.title = (pack.sealed && /\bsealed\b/i.test(listing.title)) ? capTitle(listing.title, 'Sealed') : String(listing.title).slice(0, TITLE_MAX).trim();
   }
+  if(asIs == null) asIs = textIsAsIs(notes, listing.title);
+  applyAsIsLead(listing, asIs && !(pack.sealed && !pack.opened && decision.id === 1000));
+  return listing;
+}
+
+function applyToListing(listing, decision, notes){
+  listing = listing || {};
+  decision = decision || resolveCondition({ notes: notes });
+  applyTextRules(listing, decision, notes);
   listing.condition_id = kendallConditionId(decision.id) || 3000;
   return listing;
 }
@@ -534,11 +634,17 @@ function applyRecord(record, extraNotes){
     record.condition_id = overrideId;
     meta.condition_id = overrideId;
     meta.condition_source = 'override';
-    return { id: overrideId, source: 'override', name: conditionChoiceLabel(overrideId), pack: classifyNotes(notes) };
+    // A chosen condition is kept as chosen. The text rules (no "untested" on
+    // New or sealed, the as-is lead) still apply to the copy.
+    var chosenDecision = { id: overrideId, source: 'override', name: conditionChoiceLabel(overrideId), pack: classifyNotes(notes) };
+    chosenDecision.forbidUntested = chosenIsNewFamily(overrideId, chosenDecision.pack);
+    applyTextRules(record.listing, chosenDecision, notes, isAsIsRecord(record, extraNotes));
+    return chosenDecision;
   }
   var decision = resolveCondition(conditionOpts(record, extraNotes));
   decision.id = kendallConditionId(decision.id) || 3000;
-  applyToListing(record.listing, decision, notes);
+  applyTextRules(record.listing, decision, notes, isAsIsRecord(record, extraNotes));
+  record.listing.condition_id = decision.id;
   record.condition_id = decision.id;
   record.listing.condition_id = decision.id;
   meta.condition_source = decision.source;
@@ -900,6 +1006,11 @@ module.exports = {
   hasUntestedWording: hasUntestedWording,
   stripUntested: stripUntested,
   stripUntestedHtml: stripUntestedHtml,
+  isAsIsRecord: isAsIsRecord,
+  isUntestedRecord: isUntestedRecord,
+  leadAsIsText: leadAsIsText,
+  leadAsIsHtml: leadAsIsHtml,
+  AS_IS_LEAD: AS_IS_LEAD,
   sealedConditionText: sealedConditionText,
   openBoxConditionText: openBoxConditionText,
   ensureSealedTitle: ensureSealedTitle,
