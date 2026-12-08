@@ -7559,12 +7559,21 @@ function generateRefreshItem(item, userNotes, callback){
       "- Write the full HTML description using the XRT format: What's Included, Condition Details, Tested & Working"
     ].join('\n');
     if(userNotes && String(userNotes).trim()){ sys += '\nAlso address this feedback from the seller: ' + String(userNotes).trim(); }
+    // Carry the prior listing's test results forward. "Condition notes: See photos"
+    // gave the writer nothing, so a working claim in the prior listing was dropped.
+    var priorTest = conditionPolicy.priorTestResultText(orig);
+    var priorTestLine = priorTest
+      ? ('Prior listing test result: ' + priorTest)
+      : 'Condition notes: none recorded. Do not claim the item was tested, and do not write that testing was not done unless the prior listing says so.';
+    if(priorTest && conditionPolicy.claimsWorking(priorTest)){
+      priorTestLine += '\nThe prior listing says this item was tested and works. Keep that in Testing Notes, and put "' + conditionPolicy.workingLineFor(conditionPolicy.isVcrText(orig.title)) + '" in condition_box.';
+    }
     var userMsg = [
       'Item: ' + itemName,
       conditionLine,
       'Category ID: ' + (orig.category_id || ''),
       'Includes: See photos',
-      'Condition notes: See photos',
+      priorTestLine,
       'Seller notes: ' + (specsText || 'None'),
       '',
       'Search eBay sold listings and generate a complete fresh listing JSON.'
@@ -7632,6 +7641,19 @@ function generateRefreshItem(item, userNotes, callback){
       it.needs_review = true;
       it.generated_at = new Date().toISOString();
       it.error = null;
+
+      // WORKING LINE: if the prior listing said the item was tested and works, the
+      // refreshed condition description says so too (VCR: plays VHS tapes).
+      try {
+        var priorCondId = parseInt(it.improved.condition_id, 10) || 0;
+        var priorRec = {
+          listing: { title: it.improved.title, condition_box: it.improved.condition_box, condition_id: priorCondId },
+          meta: {},
+          prior_listing: { title: orig.title, description_html: orig.description_html }
+        };
+        conditionPolicy.applyWorkingLine(priorRec.listing, { id: priorCondId }, priorRec);
+        it.improved.condition_box = priorRec.listing.condition_box;
+      } catch(workErr){ console.log('[REFRESH] working line skipped:', workErr.message); }
 
       // RELIST SAFEGUARD: strip banned relist phrasing BEFORE the queue is
       // written, rather than logging a warning and saving it anyway.
@@ -8570,6 +8592,7 @@ function buildListingSystemPrompt(){
     '- Do NOT mention condition or wear in Overview or Testing Notes — Condition only.',
     '- Do NOT mention what is included in Overview or Condition — What\'s Included only.',
     '- Do NOT mention test results in Overview or Condition — Testing Notes only. Do NOT mention "sold as-is" in Overview or Condition either, except for the as-is lead sentence below.',
+    '- WORKING LINE: the eBay condition description (condition_box) is the exception. When the seller notes, or a Prior listing test result, say the item was tested and works, condition_box must include the sentence "Tested and working." (for a VCR: "Tested and confirmed to play VHS tapes."), after any as-is lead sentence. "Power tested only" is not working. Never add it to For parts or not working, New, or sealed items.',
     '- AS-IS ITEMS: if the seller notes say the item is sold as-is or as is, the condition_box must START with the exact sentence "This item is being sold as-is." before anything else (before "Used condition..."). The Condition section of description_html must also start with that sentence. Do not change the eBay condition because of this.',
     '- Do NOT repeat specs in Overview — Specifications only.',
     '- Do NOT append a closing paragraph, a sales pitch, a shipping paragraph, or an "Important',
@@ -10220,6 +10243,11 @@ function buildAddItemXml(record, opts){
       condDesc = condMod.leadAsIsText(condDesc);
       descHtml = condMod.leadAsIsHtml(descHtml);
     }
+    // Working line in the condition description when notes or the prior listing
+    // say the item was tested and works. Request only; saved draft not rewritten.
+    var workListing = { title: title, condition_box: condDesc, condition_id: sentCond };
+    condMod.applyWorkingLine(workListing, { id: sentCond }, record);
+    condDesc = workListing.condition_box;
   } catch(wordErr){}
   var desc = cdataSafe(descHtml);
   // FIX 4: quantity may be set on the listing record (PATCH /api/listings/:sku) or meta

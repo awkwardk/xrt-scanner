@@ -201,7 +201,7 @@ function conditionConflictWarning(record, conditionId){
   if(id === 3000 && isAsIsRecord(record) && isUntestedRecord(record)){
     return 'This as-is item is untested and listed as Used (3000). Used on an untested as-is item risks "not as described" returns. Consider For parts or not working (7000).';
   }
-  return '';
+  return workingLineWarning(record, id);
 }
 
 function isUntestedRecord(record){
@@ -543,7 +543,7 @@ function chosenIsNewFamily(id, pack){
 
 // Copy rules only (sealed wording, no "untested" on new/sealed, as-is lead).
 // Never changes listing.condition_id.
-function applyTextRules(listing, decision, notes, asIs){
+function applyTextRules(listing, decision, notes, asIs, record, extraNotes){
   listing = listing || {};
   decision = decision || resolveCondition({ notes: notes });
   var pack = decision.pack || classifyNotes(notes);
@@ -570,7 +570,149 @@ function applyTextRules(listing, decision, notes, asIs){
   }
   if(asIs == null) asIs = textIsAsIs(notes, listing.title);
   applyAsIsLead(listing, asIs && !(pack.sealed && !pack.opened && decision.id === 1000));
+  // Working line goes after the as-is lead so an as-is item still starts with it.
+  if(record) applyWorkingLine(listing, decision, record, extraNotes);
   return listing;
+}
+
+// WORKING LINE — when Reese's notes, or the prior listing, say the item was
+// tested and works, the eBay condition description (condition_box) says so in one
+// sentence. The description template keeps test results in Testing Notes, and the
+// refresh writer used to get "Condition notes: See photos", so a working claim
+// could be dropped (Orion VCR 2254-E2, refreshed Nov 6). "Power tested only" is
+// not a working claim.
+var WORKING_LINE = 'Tested and working.';
+var VCR_WORKING_LINE = 'Tested and confirmed to play VHS tapes.';
+var WORKING_CLAIM_RE = /\b(?:tested,?\s+(?:and\s+|&\s+)?(?:confirmed\s+)?(?:to\s+be\s+)?(?:fully\s+)?(?:working|works|functional)|tested\s+(?:and\s+)?confirmed\s+(?:fully\s+)?(?:working|functional)|(?:good|great|fully|excellent)\s+working\s+(?:condition|order)|in\s+(?:good\s+)?working\s+(?:condition|order)|works\s+(?:good|well|great|perfectly|fine|properly)|(?:fully|confirmed)\s+(?:functional|working)|fully\s+operational|confirmed\s+working|(?:video|radio|audio|display|screen|disc\s+player|cd\s+player|dvd\s+player|back\s*light)\s+works|plays?\s+(?:vhs\s+|a\s+)?tapes?)\b/i;
+var NOT_WORKING_RE = /\b(?:not\s+working|doesn'?t\s+work|does\s+not\s+work|non[\s-]?working|not\s+functional|untested|not\s+(?:been\s+)?tested|for\s+parts|parts\s*(?:or|\/)\s*repair|unknown|issues?|problem|fault|crackl|needs?\s+(?:repair|further\s+testing)|drift)\b/i;
+var POWER_ONLY_RE = /\bpower[\s-]?tested\s+only\b|\bpower\s+test(?:ed)?,?\s+only\b|\bonly\s+power[\s-]?tested\b/i;
+var VCR_RE = /\bvcr\b|\bvhs\s*(?:deck|player|recorder|combo)\b|\bvideo\s+cassette\s+recorder\b|\bbetamax\b|\bdvd\s*(?:\/|-)\s*vhs\b|\bvhs\s*(?:\/|-)\s*dvd\b/i;
+var NOT_VCR_RE = /\bcamcorders?\b|\bpalmcorder\b|\bvhs-c\b|\bvfd\b|\bdrives?\b/i;
+
+function plainText(s){
+  var t = String(s == null ? '' : s);
+  // Refresh-queue originals can be entity-escaped HTML (&lt;p&gt;).
+  if(/&lt;\/?[a-z]/i.test(t)) t = t.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>');
+  return t
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&apos;|&#39;/gi, "'").replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function sentencesOf(text){
+  return plainText(text).split(/(?<=[.!?;])\s+|\s+\|\s+/).map(function(s){ return s.trim(); }).filter(Boolean);
+}
+
+// True when the text claims the item was tested and works. A sentence that also
+// says untested / not working / for parts / power tested only does not count.
+function claimsWorking(text){
+  var list = sentencesOf(text);
+  for(var i = 0; i < list.length; i++){
+    var s = list[i];
+    if(/^(?:tested\s*(?:&|and)\s*working|functionality|testing(?:\s*notes)?):?$/i.test(s)) continue;
+    if(WORKING_CLAIM_RE.test(s) && !NOT_WORKING_RE.test(s) && !POWER_ONLY_RE.test(s)) return true;
+  }
+  return false;
+}
+
+function isVcrText(text){
+  var s = plainText(text);
+  return VCR_RE.test(s) && !NOT_VCR_RE.test(s);
+}
+
+function workingLineFor(isVcr){
+  return isVcr ? VCR_WORKING_LINE : WORKING_LINE;
+}
+
+// Buyer-facing title or condition description already says working.
+function saysWorking(text){
+  return claimsWorking(text);
+}
+
+function priorListingBlob(record){
+  var p = record && record.prior_listing;
+  if(!p || typeof p !== 'object') return '';
+  return [p.title, p.description_html, p.condition_box].filter(Boolean).join('\n');
+}
+
+// Where the working claim comes from: seller notes first, then the prior listing.
+function workingEvidence(record, extraNotes){
+  record = record || {};
+  var notes = sellerNotesBlob(record, extraNotes);
+  if(claimsWorking(notes)) return 'seller notes';
+  if(claimsWorking(priorListingBlob(record))) return 'prior listing';
+  return '';
+}
+
+function recordIsVcr(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var p = record.prior_listing || {};
+  return isVcrText(listing.title) || isVcrText(p.title);
+}
+
+function appendWorkingLine(text, line){
+  var s = String(text == null ? '' : text).replace(/\s+$/, '');
+  if(claimsWorking(s)) return s;
+  if(!s) return line;
+  if(!/[.!?]$/.test(s)) s += '.';
+  return s + ' ' + line;
+}
+
+// Adds the working line to condition_box only. Never touches the condition id,
+// and never adds it to For parts (7000) or New / New other items.
+function applyWorkingLine(listing, decision, record, extraNotes, liveConditionId){
+  if(!listing) return '';
+  var ids = [parseInt(decision && decision.id, 10) || 0, parseInt(listing.condition_id, 10) || 0, parseInt(liveConditionId, 10) || 0];
+  // Any of the condition ids saying New, New other, or For parts blocks the line.
+  if(ids.some(function(id){ return id === 7000 || id === 1000 || id === 1500; })) return '';
+  var pack = (decision && decision.pack) || {};
+  if(pack.sealed && !pack.opened) return '';
+  var evidence = workingEvidence(record, extraNotes);
+  if(!evidence) return '';
+  if(textIndicatesParts(listing.title) || textIndicatesParts(listing.condition_box)) return '';
+  var line = workingLineFor(recordIsVcr(record) || isVcrText(listing.title));
+  listing.condition_box = appendWorkingLine(listing.condition_box, line);
+  return evidence;
+}
+
+// Card warning before listing: the item is known working, but neither the title
+// nor the condition description tells the buyer.
+function workingLineWarning(record, conditionId){
+  record = record || {};
+  var listing = record.listing || {};
+  var id = parseInt(conditionId, 10) || 0;
+  if(id === 7000 || id === 1000 || id === 1500) return '';
+  if(!workingEvidence(record)) return '';
+  if(textIndicatesParts(listing.title)) return '';
+  if(saysWorking(listing.title) || saysWorking(listing.condition_box)) return '';
+  var line = workingLineFor(recordIsVcr(record));
+  return 'This item was tested and works, but the title and condition description do not say working. Add "' + line + '" to the condition description before listing.';
+}
+
+// Refresh writer input: the test results written in the prior listing.
+function priorTestResultText(original){
+  original = original || {};
+  var out = [];
+  var title = plainText(original.title);
+  if(title && (claimsWorking(title) || (/\btested\b/i.test(title) && !/\buntested\b/i.test(title)))) out.push('Prior title: ' + title);
+  var desc = String(original.description_html || '');
+  var seen = {};
+  var secs = desc.split(/(<h[1-6][^>]*>[\s\S]*?<\/h[1-6]>)/i);
+  var inSpecs = false;
+  var kept = [];
+  secs.forEach(function(part){
+    if(/^<h[1-6]/i.test(part)){ inSpecs = /specifications/i.test(part); return; }
+    if(!inSpecs) kept.push(part);
+  });
+  sentencesOf(kept.join(' ')).forEach(function(s){
+    if(/^(?:tested\s*(?:&|and)\s*working|functionality|testing(?:\s*notes)?|condition):?$/i.test(s)) return;
+    if((WORKING_CLAIM_RE.test(s) || /\btested\b|\bpowers?\s+on\b|\bpower[\s-]?tested\b/i.test(s)) && !seen[s.toLowerCase()]){
+      seen[s.toLowerCase()] = 1;
+      out.push(s);
+    }
+  });
+  return out.join(' ').slice(0, 700);
 }
 
 function applyToListing(listing, decision, notes){
@@ -638,12 +780,12 @@ function applyRecord(record, extraNotes){
     // New or sealed, the as-is lead) still apply to the copy.
     var chosenDecision = { id: overrideId, source: 'override', name: conditionChoiceLabel(overrideId), pack: classifyNotes(notes) };
     chosenDecision.forbidUntested = chosenIsNewFamily(overrideId, chosenDecision.pack);
-    applyTextRules(record.listing, chosenDecision, notes, isAsIsRecord(record, extraNotes));
+    applyTextRules(record.listing, chosenDecision, notes, isAsIsRecord(record, extraNotes), record, extraNotes);
     return chosenDecision;
   }
   var decision = resolveCondition(conditionOpts(record, extraNotes));
   decision.id = kendallConditionId(decision.id) || 3000;
-  applyTextRules(record.listing, decision, notes, isAsIsRecord(record, extraNotes));
+  applyTextRules(record.listing, decision, notes, isAsIsRecord(record, extraNotes), record, extraNotes);
   record.listing.condition_id = decision.id;
   record.condition_id = decision.id;
   record.listing.condition_id = decision.id;
@@ -1011,6 +1153,15 @@ module.exports = {
   leadAsIsText: leadAsIsText,
   leadAsIsHtml: leadAsIsHtml,
   AS_IS_LEAD: AS_IS_LEAD,
+  WORKING_LINE: WORKING_LINE,
+  VCR_WORKING_LINE: VCR_WORKING_LINE,
+  claimsWorking: claimsWorking,
+  isVcrText: isVcrText,
+  workingEvidence: workingEvidence,
+  applyWorkingLine: applyWorkingLine,
+  workingLineWarning: workingLineWarning,
+  priorTestResultText: priorTestResultText,
+  workingLineFor: workingLineFor,
   sealedConditionText: sealedConditionText,
   openBoxConditionText: openBoxConditionText,
   ensureSealedTitle: ensureSealedTitle,
