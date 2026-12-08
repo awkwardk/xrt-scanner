@@ -9,6 +9,7 @@ const ops = require('./xrt-seller-ops');
 const profit = require('./xrt-profit');
 const conditionPolicy = require('./xrt-condition');
 const conditionFix = require('./xrt-condition-fix');
+const textRevisePolicy = require('./xrt-text-revise');
 const returnPolicy = require('./xrt-return-policy');
 const tradingUsage = require('./xrt-trading-usage');
 
@@ -2379,6 +2380,455 @@ function readListingConditions(queries, callback){
     });
   });
 }
+
+// ---- Revise listing text (admin only) ----
+// Title, ConditionDescription, and Description only. See xrt-text-revise.js.
+var TEXT_REVISE_STATE = path.join(DATA_DIR, 'text-revise-state.json');
+var TEXT_REVISE_LOG = path.join(DATA_DIR, 'text-revise-log.json');
+var TEXT_REVISE_LIVE = path.join(DATA_DIR, 'text-revise-live.json');
+var TEXT_REVISE_CACHE_MS = 6 * 60 * 60 * 1000;
+var TEXT_REVISE_FRESH_MS = 24 * 60 * 60 * 1000;
+var textReviseBusy = false;
+var textReviseState = readTextReviseState();
+
+function readTextReviseState(){
+  var s = readJsonFile(TEXT_REVISE_STATE, null);
+  if(!s || typeof s !== 'object') s = {};
+  if(!s.staged || typeof s.staged !== 'object') s.staged = {};
+  if(s.preview && s.preview.status === 'reading'){
+    s.preview.status = 'error';
+    s.preview.error = 'The app restarted while reading. Start the preview again.';
+  }
+  if(s.job && s.job.status === 'running'){
+    s.job.status = 'stopped-restart';
+    s.job.message = 'The app restarted. Tap Resume to send the rest.';
+  }
+  return s;
+}
+function saveTextReviseState(){
+  try { fs.writeFileSync(TEXT_REVISE_STATE, JSON.stringify(textReviseState)); }
+  catch(e){ console.log('[TEXT-REVISE] could not save state: ' + e.message); }
+}
+function appendTextReviseLog(entry){
+  var log = readJsonFile(TEXT_REVISE_LOG, []);
+  if(!Array.isArray(log)) log = [];
+  log.push(entry);
+  log = textRevisePolicy.trimLog(log);
+  try { fs.writeFileSync(TEXT_REVISE_LOG, JSON.stringify(log)); }
+  catch(e){ console.log('[TEXT-REVISE] could not write the log: ' + e.message); }
+}
+function textReviseDigits(v){ return String(v == null ? '' : v).replace(/\D/g, ''); }
+function textReviseContexts(){
+  var byItem = {};
+  var dir = path.join(DATA_DIR, 'items');
+  try {
+    fs.readdirSync(dir).forEach(function(name){
+      var rec = readListingFile(name);
+      var id = rec ? textReviseDigits(rec.ebay_item_id) : '';
+      if(id) byItem[id] = { meta: rec.meta || {}, sku: rec.sku || name };
+    });
+  } catch(e){}
+  (readRefreshQueue().queue || []).forEach(function(e){
+    var id = textReviseDigits(e && e.ebay_item_id);
+    if(!id || e.status !== 'posted' || !e.original) return;
+    byItem[id] = byItem[id] || {};
+    byItem[id].prior = { title: e.original.title || '', description_html: e.original.description_html || '' };
+  });
+  return byItem;
+}
+// Item numbers for a scope. Named scopes accept item numbers and SKUs.
+function textReviseResolve(query){
+  var tokens = String(query || '').split(/[\s,;]+/).map(function(t){ return t.trim(); }).filter(Boolean);
+  var active = readJsonFile(ACTIVE_LISTINGS_FILE, null);
+  var rows = (active && Array.isArray(active.items)) ? active.items : [];
+  var ids = [];
+  var missing = [];
+  tokens.forEach(function(tok){
+    var id = '';
+    if(/^\d{9,14}$/.test(tok)) id = tok;
+    else {
+      var low = tok.toLowerCase();
+      for(var i = 0; i < rows.length && !id; i++){
+        if(String(rows[i].sku || '').toLowerCase() === low) id = String(rows[i].itemId);
+      }
+      if(!id){
+        try {
+          fs.readdirSync(path.join(DATA_DIR, 'items')).forEach(function(name){
+            if(id) return;
+            var rec = readListingFile(name);
+            if(rec && rec.ebay_item_id && (String(rec.sku || name).toLowerCase() === low || String(name).toLowerCase() === low)) id = textReviseDigits(rec.ebay_item_id);
+          });
+        } catch(e){}
+      }
+    }
+    if(id){ if(ids.indexOf(id) < 0) ids.push(id); }
+    else missing.push(tok);
+  });
+  return { ids: ids, missing: missing };
+}
+function textReviseRowLite(row){
+  var lite = JSON.parse(JSON.stringify(row));
+  lite.before.description = '';
+  lite.after.description = '';
+  return lite;
+}
+function textReviseFindRow(itemId){
+  var id = textReviseDigits(itemId);
+  var p = textReviseState.preview;
+  var rows = (p && p.rows) || [];
+  for(var i = 0; i < rows.length; i++){ if(rows[i].itemId === id) return { row: rows[i], at: p.builtAt }; }
+  var s = textReviseState.staged[id];
+  if(s) return { row: s, at: s.stagedAt };
+  return null;
+}
+function textReviseJobView(job){
+  if(!job) return null;
+  var out = JSON.parse(JSON.stringify(job));
+  out.counts = textRevisePolicy.jobCounts(job);
+  out.canResume = textRevisePolicy.canResume(job).ok && !textReviseBusy;
+  if(job.resetAt){
+    try { out.resetAtLocal = new Date(job.resetAt).toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }) + ' PT'; } catch(e){}
+  }
+  out.rows = out.rows.map(function(r){
+    return { itemId: r.itemId, sku: r.sku, status: r.status, error: r.error, verified: r.verified, at: r.at };
+  });
+  return out;
+}
+function textReviseStateView(){
+  var p = textReviseState.preview;
+  var view = { protectedNote: textRevisePolicy.PROTECTED_NOTE, tradingCalls: tradingUsage.countForDay(Date.now()) };
+  if(p){
+    view.preview = {
+      id: p.id, status: p.status, scope: p.scope, total: p.total, done: p.done, cached: p.cached || 0,
+      builtAt: p.builtAt, error: p.error || '', resetAt: p.resetAt || '', counts: p.counts || null,
+      skipped: p.skipped || [], rows: (p.rows || []).map(textReviseRowLite)
+    };
+  }
+  view.job = textReviseJobView(textReviseState.job);
+  view.staged = {};
+  Object.keys(textReviseState.staged || {}).forEach(function(id){ view.staged[id] = textReviseState.staged[id]; });
+  return view;
+}
+function textReviseReadOne(itemId, token, cb){
+  ebayTradingCall('GetItem', conditionPolicy.getItemReadXml({ itemId: itemId }), token, function(err, status, body){
+    var limit = tradingUsage.asLimit(err, body);
+    if(limit){ cb(limit, null); return; }
+    var live = conditionFix.parseLiveItem(body, err);
+    if(!live.itemId) live.itemId = itemId;
+    cb(null, live);
+  });
+}
+function startTextRevisePreview(ids, opts, callback){
+  opts = opts || {};
+  if(textReviseBusy){ callback(new Error('Another read or send is running. Wait for it to finish.')); return; }
+  if(!ids.length){ callback(new Error('No listings to read.')); return; }
+  var cache = readJsonFile(TEXT_REVISE_LIVE, {});
+  if(!cache || typeof cache !== 'object') cache = {};
+  var now = Date.now();
+  var needRead = ids.filter(function(id){ return opts.refresh || !cache[id] || (now - (cache[id].at || 0)) > TEXT_REVISE_CACHE_MS; });
+  var reserve = Math.max(0, parseInt(opts.reserve, 10) || 0);
+  ensureRoom({ aggregate: needRead.length + reserve }, function(_e, gate){
+    if(gate && gate.ok === false){ callback(new Error(gate.error || tradingUsage.NOT_ENOUGH_TEXT)); return; }
+    function begin(token){
+      textReviseBusy = true;
+      var preview = { id: 'pv' + now.toString(36), status: 'reading', scope: opts.scope || '', total: ids.length, done: 0, cached: ids.length - needRead.length, startedAt: new Date(now).toISOString(), builtAt: '', rows: [], skipped: [], counts: null, error: '', resetAt: '' };
+      textReviseState.preview = preview;
+      saveTextReviseState();
+      callback(null, { started: true, total: ids.length, toRead: needRead.length });
+      var lives = [];
+      var i = 0;
+      function finish(status, errText, resetAt){
+        var contexts = textReviseContexts();
+        var plan = textRevisePolicy.buildPlan(lives, function(l){
+          var c = contexts[textReviseDigits(l.itemId)] || {};
+          return { sku: l.sku, meta: c.meta, prior: c.prior };
+        });
+        preview.rows = plan.rows;
+        preview.skipped = plan.skipped.concat(opts.missing ? opts.missing.map(function(t){ return { itemId: '', sku: t, reason: 'Not found in the active listings.' }; }) : []);
+        preview.counts = plan.counts;
+        preview.status = status;
+        preview.error = errText || '';
+        preview.resetAt = resetAt || '';
+        preview.builtAt = new Date().toISOString();
+        try { fs.writeFileSync(TEXT_REVISE_LIVE, JSON.stringify(cache)); } catch(e){}
+        saveTextReviseState();
+        textReviseBusy = false;
+        console.log('[TEXT-REVISE] preview ' + status + ': ' + lives.length + ' read, ' + plan.rows.length + ' would change');
+      }
+      function next(){
+        if(i >= ids.length){ finish('ready'); return; }
+        var id = ids[i++];
+        var hit = cache[id];
+        if(!opts.refresh && hit && (Date.now() - (hit.at || 0)) <= TEXT_REVISE_CACHE_MS){
+          lives.push(hit.live); preview.done += 1; setImmediate(next); return;
+        }
+        textReviseReadOne(id, token, function(err, live){
+          if(err){
+            preview.done = i - 1;
+            finish('stopped-518', tradingUsage.LIMIT_TEXT, err.resetAt || '');
+            return;
+          }
+          preview.done += 1;
+          if(!live.error) cache[id] = { at: Date.now(), live: live };
+          lives.push(live);
+          if(preview.done % 10 === 0) saveTextReviseState();
+          setTimeout(next, textRevisePolicy.READ_PACE_MS);
+        });
+      }
+      next();
+    }
+    if(!needRead.length){ begin(''); return; }
+    getEbayToken(function(err, token){
+      if(err || !token){ callback(new Error('eBay is not connected')); return; }
+      begin(token);
+    });
+  });
+}
+function readOneTextReviseListing(query, callback){
+  var found = textReviseResolve(query);
+  if(!found.ids.length){ callback(new Error('Could not find ' + (found.missing[0] || 'that listing') + ' in the active listings. Type the item number.')); return; }
+  if(textReviseBusy){ callback(new Error('Another read or send is running. Wait for it to finish.')); return; }
+  var halted = tradingUsage.currentHalt(Date.now());
+  if(halted){ callback(new Error(tradingUsage.LIMIT_TEXT)); return; }
+  getEbayToken(function(err, token){
+    if(err || !token){ callback(new Error('eBay is not connected')); return; }
+    textReviseReadOne(found.ids[0], token, function(limitErr, live){
+      if(limitErr){ callback(new Error(tradingUsage.LIMIT_TEXT)); return; }
+      if(live.error){ callback(new Error('eBay would not show that listing. ' + live.error)); return; }
+      if(live.listingStatus && live.listingStatus !== 'Active'){ callback(new Error('That listing is not active (' + live.listingStatus + ').')); return; }
+      var contexts = textReviseContexts();
+      var c = contexts[textReviseDigits(live.itemId)] || {};
+      var row = textRevisePolicy.planRow(live, { sku: live.sku, meta: c.meta, prior: c.prior, forceRow: true });
+      row.group = row.blocked ? 'blocked' : 'manual';
+      row.checked = !row.blocked;
+      row.stagedAt = new Date().toISOString();
+      textReviseState.staged[row.itemId] = row;
+      var keys = Object.keys(textReviseState.staged);
+      if(keys.length > 20) delete textReviseState.staged[keys[0]];
+      saveTextReviseState();
+      callback(null, row);
+    });
+  });
+}
+function updateRecordsAfterTextRevise(row, by){
+  var at = new Date().toISOString();
+  var out = { item: false, queue: 0, active: false };
+  try {
+    fs.readdirSync(path.join(DATA_DIR, 'items')).forEach(function(name){
+      var rec = readListingFile(name);
+      if(rec && textReviseDigits(rec.ebay_item_id) === row.itemId){
+        textRevisePolicy.applyToListingRecord(rec, row.fields, by, at);
+        writeListingFile(name, rec);
+        out.item = true;
+      }
+    });
+  } catch(e){ console.log('[TEXT-REVISE] item record: ' + e.message); }
+  try {
+    var q = readRefreshQueue();
+    var changed = false;
+    (q.queue || []).forEach(function(e){
+      if(e && e.status === 'posted' && textReviseDigits(e.ebay_item_id) === row.itemId){
+        textRevisePolicy.applyToQueueEntry(e, row.fields, by, at);
+        changed = true;
+        out.queue += 1;
+      }
+    });
+    if(changed) writeRefreshQueue(q);
+  } catch(e){ console.log('[TEXT-REVISE] queue entry: ' + e.message); }
+  try {
+    var active = readJsonFile(ACTIVE_LISTINGS_FILE, null);
+    if(active && textRevisePolicy.applyToActiveList(active, row.itemId, row.fields.title)){
+      fs.writeFileSync(ACTIVE_LISTINGS_FILE, JSON.stringify(active));
+      out.active = true;
+    }
+  } catch(e){}
+  return out;
+}
+function textReviseDeps(){
+  return {
+    limitText: tradingUsage.LIMIT_TEXT,
+    halted: function(){ return tradingUsage.currentHalt(Date.now()); },
+    asLimit: function(err, body){ return tradingUsage.asLimit(err, body); },
+    send: function(row, cb){
+      getEbayToken(function(tErr, token){
+        if(tErr || !token){ var e = new Error('eBay is not connected'); e.noToken = true; cb(e, 0, ''); return; }
+        ebayTradingCall('ReviseFixedPriceItem', textRevisePolicy.reviseXml(row.itemId, row.fields), token, cb);
+      });
+    },
+    readBack: function(row, cb){
+      getEbayToken(function(tErr, token){
+        if(tErr || !token){ cb(new Error('eBay is not connected')); return; }
+        textReviseReadOne(row.itemId, token, function(rErr, live){ cb(rErr, live); });
+      });
+    },
+    updateRecords: function(row, by){ return updateRecordsAfterTextRevise(row, by); },
+    log: function(entry){
+      appendTextReviseLog(entry);
+      console.log('[TEXT-REVISE] SKU ' + entry.sku + ' Item ' + entry.itemId + (entry.ok ? ' revised' : ' not changed: ' + entry.error));
+    },
+    save: saveTextReviseState
+  };
+}
+function runTextReviseJob(){
+  var job = textReviseState.job;
+  textRevisePolicy.step(job, textReviseDeps(), function(delay){
+    if(delay == null){
+      textReviseBusy = false;
+      if(job) console.log('[TEXT-REVISE] job ' + job.id + ' ' + job.status);
+      return;
+    }
+    setTimeout(runTextReviseJob, delay);
+  });
+}
+function startTextReviseJob(body, callback){
+  body = body || {};
+  if(textReviseBusy || (textReviseState.job && textReviseState.job.status === 'running')){ callback(new Error('A read or send is already running.'), 409); return; }
+  if(String(body.confirm || '') !== textRevisePolicy.CONFIRM_WORD){ callback(new Error('Type ' + textRevisePolicy.CONFIRM_WORD + ' to confirm.'), 400); return; }
+  var name = String(body.name || '').replace(/[^\w .'-]/g, '').trim().slice(0, 60);
+  if(!name){ callback(new Error('Type your name so the log shows who did it.'), 400); return; }
+  var items = Array.isArray(body.items) ? body.items : [];
+  if(!items.length){ callback(new Error('Check at least one listing.'), 400); return; }
+  if(items.length > 500){ callback(new Error('That is too many at once.'), 400); return; }
+  var rows = [];
+  var seen = {};
+  for(var i = 0; i < items.length; i++){
+    var it = items[i] || {};
+    var id = textReviseDigits(it.itemId);
+    if(!id || seen[id]) continue;
+    seen[id] = 1;
+    var hit = textReviseFindRow(id);
+    if(!hit){ callback(new Error('Item ' + id + ' is not in the preview. Build the preview again.'), 400); return; }
+    var row = hit.row;
+    if(row.blocked || textRevisePolicy.isProtectedSku(row.sku)){ callback(new Error('SKU ' + row.sku + ' is blocked and is never changed from this page.'), 403); return; }
+    var at = Date.parse(hit.at || '');
+    if(!isFinite(at) || (Date.now() - at) > TEXT_REVISE_FRESH_MS){ callback(new Error('The preview for SKU ' + row.sku + ' is more than 24 hours old. Build it again.'), 409); return; }
+    var fields = textRevisePolicy.fieldsToSend(row.before, row.after, row.sendCondition);
+    ['title', 'conditionDescription', 'description'].forEach(function(k){
+      if(typeof it[k] === 'string'){
+        if(it[k] === row.before[k]) delete fields[k];
+        else fields[k] = it[k];
+      }
+    });
+    if(!row.sendCondition && fields.conditionDescription !== undefined){ callback(new Error('SKU ' + row.sku + ' is a New listing. eBay keeps no condition description on it.'), 400); return; }
+    var bad = textRevisePolicy.validateFields(fields, row);
+    if(bad){ callback(new Error('SKU ' + row.sku + ': ' + bad), 400); return; }
+    var edited = ['title', 'conditionDescription', 'description'].some(function(k){ return typeof it[k] === 'string' && it[k] !== row.after[k]; });
+    rows.push({ itemId: id, sku: row.sku, title: row.title, fields: fields, before: row.before, edited: edited, group: row.group });
+  }
+  if(!rows.length){ callback(new Error('Nothing to send.'), 400); return; }
+  var verify = body.verify === true;
+  var reserve = Math.max(0, parseInt(body.reserve, 10) || 0);
+  ensureRoom({ aggregate: rows.length * (verify ? 2 : 1) + reserve, revise: rows.length }, function(_e, gate){
+    if(gate && gate.ok === false){ callback(new Error(gate.error || tradingUsage.NOT_ENOUGH_TEXT), 409); return; }
+    var job = textRevisePolicy.newJob({ by: name + ' (admin)', verify: verify, reserve: reserve, rows: rows });
+    job.status = 'running';
+    textReviseState.job = job;
+    textReviseBusy = true;
+    saveTextReviseState();
+    console.log('[TEXT-REVISE] job ' + job.id + ' started by ' + job.by + ': ' + rows.length + ' listings');
+    callback(null, 200, { ok: true, jobId: job.id, queued: rows.length });
+    setTimeout(runTextReviseJob, 50);
+  });
+}
+function handleTextReviseRoute(req, res, pathOnly, query){
+  var isPage = req.method === 'GET' && pathOnly === '/revise-text';
+  var isApi = /^\/api\/text-revise\//.test(pathOnly);
+  if(!isPage && !isApi) return false;
+  if(req.xrtRole !== 'admin'){ sendJSON(res, 403, { error: 'Kendall (admin) has to approve listing revisions.' }); return true; }
+  if(isPage){
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(textRevisePolicy.pageHtml());
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/text-revise/state'){
+    sendJSON(res, 200, textReviseStateView());
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/text-revise/row'){
+    var hit = textReviseFindRow(query.itemId);
+    if(!hit){ sendJSON(res, 404, { error: 'That listing is not in the preview.' }); return true; }
+    sendJSON(res, 200, { row: hit.row });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/text-revise/log'){
+    var log = readJsonFile(TEXT_REVISE_LOG, []);
+    if(!Array.isArray(log)) log = [];
+    if(String(query.full || '') === '1'){
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="text-revise-log.json"' });
+      res.end(JSON.stringify(log, null, 2));
+      return true;
+    }
+    var limit = Math.min(200, Math.max(1, parseInt(query.limit, 10) || 40));
+    sendJSON(res, 200, { entries: log.slice(-limit).reverse() });
+    return true;
+  }
+  if(req.method !== 'POST'){ sendJSON(res, 405, { error: 'Use POST.' }); return true; }
+  parseBody(req, function(err, body){
+    if(err || !body){ sendJSON(res, 400, { error: 'Bad request' }); return; }
+    if(pathOnly === '/api/text-revise/preview'){
+      var scope = String(body.scope || '');
+      var ids = [];
+      var missing = [];
+      if(scope === 'seed'){ ids = textRevisePolicy.seedItems().map(function(s){ return s.itemId; }); }
+      else if(scope === 'all'){
+        var active = readJsonFile(ACTIVE_LISTINGS_FILE, null);
+        ids = ((active && active.items) || []).map(function(r){ return String(r.itemId); }).filter(Boolean);
+        if(!ids.length){ sendJSON(res, 200, { error: 'The app has no list of active listings yet. Open Stale stock and tap Refresh from eBay first.' }); return; }
+      } else if(scope === 'named'){
+        var found = textReviseResolve(body.query);
+        ids = found.ids; missing = found.missing;
+        if(!ids.length){ sendJSON(res, 200, { error: 'Could not find ' + (missing[0] || 'those listings') + '. Type item numbers if the SKU is not in the active list.' }); return; }
+      } else { sendJSON(res, 400, { error: 'Choose what to preview.' }); return; }
+      startTextRevisePreview(ids, { scope: scope, missing: missing, refresh: body.refresh === true, reserve: body.reserve }, function(pErr, started){
+        if(pErr){ sendJSON(res, 200, { error: pErr.message }); return; }
+        sendJSON(res, 200, started);
+      });
+      return;
+    }
+    if(pathOnly === '/api/text-revise/single'){
+      readOneTextReviseListing(body.query, function(sErr, row){
+        if(sErr){ sendJSON(res, 200, { error: sErr.message }); return; }
+        sendJSON(res, 200, { row: row });
+      });
+      return;
+    }
+    if(pathOnly === '/api/text-revise/apply'){
+      startTextReviseJob(body, function(aErr, code, out){
+        if(aErr){ sendJSON(res, typeof code === 'number' ? code : 400, { error: aErr.message }); return; }
+        sendJSON(res, code || 200, out);
+      });
+      return;
+    }
+    if(pathOnly === '/api/text-revise/resume'){
+      var job = textReviseState.job;
+      var can = textRevisePolicy.canResume(job, Date.now());
+      if(!can.ok || textReviseBusy){ sendJSON(res, 200, { error: can.error || 'It is still running.' }); return; }
+      if(tradingUsage.currentHalt(Date.now())){ sendJSON(res, 200, { error: tradingUsage.LIMIT_TEXT }); return; }
+      ensureRoom({ aggregate: textRevisePolicy.pendingRows(job).length * (job.verify ? 2 : 1) + (job.reserve || 0), revise: textRevisePolicy.pendingRows(job).length }, function(_e, gate){
+        if(gate && gate.ok === false){ sendJSON(res, 200, { error: gate.error || tradingUsage.NOT_ENOUGH_TEXT }); return; }
+        job.status = 'running';
+        job.message = '';
+        textReviseBusy = true;
+        saveTextReviseState();
+        console.log('[TEXT-REVISE] job ' + job.id + ' resumed');
+        sendJSON(res, 200, { ok: true });
+        setTimeout(runTextReviseJob, 50);
+      });
+      return;
+    }
+    if(pathOnly === '/api/text-revise/stop'){
+      var j = textReviseState.job;
+      if(!j || j.status !== 'running'){ sendJSON(res, 200, { error: 'Nothing is running.' }); return; }
+      j.stopRequested = true;
+      saveTextReviseState();
+      sendJSON(res, 200, { ok: true });
+      return;
+    }
+    sendJSON(res, 404, { error: 'Not found' });
+  });
+  return true;
+}
+
 var conditionFixBusy = false;
 var CONDITION_FIX_LOG = path.join(DATA_DIR, 'condition-fix-log.json');
 function conditionFixApplyAllowed(req){
@@ -3310,6 +3760,7 @@ function handleSellerOps(req, res){
     sendJSON(res, 200, { orders: ops.ordersSince(feed.orders, query.since || ''), updated: feed.at || null });
     return true;
   }
+  if(handleTextReviseRoute(req, res, pathOnly, query)) return true;
   if(pathOnly === '/api/ops/condition-fix'){
     if(!buddyAuth(req, res)) return true;
     if(req.method !== 'GET'){
@@ -12051,6 +12502,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'<div class="actions">'
     +'<a href="/pricing-rules" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Pricing rules</a>'
     +(role === 'admin' ? '<a href="/condition-fix" style="padding:8px 16px;background:#1565c0;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Fix sealed listings</a>' : '')
+    +(role === 'admin' ? '<a href="/revise-text" style="padding:8px 16px;background:#1565c0;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Revise listing text</a>' : '')
     +(role === 'admin' ? '<a href="/answer-key" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Answer key</a>' : '')
     +'<a href="/api/listings" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Refresh</a>'
     +(role === 'admin' && !pageOpts.showingHidden ? '<button onclick="clearAll()" style="padding:8px 16px;background:#ff1744;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;">Clear page</button>' : '')
