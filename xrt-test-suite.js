@@ -4107,6 +4107,15 @@ section('WORKING LINE (DEC 7)');
   cond.applyRecord(asIs);
   test('as-is lead from PR #46 is kept', asIs.listing.condition_box.indexOf('This item is being sold as-is. Used condition') === 0);
 
+  // 2335-I2 HPE: prior listing said "tested and confirmed to be in full working order".
+  var hpe = rec({ cond: 3000, title: 'HPE OfficeConnect 1920 JG928A 48-Port Gigabit PoE+ Network Switch Rackmount',
+    box: 'This HPE OfficeConnect 1920 switch is in good cosmetic condition with some scuffs and scratches on the casing. All ports appear clean and undamaged. Rack ears are attached.',
+    prior: { title: 'HPE OfficeConnect 1920 Series JG928A 48-Port Gigabit PoE+ Network Switch',
+      description_html: '&lt;h4&gt;Functionality:&lt;/h4&gt;&lt;p&gt;This unit has been tested and confirmed to be in full working order. It powers on, and all ports are functional.&lt;/p&gt;' } });
+  cond.applyRecord(hpe);
+  test('"tested and confirmed to be in full working order" in the prior listing adds "Tested and working."', / Tested and working\.$/.test(hpe.listing.condition_box));
+  test('"presumed to be in full working order" is not a working claim', !cond.claimsWorking('It is presumed to be in full working order as new from the manufacturer.'));
+
   var cam = cond.isVcrText('RCA CC6364 AutoShot VHS-C Camcorder 400x Digital Zoom For Parts');
   var vfd = cond.isVcrText('ABB ACH550-VCR-012A-4 VFD Drive 7.5HP 480V');
   test('camcorders and VFD drives are not treated as VCRs', !cam && !vfd && cond.isVcrText('Orion VR0211C VHS VCR Player'));
