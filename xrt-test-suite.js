@@ -167,7 +167,8 @@ test('Testing photo capture',         has('captureTestPhoto') && has('Capture Te
 test('Testing photos stored',         has('test_photo_'));
 test('Testing photos in meta',        has('testingPhotos'));
 test('Photo delete + undo',           has('function deletePhoto(') && has('Undo delete') && has('function undoDelete('));
-test('Photo reorder (drag)',          has('function movePhoto(') && has('draggable'));
+test('Photo reorder (drag)',          has('function voiceMovePhoto(from,to)') && has('var VOICE_DRAG_HOLD=250') && has("addEventListener('pointerdown'") && has('},VOICE_DRAG_HOLD)') && has('voicePhotos.splice(from,1)') && has('voicePhotos.splice(to,0,it)'));
+test('classic Photos drag left unchanged', has("setAttribute('draggable','true')") && has('function movePhoto(from,to)') && has('function deletePhoto(idx)') && has('function undoDelete('));
 
 section('NEW FEATURES v4.0 — Weight, Shipping, Parts');
 test('Weight detection (AI scan)',    has('function detectWeightAndDims('));
@@ -1310,6 +1311,11 @@ test('reverseCardPhotoOrder reverses thumbs then persists via savePhotoOrder', h
 test('per-thumb shift buttons',           has('function voiceShiftPhoto(idx,dir)') && has("lb.onclick=function(){voiceShiftPhoto(idx,-1);};") && has("rb.onclick=function(){voiceShiftPhoto(idx,1);};"));
 test('shift buttons disabled at ends',    has('lb.disabled=(idx===0);') && has('rb.disabled=(idx===voicePhotos.length-1);'));
 test('thumbnails show position number',   has('num.textContent=String(idx+1);'));
+test('voice thumbs drag by pointer after a short hold', has('var VOICE_DRAG_HOLD=250') && has('function bindVoiceThumbDrag(el)') && has('function voiceThumbFromPoint(x,y,strip)') && has("el.style.touchAction='none'") && has('{passive:false}'));
+test('voice camera strip uses the same thumb drag', has('voicePhotoThumb(b64,idx,false)') && has('function renderVoiceCamThumbs()'));
+test('voice photo delete stays in the draft and can be undone', has('function voiceDeletePhoto(idx)') && has('function voiceUndoDelete()') && has("id='vUndoBar'") && has('voiceDeletedPhoto={b64:voicePhotos[idx],idx:idx}') && has('Undo delete') && !exFn('voiceDeletePhoto').includes('fetch(') && !exFn('voiceDeletePhoto').includes('/api/'));
+test('intake 7000 button says For parts / As-is', has('>For parts / As-is</div>') && has('Not working or sold as-is. No returns. (7000)') && has('For parts / As-is has no returns.') && has("7000:'For parts / As-is (7000)'"));
+test('listing condition dropdown still says For parts (7000)', has('{v:"7000",l:"For parts (7000)"}'));
 
 // ── fix 3: explicit Custom SKU field ──
 test('Custom SKU field above Shelf',      has("id='vCustomSku'"));
