@@ -4288,6 +4288,94 @@ section('REVISE LISTING TEXT (DEC 7)');
   test('the page is linked from Settings and the listings header for admins', /link\('\/revise-text', 'Revise listing text'\)/.test(fs.readFileSync('./xrt-seller-ops.js', 'utf8')) && /href="\/revise-text"/.test(src));
 })();
 
+section('PHOTO CHECK GALLERY URL FIX (DEC 8)');
+(function(){
+  var ops = require('./xrt-seller-ops');
+  function activeXml(items){
+    return '<GetMyeBaySellingResponse><Ack>Success</Ack><ActiveList><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult>' + items + '</ActiveList></GetMyeBaySellingResponse>';
+  }
+  function activeItem(id, sku, pics, start){
+    return '<Item><ItemID>' + id + '</ItemID><SKU>' + sku + '</SKU><Title>T ' + sku + '</Title>' + (pics || '') + '<StartTime>' + (start || '2026-12-05T00:00:00.000Z') + '</StartTime></Item>';
+  }
+  var GAL_EBAY = '<PictureDetails><GalleryURL>https://i.ebayimg.com/images/g/abcAAOSw/s-l140.jpg</GalleryURL></PictureDetails>';
+  var GAL_APP = '<PictureDetails><GalleryURL>https://xrt-scanner.onrender.com/api/photo/3092/1</GalleryURL></PictureDetails>';
+  function getItemXml(id, sku, pics){
+    return '<GetItemResponse><Ack>Success</Ack><Item><ItemID>' + id + '</ItemID><SKU>' + sku + '</SKU><Title>T</Title>' + pics + '</Item></GetItemResponse>';
+  }
+  function client(active, getItems, seen){
+    return { trading: function(name, xml, cb){
+      seen.push(name + ':' + ((String(xml).match(/<ItemID>([^<]*)<\/ItemID>/) || [])[1] || ''));
+      if(name === 'GetMyeBaySelling'){ cb(null, 200, active); return; }
+      var id = (String(xml).match(/<ItemID>([^<]*)<\/ItemID>/) || [])[1];
+      var body = getItems[id];
+      if(body === undefined){ cb(new Error('unexpected GetItem ' + id)); return; }
+      cb(null, 200, body);
+    }};
+  }
+
+  // 1. GalleryURL-only active-list entries
+  var g = ops.parseActiveXml(activeXml(activeItem('1', '3155-F4', GAL_EBAY) + activeItem('2', '3092', GAL_APP) + activeItem('3', '3000', '<PictureDetails></PictureDetails>')));
+  test('a GalleryURL on eBay in the selling list means the listing has eBay photos', g.items[0].picturesKnown === true && g.items[0].pictures.kind === 'ebay-hosted' && g.items[0].pictures.source === 'gallery-url');
+  test('an eBay gallery is not flagged "no pictures" (the false positive)', ops.photoFlagReason(g.items[0].pictures) === '');
+  test('a GalleryURL that is a private /api/photo link is flagged', g.items[1].picturesKnown === true && g.items[1].pictures.kind === 'private-app-url' && ops.photoFlagReason(g.items[1].pictures) === 'picture URL is not hosted on eBay');
+  test('an empty PictureDetails block is not trusted, so GetItem is used', !g.items[2].picturesKnown);
+
+  var seen = [];
+  var act = activeXml(
+    activeItem('11', '3155-F4', GAL_EBAY) +
+    activeItem('12', '3092', GAL_APP) +
+    activeItem('13', '3093', GAL_APP) +
+    activeItem('14', '3127-G2', '<PictureDetails></PictureDetails>') +
+    activeItem('15', '3091-F2', '')
+  );
+  ops.pullPhotoCheck(client(act, {
+    '14': getItemXml('14', '3127-G2', '<PictureDetails><PictureURL>https://i.ebayimg.com/00/s/x/z/a/$_1.JPG</PictureURL></PictureDetails>'),
+    '15': getItemXml('15', '3091-F2', '')
+  }, seen), function(err, result){
+    var flagged = (result.flagged || []).map(function(r){ return r.sku; }).sort().join(',');
+    var getItems = seen.filter(function(l){ return l.indexOf('GetItem:') === 0; }).sort().join(',');
+    test('scan flags only the private-link listings and the one with no photos', !err && flagged === '3091-F2,3092,3093');
+    test('scan does not spend GetItem on listings whose gallery is known', getItems === 'GetItem:14,GetItem:15');
+    var described = ops.describePhotoFlags(result.flagged, function(row){ return { photosOnDisk: row.sku === '3091-F2' ? 0 : 5, itemId: row.itemId }; });
+    var fix = described.filter(function(r){ return r.wouldRevisePictures; }).map(function(r){ return r.sku; }).sort().join(',');
+    test('the repair offer is the private-link listings that have photos on disk', fix === '3092,3093');
+  }, { all: true });
+
+  // 2. Repair plan skips eBay-hosted
+  var plan = ops.planPictureRepair([
+    { sku: '3155-F4', itemId: '1', photosOnDisk: 8, pictures: { kind: 'ebay-hosted', count: 8, hosted: 8 } },
+    { sku: '3127-G2', itemId: '2', photosOnDisk: 8, pictures: 'ebay-hosted' },
+    { sku: '3092', itemId: '3', photosOnDisk: 11, pictures: { kind: 'private-app-url', count: 11, hosted: 0 } },
+    { sku: '3093', itemId: '4', photosOnDisk: 8, pictures: 'private-app-url' },
+    { sku: '3001', itemId: '5', photosOnDisk: 3, pictures: { kind: 'none', count: 0 } },
+    { sku: '3091-F2', itemId: '6', photosOnDisk: 0, pictures: { kind: 'none', count: 0 } },
+    { sku: '3099-B1', itemId: '7', photosOnDisk: 3, pictures: { kind: 'private-app-url', count: 1 } },
+    { sku: '3100-B1', itemId: '8', photosOnDisk: 3, pictures: { kind: 'none', count: 0 } }
+  ]);
+  function bySku(s){ return plan.filter(function(r){ return r.sku === s; })[0]; }
+  test('repair skips a listing whose live pictures are eBay-hosted', bySku('3155-F4').wouldRevisePictures === false && /already shows photos/.test(bySku('3155-F4').skip));
+  test('repair skips eBay-hosted even when the picture kind is stored as text', bySku('3127-G2').wouldRevisePictures === false);
+  test('repair offers private /api/photo listings', bySku('3092').wouldRevisePictures === true && bySku('3093').wouldRevisePictures === true);
+  test('repair offers a listing with no pictures that has photos on disk', bySku('3001').wouldRevisePictures === true);
+  test('a listing with no pictures and no photos on disk is not offered', bySku('3091-F2').wouldRevisePictures === false);
+  test('3099-B1 and 3100-B1 are still left alone', bySku('3099-B1').wouldRevisePictures === false && bySku('3100-B1').wouldRevisePictures === false && /left alone/.test(bySku('3099-B1').skip));
+  var dflag = ops.describePhotoFlags([{ sku: '3155-F4', itemId: '1', reason: 'no pictures', pictures: 'ebay-hosted', count: 1 }], function(){ return { photosOnDisk: 8, itemId: '1' }; });
+  test('the check result carries the picture kind through to the repair decision', dflag[0].wouldRevisePictures === false);
+
+  // 3. Also these SKUs: item id lookup and missing names
+  var items = [
+    { sku: '3101', itemId: '800000000001', startTime: '2026-12-05T00:00:00.000Z' },
+    { sku: '2892-H3', itemId: '800982302674', startTime: '2025-01-01T00:00:00.000Z' }
+  ];
+  var now = Date.parse('2026-12-08T12:00:00.000Z');
+  var byId = ops.selectPhotoScope(items, { days: 14, skus: ['800982302674'] }, now).map(function(i){ return i.sku; }).sort().join(',');
+  test('typing an eBay item id in "Also these SKUs" adds that older listing', byId === '2892-H3,3101');
+  var seen2 = [];
+  ops.pullPhotoCheck(client(activeXml(activeItem('21', '3101', GAL_EBAY)), {}, seen2), function(err, result){
+    test('a typed SKU that is not an active listing is reported, not dropped', !err && result.unchecked.length === 1 && result.unchecked[0].sku === '7777' && /Not found among active/.test(result.unchecked[0].note));
+  }, { days: 14, skus: ['7777'] });
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});
