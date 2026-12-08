@@ -4014,9 +4014,12 @@ section('AS-IS LEAD AND SEALED UNTESTED (DEC 7)');
   cond.applyRecord(asIs);
   test('as-is lead is added only once', (asIs.listing.condition_box.match(/This item is being sold as-is/g) || []).length === 1 && (asIs.listing.description_html.match(/This item is being sold as-is/g) || []).length === 1);
 
-  var notAsIs = rec({ override: 3000, notes: 'Dell monitor tested works', title: 'Dell Monitor', box: 'Used condition with scratches.', html: desc });
+  var notAsIs = rec({ override: 3000, notes: 'Dell monitor', title: 'Dell Monitor', box: 'Used condition with scratches.', html: desc });
   cond.applyRecord(notAsIs);
   test('an item not marked as-is gets no as-is lead', notAsIs.listing.condition_box === 'Used condition with scratches.' && notAsIs.listing.description_html === desc);
+  var testedNotAsIs = rec({ override: 3000, notes: 'Dell monitor tested works', title: 'Dell Monitor', box: 'Used condition with scratches.', html: desc });
+  cond.applyRecord(testedNotAsIs);
+  test('a tested item not marked as-is gets the working line and no as-is lead', testedNotAsIs.listing.condition_box === 'Used condition with scratches. Tested and working.');
 
   var genOnly = rec({ override: 3000, notes: 'Ubiquiti Bullet M5 Untested.', title: 'Ubiquiti Bullet M5', box: 'Used unit. Untested and sold as-is.', html: desc });
   cond.applyRecord(genOnly);
@@ -4038,6 +4041,90 @@ section('AS-IS LEAD AND SEALED UNTESTED (DEC 7)');
 
   var semi = cond.stripUntestedHtml('<p>New old stock unit. Packaging was inspected visually; no functionality testing was performed.</p>');
   test('a dangling semicolon after a removed untested sentence becomes a period', semi === '<p>New old stock unit. Packaging was inspected visually.</p>');
+})();
+
+section('WORKING LINE (DEC 7)');
+(function(){
+  var fs = require('fs');
+  var cond = require('./xrt-condition');
+  function rec(o){
+    var r = {
+      sku: o.sku || 9100,
+      condition_override: o.override ? { id: o.override, by: 'intake' } : undefined,
+      meta: { grade: 'B', notes: o.notes || '', voice_transcript: o.notes || '' },
+      listing: { title: o.title || '', condition_box: o.box || '', description_html: o.html || '', condition_id: o.override || o.cond || 3000 }
+    };
+    if(o.prior) r.prior_listing = o.prior;
+    return r;
+  }
+  var count = function(s, re){ return (String(s).match(re) || []).length; };
+
+  // 3137-style: Reese's notes say tested, works well; condition description only says powers on.
+  var sony = rec({ override: 3000, notes: 'Sony FM stereo/AM receiver, model STR-DA1000ES, tested, works well.',
+    title: 'Sony STR-DA1000ES FM Stereo AM 7.1 Channel Audio Video Receiver Tested',
+    box: 'This Sony STR-DA1000ES receiver is in good cosmetic condition with minor scuffs. The unit has been tested and powers on with a fully functioning display and normal operation.' });
+  test('card warns before the line is added when notes say working', /do not say working/.test(cond.conditionConflictWarning(sony, 3000)));
+  cond.applyRecord(sony);
+  test('seller notes "tested, works well" add "Tested and working." to condition_box', / Tested and working\.$/.test(sony.listing.condition_box));
+  test('working line keeps the cosmetic note', /good cosmetic condition with minor scuffs/.test(sony.listing.condition_box));
+  test('warning clears once condition_box says working', cond.conditionConflictWarning(sony, 3000) === '');
+  cond.applyRecord(sony);
+  test('working line is added only once', count(sony.listing.condition_box, /Tested and working\./g) === 1);
+  test('working line does not change the chosen condition', sony.listing.condition_id === 3000 && sony.condition_override.id === 3000);
+
+  // Orion 2254-E2: prior listing said fully functional, playing tapes.
+  var orion = rec({ cond: 3000,
+    title: 'Orion VR0211C VHS VCR Player Recorder Digital Auto Tracking HQ',
+    box: 'This Orion VR0211C VCR is in good cosmetic condition with some minor scuffs and scratches consistent with normal use. All buttons and ports are intact. Please see photos for full details.',
+    prior: { title: 'Orion VVHS HQ VCR VR0211C Auto Tracking Quick Start Full Loading System Tested',
+      description_html: '&lt;h4&gt;Condition:&lt;\/h4&gt;&lt;p&gt;The unit has been power-tested and confirmed to be fully functional, playing tapes as expected.&lt;\/p&gt;' } });
+  cond.applyRecord(orion);
+  test('prior listing working claim adds the VCR line', / All buttons and ports are intact\. Please see photos for full details\. Tested and confirmed to play VHS tapes\.$/.test(orion.listing.condition_box));
+
+  var zenith = rec({ cond: 3000, title: 'Zenith VRC410 SpeakEZ Voice Directed 4-Head VHS VCR Player Tested',
+    box: 'This Zenith VRC410 VCR is in good used condition. It has been tested and confirmed to power on and play VHS tapes.',
+    prior: { title: 'Zenith VRC410 VCR Tested Working', description_html: '<p>Tested and working.</p>' } });
+  cond.applyRecord(zenith);
+  test('a VCR whose condition description already says it plays tapes is not repeated', count(zenith.listing.condition_box, /play VHS tapes/gi) === 1);
+
+  var powerOnly = rec({ override: 3000, notes: 'Cisco switch Used, power tested only, powers on.', title: 'Cisco Switch', box: 'Used switch. Power tested and verified to power on successfully.' });
+  cond.applyRecord(powerOnly);
+  test('"power tested only" is not a working claim', powerOnly.listing.condition_box === 'Used switch. Power tested and verified to power on successfully.');
+
+  var drift = rec({ override: 3000, notes: 'Lot of 4 used tested fully functional green and blue controllers have left stick drift', title: 'Lot of 4 Xbox Controllers', box: 'Used lot of controllers.' });
+  cond.applyRecord(drift);
+  test('a noted defect (stick drift) does not get "Tested and working."', !/Tested and working/.test(drift.listing.condition_box));
+
+  var parts = rec({ override: 7000, notes: 'tested, works well', title: 'Receiver For Parts', box: 'For parts or repair.' });
+  cond.applyRecord(parts);
+  test('For parts (7000) never gets the working line', !/Tested and working/.test(parts.listing.condition_box));
+
+  var newItem = rec({ override: 1000, notes: 'tested and working, new old stock', title: 'Toner New Old Stock', box: 'New old stock.' });
+  cond.applyRecord(newItem);
+  test('New (1000) never gets the working line', !/Tested and working/.test(newItem.listing.condition_box));
+
+  var asIs = rec({ override: 7000, notes: 'untested sold as is', title: 'Computer As-Is', box: 'Used condition computer. Untested, sold as-is.' });
+  cond.applyRecord(asIs);
+  test('as-is lead from PR #46 is kept', asIs.listing.condition_box.indexOf('This item is being sold as-is. Used condition') === 0);
+
+  // 2335-I2 HPE: prior listing said "tested and confirmed to be in full working order".
+  var hpe = rec({ cond: 3000, title: 'HPE OfficeConnect 1920 JG928A 48-Port Gigabit PoE+ Network Switch Rackmount',
+    box: 'This HPE OfficeConnect 1920 switch is in good cosmetic condition with some scuffs and scratches on the casing. All ports appear clean and undamaged. Rack ears are attached.',
+    prior: { title: 'HPE OfficeConnect 1920 Series JG928A 48-Port Gigabit PoE+ Network Switch',
+      description_html: '&lt;h4&gt;Functionality:&lt;/h4&gt;&lt;p&gt;This unit has been tested and confirmed to be in full working order. It powers on, and all ports are functional.&lt;/p&gt;' } });
+  cond.applyRecord(hpe);
+  test('"tested and confirmed to be in full working order" in the prior listing adds "Tested and working."', / Tested and working\.$/.test(hpe.listing.condition_box));
+  test('"presumed to be in full working order" is not a working claim', !cond.claimsWorking('It is presumed to be in full working order as new from the manufacturer.'));
+
+  var cam = cond.isVcrText('RCA CC6364 AutoShot VHS-C Camcorder 400x Digital Zoom For Parts');
+  var vfd = cond.isVcrText('ABB ACH550-VCR-012A-4 VFD Drive 7.5HP 480V');
+  test('camcorders and VFD drives are not treated as VCRs', !cam && !vfd && cond.isVcrText('Orion VR0211C VHS VCR Player'));
+
+  var src = fs.readFileSync(serverFile, 'utf8');
+  test('refresh writer gets the prior listing test result', src.indexOf("'Prior listing test result: ' + priorTest") > 0);
+  test('refresh writer no longer hard-codes "Condition notes: See photos"', src.indexOf("'Condition notes: See photos'") < 0);
+  var prior = cond.priorTestResultText({ title: 'Orion VVHS HQ VCR VR0211C Tested', description_html: '<h3>Testing Notes:</h3><p>The unit powers on, loads tapes, and plays video successfully.</p><h3>Specifications</h3><ul><li>Power: AC 120V</li></ul>' });
+  test('prior test result text includes the prior testing sentence', /plays video successfully/.test(prior) && /Prior title: Orion/.test(prior));
 })();
 
 section('SYNTAX CHECK');
