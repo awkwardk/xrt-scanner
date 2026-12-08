@@ -949,9 +949,11 @@ function parseActiveXml(xml){
       categoryId: tag(block, 'CategoryID'),
       listingType: tag(block, 'ListingType') || 'FixedPriceItem'
     };
-    if(/<PictureDetails[\s/>]|<PictureURL>/i.test(block)){
+    if(/<PictureDetails[\s/>]|<PictureURL>|<GalleryURL>/i.test(block)){
       row.pictures = classifyEbayPictures(block);
-      row.picturesKnown = true;
+      // Only trust the selling list when it actually gave a picture URL. An empty
+      // PictureDetails block is read with GetItem instead.
+      row.picturesKnown = row.pictures.count > 0;
     }
     items.push(row);
   });
@@ -1634,23 +1636,42 @@ function revisePicturesXml(itemId, urls){
 function ebayHostedPhotoCount(xml){
   return classifyEbayPictures(xml).hosted;
 }
+function decodeXmlText(value){
+  return String(value || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
+}
+function pictureUrlKind(url){
+  var u = String(url || '');
+  if(/ebayimg\.com|ebaystatic\.com/i.test(u)) return 'ebay-hosted';
+  if(/\/api\/photo\//i.test(u)) return 'private-app-url';
+  return 'other';
+}
 function classifyEbayPictures(xml){
   var text = String(xml || '');
   var block = (text.match(/<PictureDetails[\s\S]*?<\/PictureDetails>/) || [''])[0];
-  var tags = block.match(/<PictureURL>([^<]*)<\/PictureURL>/g) || [];
-  var urls = tags.map(function(tag){ return tag.replace(/<\/?PictureURL>/g, ''); });
-  var hosted = urls.filter(function(url){ return /ebayimg\.com|ebaystatic\.com/i.test(url); });
-  var ours = urls.filter(function(url){ return /\/api\/photo\//i.test(url); });
+  var tags = block.match(/<PictureURL>([\s\S]*?)<\/PictureURL>/g) || [];
+  var urls = tags.map(function(t){ return decodeXmlText(t.replace(/<\/?PictureURL>/g, '')); }).filter(Boolean);
+  var galleryMatch = block.match(/<GalleryURL>([\s\S]*?)<\/GalleryURL>/);
+  var gallery = galleryMatch ? decodeXmlText(galleryMatch[1]) : '';
+  var source = 'picture-url';
+  // GetMyeBaySelling's active list only carries GalleryURL. It is the listing's gallery
+  // photo, so when there is no PictureURL it tells us whether buyers see a photo.
+  if(!urls.length && gallery){
+    urls = [gallery];
+    source = 'gallery-url';
+  }
+  var hosted = urls.filter(function(url){ return pictureUrlKind(url) === 'ebay-hosted'; });
+  var ours = urls.filter(function(url){ return pictureUrlKind(url) === 'private-app-url'; });
   var kind = 'none';
   if(hosted.length) kind = 'ebay-hosted';
   else if(ours.length) kind = 'private-app-url';
   else if(urls.length) kind = 'other';
-  return { kind: kind, count: urls.length, hosted: hosted.length, urls: urls.slice(0, 6) };
+  return { kind: kind, count: urls.length, hosted: hosted.length, urls: urls.slice(0, 6), source: urls.length ? source : '', galleryUrl: gallery };
 }
 function photoFlagReason(pictures){
   pictures = pictures || { count: 0, hosted: 0, urls: [] };
   if(!pictures.count) return 'no pictures';
-  var foreign = (pictures.urls || []).filter(function(url){ return !/ebayimg\.com/i.test(url); });
+  var foreign = (pictures.urls || []).filter(function(url){ return pictureUrlKind(url) !== 'ebay-hosted'; });
   if(foreign.length || pictures.hosted < pictures.count) return 'picture URL is not hosted on eBay';
   return '';
 }
@@ -1682,6 +1703,24 @@ function skuKeyList(sku){
   if(!s) return [];
   return [s.toLowerCase(), s.split('-')[0].toLowerCase()];
 }
+// A typed SKU matches the eBay SKU, its number before the dash, or the eBay item id.
+function namedPhotoMatch(item, want){
+  var keys = skuKeyList(item && item.sku);
+  var id = String((item && item.itemId) || '').replace(/\D/g, '');
+  if(id) keys.push(id);
+  for(var n = 0; n < keys.length; n++){ if(want[keys[n]]) return true; }
+  return false;
+}
+function missingNamedPhotoSkus(items, named){
+  var out = [];
+  (named || []).forEach(function(sku){
+    var want = {};
+    skuKeyList(sku).forEach(function(key){ if(key) want[key] = true; });
+    var found = (items || []).some(function(item){ return namedPhotoMatch(item, want); });
+    if(!found) out.push(String(sku));
+  });
+  return out;
+}
 function selectPhotoScope(items, opts, now){
   items = items || [];
   opts = opts || {};
@@ -1696,8 +1735,7 @@ function selectPhotoScope(items, opts, now){
     skuKeyList(sku).forEach(function(key){ if(key) want[key] = true; });
   });
   return items.filter(function(item){
-    var keys = skuKeyList(item && item.sku);
-    for(var n = 0; n < keys.length; n++){ if(want[keys[n]]) return true; }
+    if(namedPhotoMatch(item, want)) return true;
     if(!hasDays) return false;
     var start = Date.parse((item && item.startTime) || '');
     return !!(start && start >= cutoff);
@@ -1738,6 +1776,9 @@ function pullPhotoCheck(client, cb, opts){
     var chosen = selectPhotoScope(items, opts, opts.now || Date.now());
     var flagged = [];
     var unchecked = [];
+    missingNamedPhotoSkus(items, opts.skus || []).forEach(function(sku){
+      unchecked.push({ itemId: '', sku: sku, title: '', reason: 'could not check', couldNotCheck: true, pictures: 'unread', notTried: false, note: 'Not found among active eBay listings.' });
+    });
     function progress(done){
       if(typeof opts.onProgress !== 'function') return;
       try {
@@ -1778,7 +1819,8 @@ function pullPhotoCheck(client, cb, opts){
               title: item.title || '',
               reason: knownReason,
               pictures: item.pictures.kind,
-              count: item.pictures.count
+              count: item.pictures.count,
+              pictureSource: item.pictures.source || ''
             });
           }
           progress(done);
@@ -1808,7 +1850,8 @@ function pullPhotoCheck(client, cb, opts){
               title: parsed.title || item.title || '',
               reason: reason,
               pictures: parsed.pictures.kind,
-              count: parsed.pictures.count
+              count: parsed.pictures.count,
+              pictureSource: 'getitem'
             });
           }
           progress(done);
@@ -1970,6 +2013,12 @@ function photoRepairCount(rows){
     return !!(row && row.wouldRevisePictures && row.sku && !row.couldNotCheck && row.reason !== 'could not check');
   }).length;
 }
+function livePictureKind(row){
+  var p = row && row.pictures;
+  if(!p) return '';
+  if(typeof p === 'string') return p;
+  return String(p.kind || '');
+}
 function planPictureRepair(rows){
   return (rows || []).map(function(row){
     row = row || {};
@@ -1978,6 +2027,7 @@ function planPictureRepair(rows){
     if(pictureRepairExcluded(row.sku, row.record || row)) skip = '3099-B1 and 3100-B1 are left alone.';
     else if(unread) skip = 'Could not check this listing.';
     else if(row.sold || /completed|ended/i.test(String(row.listingStatus || ''))) skip = 'Sold or ended listings are not changed.';
+    else if(livePictureKind(row) === 'ebay-hosted') skip = 'eBay already shows photos on this listing.';
     else if(!(row.photosOnDisk > 0)) skip = 'No photo files on disk for this SKU.';
     else if(!row.itemId) skip = 'No eBay item id is stored, so the live listing was not changed.';
     return {
@@ -2006,7 +2056,7 @@ function describePhotoFlags(flagged, lookup){
       sold: !!extra.sold,
       photosOnDisk: extra.photosOnDisk || 0,
       couldNotCheck: !!(row.couldNotCheck || row.reason === 'could not check' || row.pictures === 'unread'),
-      pictures: (row.pictures && typeof row.pictures === 'object') ? row.pictures : (row.pictures === 'unread' ? { kind: 'unread' } : null),
+      pictures: (row.pictures && typeof row.pictures === 'object') ? row.pictures : (row.pictures ? { kind: String(row.pictures) } : null),
       reason: row.reason || ''
     }])[0];
     return {
@@ -2027,7 +2077,7 @@ function photoRepairClientScript(){
   return [
     'function photoLine(row){',
     'var photos=row.photosOnDisk||0;',
-    'if(row.couldNotCheck||row.reason==="could not check")return "SKU "+(row.sku||"?")+" — could not check.";',
+    'if(row.couldNotCheck||row.reason==="could not check")return "SKU "+(row.sku||"?")+" — could not check."+(row.note?(" "+row.note):"");',
     'var change=row.wouldRevisePictures?("Would replace pictures only ("+photos+" photos on disk)."):(row.skip||"Left unchanged.");',
     'return "SKU "+(row.sku||"?")+" — "+photos+" photos on disk. "+(row.reason||"")+". "+change;',
     '}',
