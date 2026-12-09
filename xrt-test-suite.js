@@ -1293,7 +1293,7 @@ test('reset re-peeks SKU + clears fields', has('function voiceResetFields(){clea
 
 // ── fix 2: photo order + reorder controls ──
 test('addVoicePhotos reads sequentially', has('function addVoicePhotos(input){') && has('function next(){') && !has('files.forEach(function(file)'));
-test('gallery selection auto-reversed on upload', has('for(var i=0;i<files.length;i++)arr.push(files[i]);arr.reverse();var idx=0;'));
+test('gallery selection keeps the order the photos were taken', has('for(var i=0;i<files.length;i++)arr.push(files[i]);var idx=0;') && !exFn('addVoicePhotos').includes('arr.reverse()') && !exFn('addVoicePhotos').includes('.reverse()'));
 test('one FileReader in flight at a time', has('idx>=arr.length'));
 test('client-side compression to canvas', has('function voiceCompressImage(dataUrl,cb)') && has("canvas.toDataURL('image/jpeg',0.85)"));
 test('compression capped at 2048px',      has('voiceScaleDims(img.width,img.height,2048)'));
@@ -1313,6 +1313,11 @@ test('shift buttons disabled at ends',    has('lb.disabled=(idx===0);') && has('
 test('thumbnails show position number',   has('num.textContent=String(idx+1);'));
 test('voice thumbs drag by pointer after a short hold', has('var VOICE_DRAG_HOLD=250') && has('function bindVoiceThumbDrag(el)') && has('function voiceThumbFromPoint(x,y,strip)') && has("el.style.touchAction='none'") && has('{passive:false}'));
 test('voice camera strip uses the same thumb drag', has('voicePhotoThumb(b64,idx,false)') && has('function renderVoiceCamThumbs()'));
+test('listing photo drag binds after the row exists', has('var LP_DRAG_HOLD=250') && has('function bindListingThumbDrag(el,strip)') && has('function lpThumbFromPoint(x,y,strip)') && has('document.addEventListener("DOMContentLoaded",initPhotoReorder)') && !has('initPhotoReorder();') && has('el.style.touchAction="none"') && has('{passive:false}'));
+test('listing page always offers Take Photo and Add Recent Photos', has('function listingAddPhotosHtml(skuStr, live)') && has('class="lp-add-photos"') && has('>Take Photo') && has('>Add Recent Photos') && has('id="addrecent_') && has('capture="environment"') && has('multiple onchange="addListingPhoto(') && !has('Add a photo <input'));
+test('listing add photos keeps picker order', has('JSON.stringify({images:images})') && !exFn('addListingPhoto').includes('.reverse()'));
+test('photo edits stay on the draft', has('ebay_updated: false') && has('draft only, eBay not updated') && has('photo order updated (draft only)'));
+test('reorder cannot pull the scale photo into the listing', has('clean = clean.filter(function(s){ return s !== weightStem; })'));
 test('voice photo delete stays in the draft and can be undone', has('function voiceDeletePhoto(idx)') && has('function voiceUndoDelete()') && has("id='vUndoBar'") && has('voiceDeletedPhoto={b64:voicePhotos[idx],idx:idx}') && has('Undo delete') && !exFn('voiceDeletePhoto').includes('fetch(') && !exFn('voiceDeletePhoto').includes('/api/'));
 test('intake 7000 button says For parts / As-is', has('>For parts / As-is</div>') && has('Not working or sold as-is. No returns. (7000)') && has('For parts / As-is has no returns.') && has("7000:'For parts / As-is (7000)'"));
 test('listing condition dropdown still says For parts (7000)', has('{v:"7000",l:"For parts (7000)"}'));
