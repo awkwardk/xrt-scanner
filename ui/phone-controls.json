@@ -168,7 +168,7 @@
       "selector": "#rebox_4242",
       "name": "Recalculate box",
       "shot": "listings-recalculate-box",
-      "result": { "kind": "text", "selector": "#boxpath_4242", "contains": "saved box 12x10x8", "request": { "url": "/api/listings/4242/recalculate-box", "method": "POST" }, "json": { "success": true, "box_dimensions": "10x8x5", "box_pick_label": "saved box 12x10x8" } }
+      "result": { "kind": "text", "selector": "#boxpath_4242", "contains": "cut from 12x8x8 stock", "request": { "url": "/api/listings/4242/recalculate-box", "method": "POST" }, "json": { "success": true, "box_dimensions": "12x8x5", "box_pick_label": "Item 8x6x3 + 2in padding -> box 12x8x5 (cut from 12x8x8 stock)" } }
     },
     {
       "id": "listings-regenerate",

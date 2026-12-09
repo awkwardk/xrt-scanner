@@ -1436,10 +1436,9 @@ test('STOCK_BOXES catalog matches spec', has('{ l: 12, w: 8, h: 8 },') && has('{
 test('old fallback sizes are not a second list', !has('22x13x8') && !has('24x18x12') && !has('24x18x14'));
 test('selectBestBox exists',            has('function selectBestBox(rawWeightOz, itemDims){'));
 test('under-12oz returns Poly Mailer',  has('if(rawWeightOz > 0 && rawWeightOz < 12){') && has("path_label: 'saved box Poly Mailer'"));
-test('2 inches on each side, and a grossly oversized box falls back to item + 2', has('var BOX_PAD_IN = 2;') && has('var BOX_OVERSIZE_SIDE_IN = 6;') && has('var BOX_OVERSIZE_VOLUME_RATIO = 2;') && has("path_label: 'item + 2in padding'"));
-test('fit tries every orientation of the item', has('var orders = [[0,1,2],[1,0,2],[0,2,1],[2,0,1],[1,2,0],[2,1,0]];'));
-test('smallest package is the cut box, not the stock cube', has('var pkgVol = pkgL * pkgW * finalH;'));
-test('height cut down to Math.ceil of the side on the box height', has('var cutH = Math.ceil(ph);') && has('var wasCut = heightSide > cutH;'));
+test('padding constants: 2 in per dimension under 6 lb, 4 in at 6 lb and over', has('var BOX_LIGHT_MAX_OZ = 96;') && has('var BOX_PAD_LIGHT_IN = 2;') && has('var BOX_PAD_HEAVY_IN = 4;') && has('var BOX_OVERSIZE_SIDE_IN = 6;') && has('var BOX_OVERSIZE_VOLUME_RATIO = 3;'));
+test('stock length and width stay fixed; only height is cut', has('box.l * box.w * cut.h') && has('box.h + 1e-9 >= needH') && !has('var orders = [[0,1,2]'));
+test('the card note names the item, the padding, and the stock box', has('in padding -> box ') && has('cut from '));
 test('tare weight tiers +8/+32/+48oz',  has('return oz <= 96 ? 8 : (oz <= 240 ? 32 : 48);'));
 
 section('VOICE DIMENSIONS — Step 1 prompt parses spoken dimensions');
@@ -1478,22 +1477,21 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     test('(box) exactly 12oz is NOT poly mailer (boundary is exclusive)', B(12, null) === null);
     test('(box) no dims spoken -> null (caller falls back)', B(50, null) === null && B(50, { item_length: 0, item_width: 0, item_height: 0 }) === null);
 
-    // 8x6x4 plus 2 inches is 10x8x6. Turning 12x10x8 puts the 12 side on the open
-    // axis and folds it to 6, which is smaller than leaving 12x8 as the footprint.
+    // 8x6x4 under 6 lb is +2 in per dimension: 10x8x6. 12x8x8 keeps that footprint and cuts only height.
     var exact = B(50, { item_length: 8, item_width: 6, item_height: 4 });
-    test('(box) 8x6x4 pads to 10x8x6 from the 12x10x8 box', exact && exact.length === 10 && exact.width === 8 && exact.height === 6);
-    test('(box) the folded package is named from the saved box', exact && exact.box_name === '10x8x6 (from 12x10x8)' && exact.path_label === 'saved box 12x10x8');
+    test('(box) 8x6x4 pads to 12x8x6 from the 12x8x8 box', exact && exact.length === 12 && exact.width === 8 && exact.height === 6);
+    test('(box) the cut note keeps stock length and width', exact && exact.box_name === '12x8x6 (from 12x8x8)' && exact.path_label === 'Item 8x6x4 + 2in padding -> box 12x8x6 (cut from 12x8x8 stock)');
     test('(box) small-box tare is +8oz',                            exact && exact.added_weight_oz === 8);
 
-    // Item 18x9x8 plus 2 inches is 20x11x10. 22x13x15 holds that and folds to 22x13x10.
+    // Item 18x9x8 over 6 lb is +4 in: 22x13x12. 22x13x15 cuts only the height.
     var cut = B(150, { item_length: 18, item_width: 9, item_height: 8 });
-    test('(box) height cut-down matches the worked example', cut && cut.box_name === '22x13x10 (from 22x13x15)' && cut.length === 22 && cut.width === 13 && cut.height === 10);
+    test('(box) height cut-down matches the worked example', cut && cut.box_name === '22x13x12 (from 22x13x15)' && cut.length === 22 && cut.width === 13 && cut.height === 12);
     test('(box) medium-box tare is +32oz',                        cut && cut.added_weight_oz === 32);
 
-    // A heavy 18x14x8 plus 2 inches is 20x16x10. 20x16x15 folds to that height.
+    // A heavy 18x14x8 plus 4 inches is 22x18x12. 24x18x18 cuts only the height.
     var heavy = B(300, { item_length: 18, item_width: 14, item_height: 8 });
-    test('(box) heavy item still uses 2 inches on each side', heavy && heavy.length === 20 && heavy.width === 16 && heavy.height === 10);
-    test('(box) heavy cut-down box name',  heavy && heavy.box_name === '20x16x10 (from 20x16x15)');
+    test('(box) heavy item uses 4 inches on each dimension', heavy && heavy.length === 24 && heavy.width === 18 && heavy.height === 12);
+    test('(box) heavy cut-down box name',  heavy && heavy.box_name === '24x18x12 (from 24x18x18)');
     test('(box) heavy tare is +48oz',      heavy && heavy.added_weight_oz === 48);
 
     // Seller spoke length as the SHORTER side (item_length 9 < item_width 13). 1 inch per face
@@ -1501,18 +1499,17 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     var swapped = B(50, { item_length: 9, item_width: 13, item_height: 4 });
     test('(box) spoken L/W order does not matter — still resolves correctly', swapped && swapped.box_name === '15x12x6 (from 15x12x10)' && swapped.length === 15 && swapped.width === 12);
 
-    // Too large for every stock box -> the item's own size plus 2 inches, never a throw and never the weight-band box.
+    // Too large for every stock box -> the item's own size plus the weight's padding. Never throws.
     var noFit = B(500, { item_length: 40, item_width: 30, item_height: 30 });
-    test('(box) nothing fits -> item + 2in padding, never throws', noFit && noFit.path === 'item_padding' && noFit.length === 42 && noFit.width === 32 && noFit.height === 32 && noFit.path_label === 'item + 2in padding');
+    test('(box) nothing fits -> item + 4in padding, never throws', noFit && noFit.path === 'item_padding' && noFit.length === 44 && noFit.width === 34 && noFit.height === 34 && noFit.path_label === 'Item 40x30x30 + 4in padding -> box 44x34x34 (no stock box fits)');
 
-    // 10x10x7 plus 2 inches is 12x12x9 at every weight. Turning 16x12x12
-    // makes the 16 side the open side and folds it to 9.
+    // 10x10x7 under 6 lb is +2 in: 12x12x9. 15x12x10 holds that and cuts only height.
     var fourLb = B(4 * 16, { item_length: 10, item_width: 10, item_height: 7 });
-    test('10x10x7 at 4 lb needs 12x12x9 and takes the smallest stock box', fourLb && fourLb.box_name === '12x12x9 (from 16x12x12)' && fourLb.length === 12 && fourLb.width === 12 && fourLb.height === 9);
+    test('10x10x7 at 4 lb needs 12x12x9 and takes 15x12x10 cut to 15x12x9', fourLb && fourLb.box_name === '15x12x9 (from 15x12x10)' && fourLb.length === 15 && fourLb.width === 12 && fourLb.height === 9);
     var eightLb = B(8 * 16, { item_length: 10, item_width: 10, item_height: 7 });
-    test('10x10x7 at 8 lb uses the same 2 inch pad and the same box', eightLb && eightLb.length === 12 && eightLb.width === 12 && eightLb.height === 9 && eightLb.box_name === '12x12x9 (from 16x12x12)');
+    test('10x10x7 at 8 lb adds 4 inches and cuts 16x16x16 to 16x16x11', eightLb && eightLb.length === 16 && eightLb.width === 16 && eightLb.height === 11 && eightLb.box_name === '16x16x11 (from 16x16x16)');
     var boseLb = B(4.4 * 16, { item_length: 10, item_width: 10, item_height: 7 });
-    test('10x10x7 at 4.4 lb picks the same 12x12x9 box', boseLb && boseLb.box_name === '12x12x9 (from 16x12x12)');
+    test('10x10x7 at 4.4 lb picks the same 15x12x9 box', boseLb && boseLb.box_name === '15x12x9 (from 15x12x10)');
 
     // Confirmed short-notice sizes. 2 lb is 6 lb or less, so 1 inch per face.
     // 10x6x4 pads to 12x8x6, so 12x8x8 is cut down to that height.
@@ -1520,19 +1517,26 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     test('10x6x4 at 2 lb picks 12x8x8 cut to 12x8x6', smallExact && smallExact.box_name === '12x8x6 (from 12x8x8)' && smallExact.length === 12 && smallExact.width === 8 && smallExact.height === 6);
     var cubeItem = B(2 * 16, { item_length: 14, item_width: 14, item_height: 11 });
     test('14x14x11 at 2 lb picks 16x16x16 cut to 16x16x13', cubeItem && cubeItem.box_name === '16x16x13 (from 16x16x16)' && cubeItem.length === 16 && cubeItem.width === 16 && cubeItem.height === 13);
-    // The long side was spoken as the height. Turning it still lands on 12x8x8 cut to 12x8x6.
+    // The long side was spoken as the height. It stays the height. No stock box is close, so the package is the padded item.
     var turned = B(2 * 16, { item_length: 4, item_width: 6, item_height: 10 });
-    test('a 4x6x10 item is turned to fit 12x8x8 cut to 12x8x6', turned && turned.box_name === '12x8x6 (from 12x8x8)');
+    test('a 4x6x10 item keeps height last and is not cut from a box stood on its side', turned && turned.height === 12 && turned.length === 6 && turned.width === 8 && turned.path === 'item_padding' && turned.box_name.indexOf('from ') < 0);
     var cutSmall = B(2 * 16, { item_length: 6, item_width: 4, item_height: 2 });
-    test('6x4x2 at 2 lb turns 12x8x8 and folds it to 8x8x4', cutSmall && cutSmall.box_name === '8x8x4 (from 12x8x8)' && cutSmall.height === 4 && cutSmall.path === 'stock');
-    // 21x16x14 plus 2 inches is 23x18x16, which 24x18x18 holds.
+    test('6x4x2 at 2 lb cuts only the height of 12x8x8', cutSmall && cutSmall.box_name === '12x8x4 (from 12x8x8)' && cutSmall.length === 12 && cutSmall.width === 8 && cutSmall.height === 4 && cutSmall.path === 'stock');
+    // 21x16x14 at 10 lb is +4 in: 25x20x18, which no stock footprint holds.
     var fitsLarge = B(10 * 16, { item_length: 21, item_width: 16, item_height: 14 });
-    test('21x16x14 at 10 lb fits 24x18x18 folded to 24x18x16', fitsLarge && fitsLarge.box_name === '24x18x16 (from 24x18x18)' && fitsLarge.path === 'stock');
-    // A flat heavy unit used to be stood on edge. 20x18x3 at 8 lb became 24x18x22.
-    var flatTall = B(8 * 16, { item_length: 20, item_width: 18, item_height: 3 });
-    test('a 3 inch tall item stays flat when a 22 inch box is in the catalog', flatTall && flatTall.height <= 6 && flatTall.height < 22 && flatTall.path === 'stock' && flatTall.path_label.indexOf('saved box') === 0);
-    var tiny = B(8 * 16, { item_length: 3, item_width: 3, item_height: 3 });
-    test('a tiny item whose best stock box is more than twice the padded volume uses item + 2in padding', tiny && tiny.path === 'item_padding' && tiny.length === 5 && tiny.width === 5 && tiny.height === 5);
+    test('21x16x14 at 10 lb needs 25x20x18, which no stock box holds', fitsLarge && fitsLarge.path === 'item_padding' && fitsLarge.length === 25 && fitsLarge.width === 20 && fitsLarge.height === 18);
+    // Under 6 lb, 20x18x3 plus 2 inches is 22x20x5. 24x20x20 cuts only the height, so it stays flat.
+    var flatTall = B(4 * 16, { item_length: 20, item_width: 18, item_height: 3 });
+    test('a 3 inch tall item stays flat; only the stock height is cut', flatTall && flatTall.height === 5 && flatTall.length === 24 && flatTall.width === 20 && flatTall.path === 'stock' && flatTall.height < 22);
+    var tiny = B(2 * 16, { item_length: 3, item_width: 3, item_height: 3 });
+    test('a tiny light item whose best stock box is much bigger uses item + 2in padding', tiny && tiny.path === 'item_padding' && tiny.length === 5 && tiny.width === 5 && tiny.height === 5);
+    // The old picker rotated 15x12x10 and reported 12x10x14 (from 15x12x10) for a 10x8x12 item.
+    // Height is last and cannot become the length. Under 6 lb this needs 12x10x14, so 16x16x16 is cut to 16x16x14.
+    var dock3183 = B(4 * 16, { item_length: 10, item_width: 8, item_height: 12 });
+    test('3183-style 10x8x12 is not 12x10x14 cut from 15x12x10', dock3183 && dock3183.box_name !== '12x10x14 (from 15x12x10)' && dock3183.length === 16 && dock3183.width === 16 && dock3183.height === 14 && dock3183.box_name === '16x16x14 (from 16x16x16)');
+    test('3183-style card note shows the item, the padding, and the stock box', dock3183 && dock3183.path_label === 'Item 10x8x12 + 2in padding -> box 16x16x14 (cut from 16x16x16 stock)');
+    var sixLb = B(6 * 16, { item_length: 12, item_width: 10, item_height: 8 });
+    test('12x10x8 at 6 lb adds 4 inches and cuts only the height', sixLb && sixLb.length === 16 && sixLb.width === 16 && sixLb.height === 12 && sixLb.path_label === 'Item 12x10x8 + 4in padding -> box 16x16x12 (cut from 16x16x16 stock)');
     var decimalBox = B(2 * 16, { item_length: 20, item_width: 20, item_height: 19 });
     test('22x22x21.5 keeps the decimal in the stock label', decimalBox && decimalBox.box_name === '22x22x21 (from 22x22x21.5)' && decimalBox.height === 21);
 
@@ -1541,12 +1545,15 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     var light = box.warn({ lbs: 2, oz: 0 });
     test('a 2 lb item with no size would have shipped in the 15x12x10 weight-band box', light.ok === false && light.box === '15x12x10' && /15x12x10/.test(light.warning));
     var sized = box.warn({ lbs: 2, oz: 0, length: 6, width: 4, height: 2 });
-    test('the same 2 lb item with a size gets the smallest box that fits', sized.ok === true && sized.box === '8x8x4' && sized.warning === '');
+    test('the same 2 lb item with a size gets the smallest box that fits', sized.ok === true && sized.box === '12x8x4' && sized.warning === '');
     var tooBig = box.warn({ lbs: 2, oz: 0, length: 6, width: 4, height: 2, box: '15x12x10' });
-    test('typing the big box when a smaller one fits is flagged', tooBig.ok === false && /8x8x4/.test(tooBig.warning));
+    test('typing the big box when a smaller one fits is flagged', tooBig.ok === false && /12x8x4/.test(tooBig.warning));
     var tier = { rawLbs: 2, rawOz: 0, finalLbs: 3, finalOz: 0, boxSize: '15x12x10' };
     var applied = box.apply(tier, { length: 6, width: 4, height: 2 });
-    test('a measured size replaces the weight-band box on the tier', applied && tier.boxSize === '8x8x4' && tier.measured_box === true && tier.box_pick_label === 'saved box 12x8x8');
+    test('a measured size replaces the weight-band box on the tier', applied && tier.boxSize === '12x8x4' && tier.measured_box === true && tier.box_pick_label === 'Item 6x4x2 + 2in padding -> box 12x8x4 (cut from 12x8x8 stock)');
+    var spokenTier = { rawLbs: 4, rawOz: 0, finalLbs: 5, finalOz: 0, boxSize: '15x12x10' };
+    box.apply(spokenTier, { item_length: 10, item_width: 8, item_height: 4 });
+    test('spoken weight stays the item weight and packed weight adds the box allowance', spokenTier.rawLbs === 4 && spokenTier.rawOz === 0 && spokenTier.finalLbs === 4 && spokenTier.finalOz === 8);
     test('the scale shot does not count toward the 5 listing photos', box.shots(6) === 5 && box.shots(5) === 4);
     test('intake blocks short photos, a missing weight, and the big default box', /5 photos/.test(box.block({ photos: 5, lbs: 2 })) && /weight/.test(box.block({ photos: 6 })) && /15x12x10/.test(box.block({ photos: 6, lbs: 2 })) && box.block({ photos: 6, lbs: 2, length: 6, width: 4, height: 2 }) === '' && box.block({ photos: 6, lbs: 2, boxConfirmed: true }) === '');
     var manualRec = {
@@ -1569,7 +1576,7 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     };
     flatDraft.meta.shipping_tier = flatDraft.shipping_tier;
     var redone = box.recalc(flatDraft);
-    test('recalculate replaces a tall weight-band box for a 3 inch item', redone.ok === true && flatDraft.listing.box_dimensions === '10x8x5' && flatDraft.listing.box_pick_label === 'saved box 12x10x8' && flatDraft.shipping_tier.boxSize === '10x8x5');
+    test('recalculate replaces a tall weight-band box for a 3 inch item', redone.ok === true && flatDraft.listing.box_dimensions === '12x8x5' && flatDraft.listing.box_pick_label === 'Item 8x6x3 + 2in padding -> box 12x8x5 (cut from 12x8x8 stock)' && flatDraft.shipping_tier.boxSize === '12x8x5');
     var handsOff = {
       sku: '3099',
       entered_length: 8, entered_width: 6, entered_height: 3, entered_weight_lbs: 2,
@@ -1757,20 +1764,20 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
     test('(zebra) scale photo stripped from listing images', zRecord.outputPhotos.indexOf('photo_4') < 0 && zRecord.outputPhotos.length === 3 && zXml.indexOf('photo_4') < 0);
     test('(zebra) three non-scale photos uploaded',         (zXml.match(/<PictureURL>/g) || []).length === 3);
 
-    // ── Same Zebra printer, but the seller SPOKE dimensions. 18x9x8 plus 2 inches
-    // is 20x11x10. 22x13x15 folds to 22x13x10. AddItem must send 10, never the stock 15.
+    // ── Same Zebra printer, but the seller SPOKE dimensions. 9 lb is over 6 lb, so
+    // 18x9x8 plus 4 inches is 22x13x12. 22x13x15 cuts only the height. AddItem must send 12, never the stock 15.
     var zTierCut = box.tier(9, 6, 604); // 150oz total
     var zVisionCut = { item_name: 'Zebra P4T Direct Thermal Label Printer', brand: 'Zebra', model: 'P4T', category: 'Label Printers', includes: 'AC power adapter', condition_notes: 'light scuffing on case', item_length: 18, item_width: 9, item_height: 8 };
     var zRecordCut = box.assemble('604', 'A3', 4, 'zebra p forty printer 18 by 9 by 8 grade B powers on prints test label', zPvHints, { lbs: 9, oz: 6 }, 4, false, zTierCut, zVisionCut, zAiData);
     zRecordCut.listing.category_id = 175677; zRecordCut.listing.primary_category_id = 175677;
     var zXmlCut = box.buildXml(zRecordCut, { categoryId: zRecordCut.listing.category_id, pictureUrls: simulatePictureUrls(zRecordCut), conditionId: null, policies: null });
 
-    test('(zebra cut-down) package_height is the cut-down height, not stock', zRecordCut.listing.package_height === 10);
+    test('(zebra cut-down) package_height is the cut-down height, not stock', zRecordCut.listing.package_height === 12);
     test('(zebra cut-down) package_length/width match the stock box footprint', zRecordCut.listing.package_length === 22 && zRecordCut.listing.package_width === 13);
-    test('(zebra cut-down) selected_box leads with cut-down dims',   zRecordCut.listing.selected_box === '22x13x10 (from 22x13x15)');
-    test('(zebra cut-down) the card says which path was used', zRecordCut.listing.box_pick_label === 'saved box 22x13x15');
-    test('(zebra cut-down) box_dimensions is the clean cut-down triple', zRecordCut.listing.box_dimensions === '22x13x10');
-    test('(zebra cut-down) AddItem XML PackageDepth uses cut-down 10, never stock 15', zXmlCut.indexOf('<PackageDepth unit="inches">10</PackageDepth>') >= 0 && zXmlCut.indexOf('<PackageDepth unit="inches">15</PackageDepth>') < 0);
+    test('(zebra cut-down) selected_box leads with cut-down dims',   zRecordCut.listing.selected_box === '22x13x12 (from 22x13x15)');
+    test('(zebra cut-down) the card says which path was used', zRecordCut.listing.box_pick_label === 'Item 18x9x8 + 4in padding -> box 22x13x12 (cut from 22x13x15 stock)');
+    test('(zebra cut-down) box_dimensions is the clean cut-down triple', zRecordCut.listing.box_dimensions === '22x13x12');
+    test('(zebra cut-down) AddItem XML PackageDepth uses cut-down 12, never stock 15', zXmlCut.indexOf('<PackageDepth unit="inches">12</PackageDepth>') >= 0 && zXmlCut.indexOf('<PackageDepth unit="inches">15</PackageDepth>') < 0);
     test('(zebra cut-down) AddItem XML PackageLength/Width match footprint', zXmlCut.indexOf('<PackageLength unit="inches">22</PackageLength>') >= 0 && zXmlCut.indexOf('<PackageWidth unit="inches">13</PackageWidth>') >= 0);
 
     // ── Nintendo Switch OLED console — saved=6 photos, photo_6 is the scale photo ──
@@ -3953,7 +3960,7 @@ section('PACKAGE AUDIT AND SAVED BOX');
     test('a decimal box such as 22x22x21.5 is read', half.ok && half.height === 21.5 && half.boxSize === '22x22x21.5');
     test('a box that cannot be read is rejected', bad.ok === false && /15x12x10/.test(bad.error));
     var bose = box.pick(62.6, { item_length: 10, item_width: 10, item_height: 7 });
-    test('a 10x10x7 item near 4 lb fits 12x12x9, not 20x16x11', bose && bose.box_name === '12x12x9 (from 16x12x12)' && bose.length === 12 && bose.width === 12 && bose.height === 9);
+    test('a 10x10x7 item near 4 lb fits 15x12x9, not 20x16x11', bose && bose.box_name === '15x12x9 (from 15x12x10)' && bose.length === 15 && bose.width === 12 && bose.height === 9);
     var stale = {
       sku: 3142,
       listing: { selected_box: '20x16x11 (from 20x16x15)', box_dimensions: '20x16x11', shipping_policy: 'GA 6lbs or less' },
@@ -4527,7 +4534,35 @@ section('SOLD COMPS, STICKERS, SEALED ACCESSORIES, BUNDLE CATEGORY');
   test('bundle category query is the console, not the accessory type', pricing.mainDeviceQuery({ brand: 'Nintendo', model: 'RVL-001', product_type: 'Home Console', title: 'Nintendo Wii RVL-001 Console Bundle Remotes & Sealed' }) === 'Nintendo Wii console');
   test('an accessory category is rejected for a console query', pricing.accessoryMismatch('Nintendo Wii console', 'Smart Speaker Accessories') === true && pricing.accessoryMismatch('Zebra P4T Label Printer', 'Label/Thermal Printers') === false);
   test('comps lookup is wired into voice, regenerate, and batch saves', has('function applySoldComps(') && has('applySoldComps(record, function(){') && has('applySoldComps(result, function(){'));
+  test('each comps source is logged and the startup log does not print the App ID', has('[COMPS]') && has('source=') && has('blocked=') && has('function safeCompError(') && !has('EBAY_APP_ID raw value'));
   test('a failed leaf check does not throw away a known category', has("if(isLeaf !== false)") && has('leaf check inconclusive'));
+  var lotRecord = { listing: { is_lot: true, lot_quantity: 5, title: 'Lot of 5 Dell WD19TB Dock', item_specifics: { Brand: 'Dell', Model: 'WD19TB' } }, visionData: {} };
+  var lotQueries = pricing.compSearchQueries(lotRecord);
+  test('a lot searches sold comps for the lot and for one unit', lotQueries.length === 2 && lotQueries[0].kind === 'lot' && lotQueries[0].q === 'lot of 5 Dell WD19TB' && lotQueries[1].kind === 'single' && lotQueries[1].q === 'Dell WD19TB');
+  var singleSolds = [
+    { title: 'Dell WD19TB Dock', url: 'https://www.ebay.com/itm/901', soldDate: '2026-11-02', price: 40, freeShipping: true, condition: 'Used', conditionId: '3000' },
+    { title: 'Dell WD19TB Docking Station', url: 'https://www.ebay.com/itm/902', soldDate: '2026-10-02', price: 50, shipping: 0, freeShipping: true, condition: 'Used', conditionId: '3000' },
+    { title: 'Dell WD19TB', url: 'https://www.ebay.com/itm/903', soldDate: '2026-09-20', price: 80, freeShipping: true, condition: 'Used', conditionId: '3000' },
+    { title: 'Lot of 2 Dell WD19TB', url: 'https://www.ebay.com/itm/904', soldDate: '2026-11-01', price: 70, freeShipping: true, condition: 'Used', conditionId: '3000' }
+  ];
+  var fromSingles = pricing.groundPrice({ aiPrice: 133, conditionId: 3000, isLot: true, lotQty: 5, identityTokens: ['wd19tb'], solds: singleSolds, now: now });
+  test('a lot with no matching lot solds uses per-unit median times N, 10% off', fromSingles.price_basis === 'unit_x_lot' && fromSingles.suggested_price === 225 && fromSingles.suggested_price <= 80 * 5 && fromSingles.sold_comps.length === 3);
+  var lotCard = pricing.compsHtml(fromSingles.sold_comps ? { price_basis: fromSingles.price_basis, sold_comps: fromSingles.sold_comps, price_confidence: 'ok' } : {});
+  test('the draft says the lot basis in Sold comps used', /Sold comps used/.test(lotCard) && /per-unit solds/.test(lotCard) && /10% lot discount/.test(lotCard));
+  var withLot = singleSolds.concat([{ title: 'Lot of 5 Dell WD19TB Docks', url: 'https://www.ebay.com/itm/905', soldDate: '2026-11-08', price: 180, shipping: 20, condition: 'Used', conditionId: '3000' }]);
+  var fromLots = pricing.groundPrice({ aiPrice: 133, conditionId: 3000, isLot: true, lotQty: 5, identityTokens: ['wd19tb'], solds: withLot, now: now });
+  test('matching lot solds are used instead of single times N', fromLots.price_basis === 'lot_comps' && fromLots.suggested_price === 200 && fromLots.sold_comps.length === 1 && fromLots.suggested_price <= 200);
+  var lotBasisCard = pricing.compsHtml({ price_basis: 'lot_comps', price_confidence: 'ok', sold_comps: fromLots.sold_comps });
+  test('lot solds name that basis on the draft', /Basis: lot solds/.test(lotBasisCard));
+  test('a sold page 403 is a block, not an empty search', pricing.soldPageBlock(403, '<title>Error Page | eBay</title>') === 'http_403' && pricing.soldPageEmptyKind(403, '<title>Error Page | eBay</title>', 0) === 'blocked');
+  test('a captcha page is a block even when the status is 200', pricing.soldPageBlock(200, '<html>Pardon Our Interruption</html>') === 'captcha');
+  test('a clean empty sold page is no sales, and a blocked lookup is not', pricing.lookupReason([{ source: 'insights', status: 200, results: 0, emptyKind: 'no_sales', blocked: '' }]) === 'no_sales_found' && pricing.lookupReason([{ source: 'insights', status: 403, results: 0, blocked: 'http_403' }, { source: 'soldpage', status: 403, results: 0, blocked: 'http_403', emptyKind: 'blocked' }]) === 'sold_lookup_blocked');
+  var blockedPrice = pricing.groundPrice({ aiPrice: 133, conditionId: 3000, identityTokens: ['wd19tb'], solds: [], lookup: { reason: 'sold_lookup_blocked', blocked: true }, now: now });
+  var blockedCard = pricing.compsHtml({ price_confidence: blockedPrice.price_confidence, comps_reason: blockedPrice.comps_reason, sold_comps: [], price_note: blockedPrice.price_note });
+  test('a blocked sold lookup is labeled on the draft and does not claim there were no sales', blockedPrice.comps_reason === 'sold_lookup_blocked' && /Sold lookup blocked/.test(blockedPrice.price_note) && /Sold lookup blocked/.test(blockedCard) && !/No sales found/.test(blockedCard));
+  var nonePrice = pricing.groundPrice({ aiPrice: 133, conditionId: 3000, identityTokens: ['wd19tb'], solds: [], lookup: { reason: 'no_sales_found' }, rawSoldCount: 0, now: now });
+  var noneCard = pricing.compsHtml({ price_confidence: 'low', comps_reason: nonePrice.comps_reason, sold_comps: [] });
+  test('a real empty sold search says no sales found', nonePrice.comps_reason === 'no_sales_found' && /No sales found/.test(nonePrice.price_note) && /No sales found/.test(noneCard));
 })();
 
 section('SYNTAX CHECK');
