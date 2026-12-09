@@ -163,6 +163,14 @@
       "result": { "kind": "text", "selector": "#qtymsg_4242", "contains": "Saved", "request": { "url": "/api/listings/4242", "method": "PATCH" }, "json": { "success": true } }
     },
     {
+      "id": "listings-recalculate-box",
+      "page": "/api/listings",
+      "selector": "#rebox_4242",
+      "name": "Recalculate box",
+      "shot": "listings-recalculate-box",
+      "result": { "kind": "text", "selector": "#boxpath_4242", "contains": "saved box 12x10x8", "request": { "url": "/api/listings/4242/recalculate-box", "method": "POST" }, "json": { "success": true, "box_dimensions": "10x8x5", "box_pick_label": "saved box 12x10x8" } }
+    },
+    {
       "id": "listings-regenerate",
       "page": "/api/listings",
       "selector": "#regbtn_4242",
