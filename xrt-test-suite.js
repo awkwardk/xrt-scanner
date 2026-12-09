@@ -4450,6 +4450,81 @@ section('PHOTO CHECK GALLERY URL FIX (DEC 8)');
   }, { days: 14, skus: ['7777'] });
 })();
 
+section('SOLD COMPS, STICKERS, SEALED ACCESSORIES, BUNDLE CATEGORY');
+(function(){
+  var pricing = require('./xrt-pricing');
+  var cond = require('./xrt-condition');
+  var now = Date.parse('2026-12-09T18:00:00.000Z');
+  var projectorSolds = [
+    { title: 'Epson PowerLite 1776W Projector', url: 'https://www.ebay.com/itm/111', soldDate: '2026-11-02', price: 179.99, freeShipping: true, condition: 'Used', conditionId: '3000' },
+    { title: 'Epson PowerLite 1776W', url: 'https://www.ebay.com/itm/222', soldDate: '2026-09-16', price: 130, shipping: 10, condition: 'Used', conditionId: '3000' },
+    { title: 'Epson PowerLite 1776W Brand New', url: 'https://www.ebay.com/itm/333', soldDate: '2026-11-01', price: 400, freeShipping: true, condition: 'New', conditionId: '1000' },
+    { title: 'Epson PowerLite 1785W', url: 'https://www.ebay.com/itm/444', soldDate: '2026-11-01', price: 90, freeShipping: true, condition: 'Used', conditionId: '3000' },
+    { title: 'Epson PowerLite 1776W old sale', url: 'https://www.ebay.com/itm/555', soldDate: '2025-01-01', price: 40, freeShipping: true, condition: 'Used', conditionId: '3000' }
+  ];
+  var grounded = pricing.groundPrice({
+    aiPrice: 215, conditionId: 3000, identityTokens: ['1776w'], solds: projectorSolds, activeNew: [], now: now
+  });
+  test('projector suggestion stays at or below the highest 90-day used sold', grounded.suggested_price <= 179.99 && grounded.suggested_price < 215 && grounded.ceiling === 179.99);
+  test('projector price uses the two relevant solds, shipping included', grounded.sold_comps.length === 2 && grounded.sold_comps.some(function(c){ return c.total === 179.99 && c.url.indexOf('/itm/111') > 0; }) && grounded.sold_comps.some(function(c){ return c.total === 140; }));
+  test('Quest 2 is an identity token even though the 2 is its own word', pricing.identityTokens({ listing: { title: 'Oculus Quest 2 Touch Controllers', item_specifics: {} }, visionData: {} }).indexOf('quest2') >= 0);
+  test('a new sold and a different model do not set the used price', grounded.price_basis === 'sold_median' && grounded.price_confidence === 'ok');
+  var parts = pricing.groundPrice({
+    aiPrice: 139.99, conditionId: 7000, parts: true, identityTokens: ['qxi7000'], now: now,
+    solds: [{ title: 'Quixant QXi-7000 working', url: 'https://www.ebay.com/itm/777', soldDate: '2026-11-01', price: 200, freeShipping: true, condition: 'Used', conditionId: '3000' }]
+  });
+  test('for-parts price is below the working sold', parts.suggested_price < 200 && parts.suggested_price > 0 && parts.price_basis === 'parts_below_working');
+  var capped = pricing.groundPrice({
+    aiPrice: 100, conditionId: 3000, identityTokens: ['rc2000a'], solds: [], now: now,
+    activeNew: [{ title: 'Research Concepts RC2000A New', url: 'https://www.ebay.com/itm/888', price: 80, freeShipping: true, condition: 'New', conditionId: '1000' }]
+  });
+  test('no solds never prices above the lowest new listing and is low confidence', capped.suggested_price === 80 && capped.price_confidence === 'low' && capped.suggested_price <= 80);
+  var askCap = pricing.groundPrice({
+    aiPrice: 215, conditionId: 3000, identityTokens: ['1776w'], solds: [], now: now,
+    activeNew: [],
+    activeUsed: [{ title: 'Epson PowerLite 1776W', price: 159.89, freeShipping: true, condition: 'Used', conditionId: '3000' }]
+  });
+  test('when sold comps cannot be read, the price stays at or under the lowest used asking price', askCap.suggested_price === 159.89 && askCap.price_confidence === 'low' && askCap.suggested_price < 179.99);
+  var underNew = pricing.groundPrice({
+    aiPrice: 50, conditionId: 3000, identityTokens: ['rc2000a'], solds: [], now: now,
+    activeNew: [{ title: 'Research Concepts RC2000A New', price: 80, freeShipping: true, condition: 'New', conditionId: '1000' }]
+  });
+  test('an AI price already under the new listing is kept and flagged', underNew.suggested_price === 50 && underNew.price_confidence === 'low');
+  var held = { suggested_price: 250, comp_ceiling: 179.99, price_note: 'Median.' };
+  pricing.enforceCeiling(held);
+  test('a later rule cannot raise the price above the highest sold', held.suggested_price === 179.99);
+  var override = pricing.groundPrice({ aiPrice: 215, overridePrice: 250, conditionId: 3000, solds: projectorSolds, identityTokens: ['1776w'], now: now });
+  test('a person override is not capped', override.suggested_price === 250 && override.price_confidence === 'override');
+  var html = [
+    '<li class="s-card">',
+    '<a href="https://www.ebay.com/itm/111?hash=item">',
+    '<div class="s-card__title">Epson PowerLite 1776W Projector</div>',
+    '<span class="s-card__price">$179.99</span>',
+    '<span class="s-card__shipping">Free shipping</span>',
+    '<span class="s-card__caption">Sold Nov 2, 2026</span>',
+    'Pre-Owned',
+    '</li>'
+  ].join('');
+  var parsed = pricing.parseSoldSearchHtml(html);
+  test('sold search HTML keeps the link, date, and shipping-inclusive price', parsed.length === 1 && parsed[0].price === 179.99 && parsed[0].freeShipping === true && parsed[0].url.indexOf('/itm/111') > 0 && /Nov 2, 2026/.test(parsed[0].soldDate));
+  var insights = pricing.parseInsightsSales({ itemSales: [{ title: 'Epson PowerLite 1776W', itemId: 'v1|222|0', itemWebUrl: 'https://www.ebay.com/itm/222', lastSoldDate: '2026-09-16T00:00:00.000Z', price: { value: '130.00' }, shippingCost: { value: '10.00' }, condition: 'Used', conditionId: '3000' }] });
+  test('Marketplace Insights rows become comps with shipping', insights[0].price === 130 && insights[0].shipping === 10 && insights[0].url === 'https://www.ebay.com/itm/222');
+  var card = pricing.compsHtml({ price_confidence: 'low', sold_comps: [], new_comps: [{ title: 'New unit', url: 'https://www.ebay.com/itm/9', total: 80, price: 80, shipping: 0 }] });
+  test('the draft shows a low-confidence flag and the new-listing link', /Low confidence/.test(card) && card.indexOf('https://www.ebay.com/itm/9') > 0);
+  var dirty = '<p>The case is scuffed. A sticker labeled 3172 is on the side.</p><p>SKU 3172.</p>';
+  var clean = pricing.stripInventoryStickers(dirty);
+  test('inventory stickers and internal SKUs are removed from buyer text', !/sticker labeled/i.test(clean) && !/\bSKU\s*3172\b/.test(clean) && /scuffed/.test(clean));
+  test('whole-item new old stock is still sealed', cond.resolveCondition({ notes: 'new old stock. Box has wear.' }).pack.sealed === true);
+  test('a sport kit that is new old stock does not seal the bundle', cond.resolveCondition({ notes: 'used Wii console bundle. Sport kit Pro new old stock' }).pack.sealed === false);
+  var wii = { listing: { title: 'Nintendo Wii RVL-001 Console Bundle Remotes Charging Station & Sealed', condition_box: 'Factory sealed. New old stock.', description_html: '<p>Sport kit is new old stock.</p>', condition_id: 3000 }, meta: { grade: 'B', grade_explicit: true, notes: 'used console. Sport kit Pro new old stock', voice_transcript: 'used console. Sport kit Pro new old stock' } };
+  cond.applyRecord(wii);
+  test('a used Wii bundle does not say Sealed in the title or condition', wii.listing.condition_id === 3000 && !/\bsealed\b/i.test(wii.listing.title) && !/\bsealed\b/i.test(wii.listing.condition_box));
+  test('bundle category query is the console, not the accessory type', pricing.mainDeviceQuery({ brand: 'Nintendo', model: 'RVL-001', product_type: 'Home Console', title: 'Nintendo Wii RVL-001 Console Bundle Remotes & Sealed' }) === 'Nintendo Wii console');
+  test('an accessory category is rejected for a console query', pricing.accessoryMismatch('Nintendo Wii console', 'Smart Speaker Accessories') === true && pricing.accessoryMismatch('Zebra P4T Label Printer', 'Label/Thermal Printers') === false);
+  test('comps lookup is wired into voice, regenerate, and batch saves', has('function applySoldComps(') && has('applySoldComps(record, function(){') && has('applySoldComps(result, function(){'));
+  test('a failed leaf check does not throw away a known category', has("if(isLeaf !== false)") && has('leaf check inconclusive'));
+})();
+
 section('SYNTAX CHECK');
 try {
   require('child_process').execSync('node --check ' + serverFile, {stdio:'pipe'});
