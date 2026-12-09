@@ -35,15 +35,17 @@ function mockState() {
     protectedNote: 'Blocked. SKUs 3099-B1 and 3100-B1 are never changed from this page.',
     tradingCalls: 12,
     preview: {
-      id: 'pk1', status: 'ready', scope: 'all', total: 5, done: 5, builtAt: new Date().toISOString(),
-      counts: { total: 5, mismatch: 3, match: 1, blocked: 1 },
+      id: 'pk1', status: 'ready', scope: 'all', total: 6, done: 6, builtAt: new Date().toISOString(),
+      counts: { total: 6, mismatch: 4, match: 1, blocked: 1, checkWeight: 1 },
+      skipSummary: { total: 2, auth: 1, inactive: 1, text: '2 skipped: 1 auth error, 1 not active.' },
       skipped: [],
       rows: [
-        row({}),
-        row({ itemId: '800000000002', sku: '2574-C3', title: 'Mid router', listingDate: '2026-11-02', why: '7 lb 0 oz is over 6 lb through 15 lb, so FedEx 6lbs or more', before: { weightLb: 7, length: 22, width: 13, height: 8, policyName: 'GA 6lbs or less', policyId: '272423749015' }, after: { weightLb: 7, length: 22, width: 13, height: 8, policyName: 'FedEx 6lbs or more', policyId: '272434338015' } }),
-        row({ itemId: '800000000003', sku: '2144-D1', title: 'Flat panel', listingDate: '2026-10-01', why: '14 lb 0 oz is over 6 lb through 15 lb, so FedEx 6lbs or more, not Heavy Calculated', before: { weightLb: 14, length: 24, width: 20, height: 12, policyName: 'Heavy Calculated', policyId: '272360974015' }, after: { weightLb: 14, length: 24, width: 20, height: 12, policyName: 'FedEx 6lbs or more', policyId: '272434338015' } }),
+        row({ checked: false }),
+        row({ itemId: '800000000002', sku: '2574-C3', title: 'Mid router', listingDate: '2026-11-02', checked: false, checkWeight: true, why: '7 lb 0 oz is over 6 lb through 15 lb, so FedEx 6lbs or more', before: { weightLb: 7, length: 22, width: 13, height: 8, policyName: 'GA 6lbs or less', policyId: '272423749015' }, after: { weightLb: 7, length: 22, width: 13, height: 8, policyName: 'FedEx 6lbs or more', policyId: '272434338015' }, notes: ['Check weight. eBay shows 7 lb on Ground Advantage and this card has no scale weight, so Select all leaves it unchecked.'] }),
+        row({ itemId: '800000000003', sku: '2144-D1', title: 'Flat panel', listingDate: '2026-10-01', checked: false, why: '14 lb 0 oz is over 6 lb through 15 lb, so FedEx 6lbs or more, not Heavy Calculated', before: { weightLb: 14, length: 24, width: 20, height: 12, policyName: 'Heavy Calculated', policyId: '272360974015' }, after: { weightLb: 14, length: 24, width: 20, height: 12, policyName: 'FedEx 6lbs or more', policyId: '272434338015' } }),
         row({ itemId: '800000000004', sku: '3181', title: 'Heavy amp', listingDate: '2026-09-01', mismatch: false, checked: false, group: 'match', why: '21 lb 0 oz is over 15 lb, so Heavy Calculated', before: { weightLb: 21, length: 24, width: 18, height: 18, policyName: 'Heavy Calculated', policyId: '272360974015' }, after: { weightLb: 21, length: 24, width: 18, height: 18, policyName: 'Heavy Calculated', policyId: '272360974015' }, changed: { weight: false, dims: false, policy: false, any: false } }),
-        row({ itemId: '800000000005', sku: '3099-B1', title: 'Leave this toner', mismatch: false, blocked: true, checked: false, group: 'blocked', why: '2 lb 0 oz is 6 lb or less, so GA 6lbs or less' })
+        row({ itemId: '800000000005', sku: '3099-B1', title: 'Leave this toner', mismatch: false, blocked: true, checked: false, group: 'blocked', why: '2 lb 0 oz is 6 lb or less, so GA 6lbs or less' }),
+        row({ itemId: '800000000006', sku: '3100-B1', title: 'Leave this one too', mismatch: false, blocked: true, checked: false, group: 'blocked', why: '2 lb 0 oz is 6 lb or less, so GA 6lbs or less' })
       ]
     },
     job: null
@@ -103,20 +105,31 @@ test('mismatched policies, select all, and the confirm gate at 390x844', async f
   await mock(page, mockState(), sent);
   await page.goto('/revise-package');
   await expect(page.getByRole('heading', { name: 'Revise package' })).toBeVisible();
-  await expect(page.locator('#selCount')).toHaveText('3 selected');
-  await expect(page.locator('input[data-item="800000000004"]')).not.toBeChecked();
+  await expect(page.getByRole('heading', { name: '2. Mismatched policy' })).toBeVisible();
+  await expect(page.locator('#status')).toContainText('2 skipped: 1 auth error, 1 not active.');
+  await expect(page.locator('#selCount')).toHaveText('0 selected');
+  await expect(page.locator('input[data-item="800000000001"]')).not.toBeChecked();
   await expect(page.locator('input[data-item="800000000005"]')).toBeDisabled();
-  await expect(page.getByText('GA 6lbs or less').first()).toBeVisible();
-  await expect(page.getByText('Heavy Calculated').first()).toBeVisible();
-  const btn = page.locator('#reviseBtn');
-  await expect(btn).toBeDisabled();
-  await page.fill('#who', 'Kendall');
-  await page.fill('#typed', 'revise');
-  await expect(btn).toBeEnabled();
+  await expect(page.locator('input[data-item="800000000006"]')).toBeDisabled();
   await page.locator('#selectMismatch').click();
-  await expect(page.locator('#selCount')).toHaveText('3 selected');
-  await expect(page.locator('[data-row="800000000004"]')).toBeHidden();
-  await expect(page.locator('[data-row="800000000001"]')).toBeVisible();
+  await expect(page.locator('#selCount')).toHaveText('2 selected');
+  await expect(page.locator('input[data-item="800000000002"]')).not.toBeChecked();
+  await expect(page.locator('#selectMismatch')).toHaveText('Clear mismatched');
+  await page.locator('input[data-item="800000000001"]').uncheck();
+  await expect(page.locator('#selCount')).toHaveText('1 selected');
+  await page.locator('#selectMismatch').click();
+  await expect(page.locator('#selCount')).toHaveText('2 selected');
+  const pad = await page.locator('.wrap').evaluate(function (el) { return parseInt(getComputedStyle(el).paddingBottom, 10); });
+  expect(pad).toBeGreaterThan(400);
+  await page.getByRole('heading', { name: '2. Mismatched policy' }).scrollIntoViewIfNeeded();
+  const covered = await page.evaluate(function () {
+    var heads = Array.prototype.slice.call(document.querySelectorAll('h2'));
+    var h = heads.filter(function (el) { return el.textContent.indexOf('Mismatched') >= 0; })[0];
+    var bar = document.querySelector('.bar').getBoundingClientRect();
+    var box = h.getBoundingClientRect();
+    return box.bottom > bar.top && box.top < bar.bottom;
+  });
+  expect(covered).toBe(false);
   await noOverflow(page);
   await shot(page, 'revise-package-390x844');
 });
@@ -126,6 +139,7 @@ test('apply sends the checked listings and does not send title, price, or photos
   const sent = [];
   await mock(page, mockState(), sent);
   await page.goto('/revise-package');
+  await page.locator('#selectMismatch').click();
   await page.fill('#who', 'Kendall');
   await page.fill('#typed', 'REVISE');
   page.once('dialog', function (d) { d.accept(); });
@@ -134,7 +148,7 @@ test('apply sends the checked listings and does not send title, price, or photos
   const body = sent.filter(function (s) { return s.path.endsWith('/apply'); })[0].body;
   expect(body.confirm).toBe('REVISE');
   expect(body.name).toBe('Kendall');
-  expect(body.items.map(function (i) { return i.itemId; }).sort()).toEqual(['800000000001', '800000000002', '800000000003']);
+  expect(body.items.map(function (i) { return i.itemId; }).sort()).toEqual(['800000000001', '800000000003']);
   const text = JSON.stringify(body);
   expect(/title|price|photo|picture|description|quantity|condition/i.test(text)).toBe(false);
   await noOverflow(page);

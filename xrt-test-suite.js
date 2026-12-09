@@ -1540,7 +1540,7 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     var decimalBox = B(2 * 16, { item_length: 20, item_width: 20, item_height: 19 });
     test('22x22x21.5 keeps the decimal in the stock label', decimalBox && decimalBox.box_name === '22x22x21 (from 22x22x21.5)' && decimalBox.height === 21);
 
-    var fitCode = 'var selectBestBox = box.pick;\n' + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('boxVolumeOf') + '\n' + ex('tierBoxForOz') + '\n' + ex('boxFitWarning') + '\n' + ex('applyMeasuredBox') + '\n' + ex('rememberBoxPick') + '\n' + ex('boxEditBlocked') + '\n' + ex('parseEnteredMeasure') + '\n' + ex('ensureEnteredMeasure') + '\n' + ex('recalculateDraftBox') + '\n' + ex('listingPhotosFromIntake') + '\n' + ex('intakeBlockReason') + '\nbox.warn = boxFitWarning; box.apply = applyMeasuredBox; box.block = intakeBlockReason; box.shots = listingPhotosFromIntake; box.recalc = recalculateDraftBox;';
+    var fitCode = 'var selectBestBox = box.pick;\n' + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('boxVolumeOf') + '\n' + ex('tierBoxForOz') + '\n' + ex('boxFitWarning') + '\n' + ex('applyMeasuredBox') + '\n' + ex('rememberBoxPick') + '\n' + ex('boxEditBlocked') + '\n' + ex('titleClaimsWeight') + '\n' + ex('stripTitleFromMeasureText') + '\n' + ex('parseEnteredMeasure') + '\n' + ex('ensureEnteredMeasure') + '\n' + ex('recalculateDraftBox') + '\n' + ex('listingPhotosFromIntake') + '\n' + ex('intakeBlockReason') + '\nbox.warn = boxFitWarning; box.apply = applyMeasuredBox; box.block = intakeBlockReason; box.shots = listingPhotosFromIntake; box.recalc = recalculateDraftBox;';
     eval(fitCode);
     var light = box.warn({ lbs: 2, oz: 0 });
     test('a 2 lb item with no size would have shipped in the 15x12x10 weight-band box', light.ok === false && light.box === '15x12x10' && /15x12x10/.test(light.warning));
@@ -3626,7 +3626,7 @@ section('REESE ENTERED SIZE AND WEIGHT');
   }
   try {
     var box = {};
-    var code = ex('parseEnteredMeasure') + '\n' + ex('formatMeasureNumber') + '\n' + ex('formatEnteredWeight') + '\n'
+    var code = ex('titleClaimsWeight') + '\n' + ex('stripTitleFromMeasureText') + '\n' + ex('parseEnteredMeasure') + '\n' + ex('formatMeasureNumber') + '\n' + ex('formatEnteredWeight') + '\n'
       + ex('ensureEnteredMeasure') + '\n' + ex('boxUsedLabel') + '\n' + ex('boxPathLabel') + '\n' + ex('formatEnteredLine') + '\n'
       + 'box.parse = parseEnteredMeasure; box.fill = ensureEnteredMeasure; box.line = formatEnteredLine;';
     eval(code);
@@ -3641,6 +3641,9 @@ section('REESE ENTERED SIZE AND WEIGHT');
     var blank = { listing: {}, meta: { voice_transcript: 'Pair of speakers, no size given.' } };
     test('unparsed size and weight say not entered', box.line(blank) === 'Reese entered: not entered | Scale: not entered | Box used: not entered');
     test('a stored measure is not overwritten by a later read', (function(){ var kept = { entered_length: 12, entered_width: 8, entered_height: 4, entered_weight_lbs: 2, meta: { voice_transcript: '9 lbs 1x1x1' }, listing: {} }; box.fill(kept); return kept.entered_length === 12 && kept.entered_weight_lbs === 2; })());
+    var bench = { listing: { title: '150lb Rollerball Bench Scale' }, meta: { notes: '150lb Rollerball Bench Scale grade B' }, shipping_tier: { rawLbs: 150, rawOz: 0 } };
+    box.fill(bench);
+    test('a capacity written in the title is not the scale weight', bench.scale_lbs == null && bench.entered_weight_lbs == null);
   } catch(e){
     test('entered measure functional eval', false);
     console.log('    ERROR:', e.message);
@@ -3944,7 +3947,7 @@ section('PACKAGE AUDIT AND SAVED BOX');
       + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n'
       + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n' + ex('effectiveShipping') + '\n'
       + ex('savedBoxSpec') + '\n' + ex('writeStoredBox') + '\n' + ex('applyScaleWeight') + '\n'
-      + ex('selectBestBox') + '\n' + ex('ensureEnteredMeasure') + '\n' + ex('parseEnteredMeasure') + '\n'
+      + ex('selectBestBox') + '\n' + ex('titleClaimsWeight') + '\n' + ex('stripTitleFromMeasureText') + '\n' + ex('ensureEnteredMeasure') + '\n' + ex('parseEnteredMeasure') + '\n'
       + ex('formatMeasureNumber') + '\n' + ex('formatEnteredWeight') + '\n'
       + ex('packageFitWarning') + '\n'
       + 'box.parse = parseBoxSpec; box.pick = selectBestBox; box.pkg = effectivePackage; box.weight = applyScaleWeight; box.warn = packageFitWarning;';
@@ -4693,7 +4696,8 @@ section('REVISE PACKAGE');
   var access = require('./xrt-access');
   test('the page and its API are admin-only', access.isAdminOnly('GET', '/revise-package') && access.isAdminOnly('POST', '/api/package-revise/apply') && access.isAdminOnly('GET', '/api/package-revise/state') && !access.isPublicPath('GET', '/revise-package') && !access.isPublicPath('POST', '/api/package-revise/apply'));
   var heavyLight = pkg.planRow({ itemId: '8001', sku: '0735', title: 'Light', listingStatus: 'Active', weightLb: 2, length: 12, width: 10, height: 8, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID, returnPolicyId: '272360797015', paymentPolicyId: 'PAY1', startTime: '2026-12-06T00:00:00.000Z' });
-  test('a 2 lb listing on Heavy is mismatched and the new policy is Ground Advantage', heavyLight.mismatch === true && heavyLight.checked === true && heavyLight.after.policyName === 'GA 6lbs or less' && heavyLight.after.policyId === pkg.GA_ID && heavyLight.after.weightLb === 2 && heavyLight.after.length === 12 && /6 lb or less/.test(heavyLight.why));
+  test('a 2 lb listing on Heavy is mismatched and the new policy is Ground Advantage', heavyLight.mismatch === true && heavyLight.checked === false && heavyLight.after.policyName === 'GA 6lbs or less' && heavyLight.after.policyId === pkg.GA_ID && heavyLight.after.weightLb === 2 && heavyLight.after.length === 12 && /6 lb or less/.test(heavyLight.why) && /, not Heavy Calculated/.test(heavyLight.why));
+  test('a matching policy does not say not itself', pkg.policyWhy(4, pkg.policyForOz(64), 'GA 6lbs or less').indexOf(', not') < 0);
   var gaOver = pkg.planRow({ itemId: '8002', sku: '2574-C3', listingStatus: 'Active', weightLb: 7, length: 22, width: 13, height: 8, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID });
   test('7 lb on GA becomes FedEx and the weight stays', gaOver.mismatch === true && gaOver.after.policyId === pkg.FEDEX_ID && gaOver.after.weightLb === 7);
   var packedGa = pkg.planRow({ itemId: '8010', sku: '6lb', listingStatus: 'Active', weightLb: 7, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID }, { hasCard: true, scaleLbs: 6, scaleOz: 0, weightLb: 7 });
@@ -4737,7 +4741,33 @@ section('REVISE PACKAGE');
   }, function(){});
   test('the daily eBay limit stops the job before a revise', called === 0 && limited.status === 'stopped-518' && pkg.canResume(limited, Date.parse('2026-12-10T07:00:00.000Z')).ok === false);
   var src = fs.readFileSync(serverFile, 'utf8');
+  var seven = pkg.planRow({ itemId: '8011', sku: '2574-C3', listingStatus: 'Active', weightLb: 7, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID }, { hasCard: true });
+  var sevenScaled = pkg.planRow({ itemId: '8012', sku: '2965-e2', listingStatus: 'Active', weightLb: 7, policyName: 'GA 6lbs or less' }, { hasCard: true, scaleLbs: 6, scaleOz: 0 });
+  test('7 lb on GA with no scale weight is check weight and is left out of select all', seven.checkWeight === true && seven.checked === false && pkg.includeInSelectAll(seven) === false && /Check weight/.test(seven.notes.join(' ')) && sevenScaled.checkWeight === false);
+  test('3099-B1 and 3100-B1 stay blocked rows when the read fails', (function(){
+    var failed = pkg.buildPlan([
+      { itemId: '8099', sku: '3099-B1', error: pkg.AUTH_SKIP_REASON },
+      { itemId: '8100', sku: '3100-B1', listingStatus: 'Active', weightLb: 2, policyName: 'Heavy Calculated' }
+    ]);
+    var a = failed.rows.filter(function(r){ return r.sku === '3099-B1'; })[0];
+    var b = failed.rows.filter(function(r){ return r.sku === '3100-B1'; })[0];
+    return a && a.blocked && a.group === 'blocked' && b && b.blocked && failed.skipped.length === 0;
+  })());
+  var skips = pkg.summarizeSkips([
+    { sku: '1', reason: pkg.AUTH_SKIP_REASON },
+    { sku: '2', reason: 'Not active (Completed).' }
+  ]);
+  test('skipped rows are counted by reason', skips.total === 2 && skips.auth === 1 && skips.inactive === 1 && skips.text === '2 skipped: 1 auth error, 1 not active.' && pkg.isHardExpiredMessage('Auth token is hard expired, User needs to generate a new token for this application.'));
   test('package revise uses ReviseFixedPriceItem and is linked for admins', src.indexOf("ebayTradingCall('ReviseFixedPriceItem', packageRevisePolicy.reviseXml(row)") > 0 && /link\('\/revise-package', 'Revise package'\)/.test(fs.readFileSync('./xrt-seller-ops.js', 'utf8')) && /href="\/revise-package"/.test(src));
+  test('OAuth trading calls use the IAF header and do not put that token in eBayAuthToken', has('function tradingAuthFor(') && has('X-EBAY-API-IAF-TOKEN') && has('hard expired') && has('<RequesterCredentials><eBayAuthToken>'));
+  (function(){
+    var fns = {};
+    eval(exFn('xmlEscape') + '\n' + exFn('tradingAuthFor') + '\nfns.auth = tradingAuthFor;');
+    var oauth = fns.auth('v^1.1#oauth-user-token');
+    var legacy = fns.auth('AgAAAA**legacy');
+    test('an OAuth token is not written into eBayAuthToken', oauth.oauth === true && oauth.headers['X-EBAY-API-IAF-TOKEN'] === 'v^1.1#oauth-user-token' && oauth.credentialsXml === '');
+    test('an Auth\'n\'Auth token stays in the request body', legacy.oauth === false && legacy.credentialsXml.indexOf('<eBayAuthToken>AgAAAA**legacy</eBayAuthToken>') > 0 && !legacy.headers['X-EBAY-API-IAF-TOKEN']);
+  })();
 })();
 
 section('SYNTAX CHECK');

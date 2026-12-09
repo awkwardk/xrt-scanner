@@ -56,6 +56,7 @@
     lab.appendChild(t);
     wrap.appendChild(lab);
     if(r.blocked) wrap.appendChild(el('div', { 'class': 'note bad' }, 'Blocked. This SKU is never changed from this page.'));
+    if(r.checkWeight) wrap.appendChild(el('div', { 'class': 'note' }, 'Check weight'));
     (r.notes || []).forEach(function(n){ wrap.appendChild(el('div', { 'class': 'note' }, n)); });
     wrap.appendChild(el('div', { 'class': 'note' }, r.why || ''));
     var pair = el('div', { 'class': 'pair' });
@@ -88,10 +89,17 @@
     else if(p && p.error) say(p.error, true);
     else if(p && p.status === 'ready'){
       var c = p.counts || {};
-      say((c.total || 0) + ' listings. ' + (c.mismatch || 0) + ' policy does not match the weight. ' + (c.blocked || 0) + ' blocked.');
+      var skip = p.skipSummary || {};
+      var line = (c.total || 0) + ' listings. ' + (c.mismatch || 0) + ' policy does not match the weight. ' + (c.blocked || 0) + ' blocked.';
+      if(c.checkWeight) line += ' ' + c.checkWeight + ' check weight, left out of Select all.';
+      if(skip.total) line += ' ' + (skip.text || (skip.total + ' skipped.'));
+      if(skip.auth) line += ' Reconnect eBay from the listings page, then preview again.';
+      say(line, !!skip.auth);
     }
     if(p && $('calls')) $('calls').textContent = 'eBay calls used today: ' + (state.tradingCalls == null ? '…' : state.tradingCalls);
     paintJob();
+    var selBtn = $('selectMismatch');
+    if(selBtn) selBtn.textContent = allMismatchSelected() ? 'Clear mismatched' : 'Select all mismatched';
     updateBar();
   }
   function paintJob(){
@@ -133,9 +141,22 @@
   $('previewNamed').addEventListener('click', function(){ preview({ scope: 'named', query: $('namedBox').value, reserve: parseInt($('reserve').value, 10) || 0 }); });
   $('filterMismatch').addEventListener('click', function(){ filter = 'mismatch'; paint(); });
   $('filterAll').addEventListener('click', function(){ filter = 'all'; paint(); });
+  function selectableMismatch(){
+    return rows().filter(function(r){ return r.mismatch && !r.blocked && !r.checkWeight; });
+  }
+  function allMismatchSelected(){
+    var list = selectableMismatch();
+    return list.length > 0 && list.every(function(r){ return !!picks[r.itemId]; });
+  }
   $('selectMismatch').addEventListener('click', function(){
-    rows().forEach(function(r){ picks[r.itemId] = !!(r.mismatch && !r.blocked); });
+    var turnOn = !allMismatchSelected();
+    rows().forEach(function(r){
+      if(r.blocked || r.checkWeight || !r.mismatch) return;
+      picks[r.itemId] = turnOn;
+    });
     filter = 'mismatch';
+    var btn = $('selectMismatch');
+    if(btn) btn.textContent = turnOn ? 'Clear mismatched' : 'Select all mismatched';
     paint();
   });
   $('who').addEventListener('input', updateBar);
