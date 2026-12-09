@@ -691,33 +691,39 @@ function shippingPolicyName(id){
   return 'GA 6lbs or less';
 }
 
-// ── VOICE INTAKE — DIMENSION-AWARE BOX SELECTION (stock box catalog + height cut-down) ──
-// selectBestBox() uses STOCK_BOXES above. It pads 1 inch per face at
-// BOX_PAD_LIGHT_MAX_OZ (6 lb) or less, and 2 inches per face above that, then
-// tries every orientation of the item in every box and cuts the height.
+// ── BOX SELECTION ──
+// Padding is 2 inches on EACH item dimension (1 inch per face), at every weight.
+// The old rule added 2 inches per face once the item was over 6 lb. A flat rack
+// unit then no longer fit lying down, and because only the catalog height could
+// be folded, the long side was stood up. A 3-inch-tall unit shipped about 22
+// inches tall.
+//
+// A saved box is grossly oversized when the folded package, compared
+// longest-side to longest-side with the item+2 package, has any side more than
+// BOX_OVERSIZE_SIDE_IN (6) inches longer, or a volume more than
+// BOX_OVERSIZE_VOLUME_RATIO (2) times the item+2 volume. Then the package is
+// the item's own size plus 2 inches on each dimension, not a stock box.
+// Returns null only when no item size was given. A size that fits nothing, or
+// only a grossly oversized box, still returns a package (item + 2in padding).
 var POLY_MAILER_SPEC = { box_name: 'Poly Mailer', length: 13, width: 10, height: 2, added_weight_oz: 3 };
-// rawWeightOz: raw scale reading in ounces. itemDims: {item_length, item_width, item_height} in
-// inches as spoken by the seller, or null/incomplete if nothing was spoken.
-// Returns { box_name, length, width, height, added_weight_oz }, or null when there isn't enough
-// information to pick a box (no dims spoken) or nothing in the catalog fits — the caller falls
-// back to calculateShippingTier's generic per-tier box either way; this never blocks the listing.
 function selectBestBox(rawWeightOz, itemDims){
+  var BOX_PAD_IN = 2;
+  var BOX_OVERSIZE_SIDE_IN = 6;
+  var BOX_OVERSIZE_VOLUME_RATIO = 2;
   rawWeightOz = parseFloat(rawWeightOz) || 0;
-  if(rawWeightOz > 0 && rawWeightOz < 12) return POLY_MAILER_SPEC;
+  if(rawWeightOz > 0 && rawWeightOz < 12){
+    return { box_name: POLY_MAILER_SPEC.box_name, length: POLY_MAILER_SPEC.length, width: POLY_MAILER_SPEC.width, height: POLY_MAILER_SPEC.height, added_weight_oz: POLY_MAILER_SPEC.added_weight_oz, path: 'poly', path_label: 'saved box Poly Mailer' };
+  }
 
   var iL = itemDims && parseFloat(itemDims.item_length);
   var iW = itemDims && parseFloat(itemDims.item_width);
   var iH = itemDims && parseFloat(itemDims.item_height);
-  if(!(iL > 0) || !(iW > 0) || !(iH > 0)) return null; // nothing spoken — caller falls back
+  if(!(iL > 0) || !(iW > 0) || !(iH > 0)) return null;
 
-  // One threshold. 6 lb or less gets 1 inch per face. Anything over 6 lb gets 2.
-  // A box has two faces on a side, so the inches are added twice per dimension.
-  var BOX_PAD_LIGHT_MAX_OZ = 96;
-  var bufferPerFace = rawWeightOz <= BOX_PAD_LIGHT_MAX_OZ ? 1 : 2;
-  var bufferTotal = bufferPerFace * 2;
-  var padded = [iL + bufferTotal, iW + bufferTotal, iH + bufferTotal];
-  // Every way to assign the three padded sides onto the box's length, width, and height.
-  // Turning the item is enough, so 18x18x24 and 24x18x18 do not both have to be stocked.
+  var padded = [iL + BOX_PAD_IN, iW + BOX_PAD_IN, iH + BOX_PAD_IN];
+  // Every way to assign the three padded sides onto a box orientation.
+  // The box itself is also turned: any stock side can be the open side that
+  // gets folded down. A flat unit stays flat.
   var orders = [[0,1,2],[1,0,2],[0,2,1],[2,0,1],[1,2,0],[2,1,0]];
 
   function dimText(n){
@@ -726,40 +732,65 @@ function selectBestBox(rawWeightOz, itemDims){
     if(s.indexOf('.') >= 0) s = s.replace(/0+$/, '').replace(/\.$/, '');
     return s;
   }
+  function addedOzFor(oz){
+    // Packaging allowance from the ITEM weight, same bands as calculateShippingTier.
+    // 6 lb or less stays +8 oz. Over 6 lb through 15 lb is +2 lb. Over 15 lb is +3 lb.
+    return oz <= 96 ? 8 : (oz <= 240 ? 32 : 48);
+  }
+  function tooBig(pkgL, pkgW, pkgH){
+    var p = [pkgL, pkgW, pkgH].sort(function(a, b){ return b - a; });
+    var item = padded.slice().sort(function(a, b){ return b - a; });
+    var side = (p[0] - item[0] > BOX_OVERSIZE_SIDE_IN) || (p[1] - item[1] > BOX_OVERSIZE_SIDE_IN) || (p[2] - item[2] > BOX_OVERSIZE_SIDE_IN);
+    var volP = p[0] * p[1] * p[2];
+    var volI = item[0] * item[1] * item[2];
+    return side || (volI > 0 && volP > volI * BOX_OVERSIZE_VOLUME_RATIO);
+  }
+  function itemPadPick(){
+    var addedOz = addedOzFor(rawWeightOz);
+    return {
+      box_name: dimText(padded[0]) + 'x' + dimText(padded[1]) + 'x' + dimText(padded[2]) + ' (item + 2in padding)',
+      length: padded[0], width: padded[1], height: padded[2],
+      added_weight_oz: addedOz, path: 'item_padding', path_label: 'item + 2in padding'
+    };
+  }
 
   var best = null;
   for(var bi = 0; bi < STOCK_BOXES.length; bi++){
     var box = STOCK_BOXES[bi];
-    for(var oi = 0; oi < orders.length; oi++){
-      var o = orders[oi];
-      var pl = padded[o[0]], pw = padded[o[1]], ph = padded[o[2]];
-      var heightSide = box.h;
-      var footOk = (box.l >= pl && box.w >= pw) || (box.w >= pl && box.l >= pw);
-      if(heightSide < ph || !footOk) continue;
-      var cutH = Math.ceil(ph);
-      var wasCut = heightSide > cutH;
-      var finalH = wasCut ? cutH : heightSide;
-      var pkgL = box.l;
-      var pkgW = box.w;
-      var pkgVol = pkgL * pkgW * finalH;
-      var stockVol = box.l * box.w * box.h;
-      var better = !best || pkgVol < best.pkgVol || (pkgVol === best.pkgVol && stockVol < best.stockVol);
-      if(better) best = { box: box, pkgL: pkgL, pkgW: pkgW, finalH: finalH, wasCut: wasCut, pkgVol: pkgVol, stockVol: stockVol };
+    var sides = [box.l, box.w, box.h];
+    for(var hi = 0; hi < 3; hi++){
+      var heightSide = sides[hi];
+      var f1 = sides[(hi + 1) % 3];
+      var f2 = sides[(hi + 2) % 3];
+      for(var oi = 0; oi < orders.length; oi++){
+        var o = orders[oi];
+        var pl = padded[o[0]], pw = padded[o[1]], ph = padded[o[2]];
+        var footOk = (f1 >= pl && f2 >= pw) || (f2 >= pl && f1 >= pw);
+        if(heightSide < ph || !footOk) continue;
+        var cutH = Math.ceil(ph);
+        var wasCut = heightSide > cutH;
+        var finalH = wasCut ? cutH : heightSide;
+        var pkgL, pkgW;
+        if((f1 === box.l && f2 === box.w) || (f1 === box.w && f2 === box.l)){ pkgL = box.l; pkgW = box.w; }
+        else if((f1 === box.l && f2 === box.h) || (f1 === box.h && f2 === box.l)){ pkgL = box.l; pkgW = box.h; }
+        else { pkgL = box.w; pkgW = box.h; }
+        var pkgVol = pkgL * pkgW * finalH;
+        var stockVol = box.l * box.w * box.h;
+        var better = !best || pkgVol < best.pkgVol || (pkgVol === best.pkgVol && stockVol < best.stockVol);
+        if(better) best = { box: box, pkgL: pkgL, pkgW: pkgW, finalH: finalH, wasCut: wasCut, pkgVol: pkgVol, stockVol: stockVol };
+      }
     }
   }
-  if(!best) return null; // too large for the stock catalog — caller falls back
 
-  // Label leads with the ACTUAL (cut-down) package dimensions — what really ships — with the stock
-  // box shown parenthetically for context, e.g. "22x13x12 (from 22x13x15)". Never the reverse: the
-  // stock height must never be the headline number once it has been cut down.
-  var boxName = dimText(best.pkgL) + 'x' + dimText(best.pkgW) + 'x' + dimText(best.finalH) + (best.wasCut ? (' (from ' + dimText(best.box.l) + 'x' + dimText(best.box.w) + 'x' + dimText(best.box.h) + ')') : '');
+  var addedOz = addedOzFor(rawWeightOz);
+  if(!best || tooBig(best.pkgL, best.pkgW, best.finalH)) return itemPadPick();
 
-  // Packaging allowance from the ITEM weight, same bands as calculateShippingTier.
-  // 6 lb or less stays +8 oz. Over 6 lb through 15 lb is +2 lb (was +1 lb). Over 15 lb is +3 lb (was +2 lb).
-  // The band is chosen before this allowance is added, so a 6 lb item does not pick up the FedEx pound.
-  var addedOz = rawWeightOz <= 96 ? 8 : (rawWeightOz <= 240 ? 32 : 48);
-
-  return { box_name: boxName, length: best.pkgL, width: best.pkgW, height: best.finalH, added_weight_oz: addedOz };
+  var stockName = dimText(best.box.l) + 'x' + dimText(best.box.w) + 'x' + dimText(best.box.h);
+  var boxName = dimText(best.pkgL) + 'x' + dimText(best.pkgW) + 'x' + dimText(best.finalH) + (best.wasCut ? (' (from ' + stockName + ')') : '');
+  return {
+    box_name: boxName, length: best.pkgL, width: best.pkgW, height: best.finalH,
+    added_weight_oz: addedOz, path: 'stock', path_label: 'saved box ' + stockName
+  };
 }
 
 // The weight-band box in calculateShippingTier (a 2 lb item and a 6 lb item
@@ -822,7 +853,78 @@ function applyMeasuredBox(tier, dims){
   tier.finalOz = finalOzTotal % 16;
   tier.boxSize = pick.length + 'x' + pick.width + 'x' + pick.height;
   tier.measured_box = true;
+  tier.box_pick_path = pick.path || '';
+  tier.box_pick_label = pick.path_label || '';
+  tier.selected_box = pick.box_name || '';
   return pick;
+}
+function rememberBoxPick(listing, meta, tier, pick){
+  if(!pick) return;
+  var triple = pick.length + 'x' + pick.width + 'x' + pick.height;
+  if(listing){
+    listing.box_dimensions = triple;
+    listing.package_dimensions = triple;
+    listing.package_length = pick.length;
+    listing.package_width = pick.width;
+    listing.package_height = pick.height;
+    listing.selected_box = pick.box_name || triple;
+    listing.box_pick_path = pick.path || '';
+    listing.box_pick_label = pick.path_label || '';
+  }
+  if(meta){
+    meta.selected_box = pick.box_name || triple;
+    meta.package_length = pick.length;
+    meta.package_width = pick.width;
+    meta.package_height = pick.height;
+    meta.box_pick_path = pick.path || '';
+    meta.box_pick_label = pick.path_label || '';
+    if(meta.shipping_tier){
+      meta.shipping_tier.boxSize = triple;
+      meta.shipping_tier.box_pick_path = pick.path || '';
+      meta.shipping_tier.box_pick_label = pick.path_label || '';
+      meta.shipping_tier.selected_box = pick.box_name || '';
+    }
+  }
+  if(tier){
+    tier.boxSize = triple;
+    tier.box_pick_path = pick.path || '';
+    tier.box_pick_label = pick.path_label || '';
+    tier.selected_box = pick.box_name || '';
+    tier.measured_box = true;
+  }
+}
+function boxEditBlocked(record, sku){
+  var names = [String(sku || ''), String(record && record.sku || ''), String(record && record.listing && record.listing.custom_sku || '')];
+  return names.indexOf('3099-B1') >= 0 || names.indexOf('3100-B1') >= 0;
+}
+// Recompute the box from the item size already stored on the draft.
+// An Actual Pkg weight saved by hand is left as-is. This does not run on its own.
+function recalculateDraftBox(record){
+  record = ensureEnteredMeasure(record || {});
+  if(boxEditBlocked(record, record.sku)){
+    return { ok: false, kept: 'protected', message: 'That SKU is left alone. The box was not changed.' };
+  }
+  var mp = record.manual_package;
+  if(mp && ((parseFloat(mp.lbs) || 0) > 0 || (parseFloat(mp.oz) || 0) > 0)){
+    return { ok: false, kept: 'manual', path_label: 'Actual Pkg (saved by hand)', message: 'Actual Pkg is saved by hand. The box was not changed.' };
+  }
+  var L = parseFloat(record.entered_length) || 0;
+  var W = parseFloat(record.entered_width) || 0;
+  var H = parseFloat(record.entered_height) || 0;
+  if(!(L > 0 && W > 0 && H > 0)){
+    return { ok: false, message: 'No item size on this draft, so the box was not changed.' };
+  }
+  var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || null;
+  var raw = 0;
+  if(tier) raw = (parseFloat(tier.rawLbs) || 0) * 16 + (parseFloat(tier.rawOz) || 0);
+  else raw = (parseFloat(record.scale_lbs) || 0) * 16 + (parseFloat(record.scale_oz) || 0);
+  var pick = selectBestBox(raw, { item_length: L, item_width: W, item_height: H });
+  if(!pick) return { ok: false, message: 'Could not choose a box.' };
+  record.listing = record.listing || {};
+  record.meta = record.meta || {};
+  rememberBoxPick(record.listing, record.meta, tier, pick);
+  if(record.shipping_tier && record.shipping_tier !== tier) rememberBoxPick(null, null, record.shipping_tier, pick);
+  return { ok: true, pick: pick };
 }
 function listingPhotosFromIntake(count){
   var n = parseInt(count, 10) || 0;
@@ -4155,6 +4257,17 @@ function boxUsedLabel(record){
   if(listing.box_dimensions) return String(listing.box_dimensions);
   return '';
 }
+function boxPathLabel(record){
+  record = record || {};
+  if(typeof effectivePackage === 'function'){
+    var pkg = effectivePackage(record);
+    if(pkg && pkg.manual) return 'Actual Pkg (saved by hand)';
+  }
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var tier = record.shipping_tier || meta.shipping_tier || {};
+  return listing.box_pick_label || meta.box_pick_label || tier.box_pick_label || '';
+}
 function formatEnteredLine(record){
   ensureEnteredMeasure(record);
   var dims = (parseFloat(record.entered_length) > 0 && parseFloat(record.entered_width) > 0 && parseFloat(record.entered_height) > 0)
@@ -4166,7 +4279,8 @@ function formatEnteredLine(record){
   else if(dims || wt) reese = dims || wt;
   var scale = formatEnteredWeight(record.scale_lbs, record.scale_oz) || 'not entered';
   var box = boxUsedLabel(record) || 'not entered';
-  return 'Reese entered: ' + reese + ' | Scale: ' + scale + ' | Box used: ' + box;
+  var pathLabel = boxPathLabel(record);
+  return 'Reese entered: ' + reese + ' | Scale: ' + scale + ' | Box used: ' + box + (pathLabel ? (' | Pick: ' + pathLabel) : '');
 }
 function escHtml(s){
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -4199,10 +4313,23 @@ function packageFitWarning(record){
 function packageFitWarningHtml(record){
   var text = packageFitWarning(record);
   if(!text) return '';
-  return '<div style="flex:1 0 100%;background:#fff3e0;border:1px solid #ef6c00;color:#e65100;padding:10px 12px;border-radius:8px;font-size:16px;line-height:1.45;overflow-wrap:anywhere;">' + escHtml(text) + '</div>';
+  var skuStr = String((record && record.sku) || '');
+  return '<div id="boxwarn_' + skuStr + '" style="flex:1 0 100%;background:#fff3e0;border:1px solid #ef6c00;color:#e65100;padding:10px 12px;border-radius:8px;font-size:16px;line-height:1.45;overflow-wrap:anywhere;">' + escHtml(text) + '</div>';
 }
 function enteredMeasureHtml(record){
-  return '<div style="flex:1 0 100%;font-size:16px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word;">' + escHtml(formatEnteredLine(record)) + '</div>';
+  var skuStr = String((record && record.sku) || '');
+  return '<div id="enteredline_' + skuStr + '" style="flex:1 0 100%;font-size:16px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word;">' + escHtml(formatEnteredLine(record)) + '</div>';
+}
+function boxPathHtml(record, skuStr){
+  var label = boxPathLabel(record) || '(not chosen yet)';
+  return '<span id="boxpath_' + skuStr + '" style="flex:1 0 100%;font-size:16px;line-height:1.45;overflow-wrap:anywhere;">Pick: ' + escHtml(label) + '</span>';
+}
+function recalculateBoxButtonHtml(skuStr){
+  return '<div style="width:100%;flex:1 0 100%;margin-top:8px;">'
+    + '<div style="font-size:16px;line-height:1.4;margin-bottom:6px;overflow-wrap:anywhere;">Recalculate box from the item size. Optional. Does not replace an Actual Pkg saved by hand, and does not run by itself.</div>'
+    + '<button id="rebox_' + skuStr + '" type="button" onclick="rebox(\'' + skuStr + '\')" style="display:block;width:100%;max-width:100%;box-sizing:border-box;padding:12px 14px;border:none;border-radius:8px;cursor:pointer;font-size:16px;font-weight:bold;background:#455a64;color:#fff;">Recalculate box</button>'
+    + '<span id="reboxmsg_' + skuStr + '" style="display:block;font-weight:bold;font-size:16px;margin-top:6px;overflow-wrap:anywhere;"></span>'
+    + '</div>';
 }
 var USUAL_ELECTRONICS_CONDITIONS = ['1000', '1500', '3000', '7000'];
 function categoryIdOf(record){
@@ -4849,25 +4976,29 @@ function assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo
     v.item_height = spokenSize.height;
   }
 
-  // Dimension-aware box selection (Error [87]-style shipping-cost prevention): when the seller
-  // SPOKE the item's dimensions in Step 1, pick a real stock box and cut its height down instead
-  // of using calculateShippingTier's generic per-tier box. boxPick is null (no override) whenever
-  // no dimensions were spoken or nothing in the catalog fits — the tier's own box/weight stand as-is.
+  // A measured size picks the box even when the scale read was rejected and there
+  // is no shipping tier. No size leaves the weight-band box, if a tier exists.
   var shipInfo, boxPick = null;
+  var rawTotalOz = tier ? ((tier.rawLbs * 16) + tier.rawOz) : 0;
+  boxPick = selectBestBox(rawTotalOz, v);
+  if(tier && boxPick){
+    var finalOzTotal = rawTotalOz + boxPick.added_weight_oz;
+    tier.finalLbs = Math.floor(finalOzTotal / 16);
+    tier.finalOz = finalOzTotal % 16;
+    tier.boxSize = boxPick.length + 'x' + boxPick.width + 'x' + boxPick.height; // clean — buildAddItemXml splits this on 'x'
+    tier.box_pick_path = boxPick.path || '';
+    tier.box_pick_label = boxPick.path_label || '';
+  }
   if(tier){
-    var rawTotalOz = (tier.rawLbs * 16) + tier.rawOz;
-    boxPick = selectBestBox(rawTotalOz, v);
-    if(boxPick){
-      var finalOzTotal = rawTotalOz + boxPick.added_weight_oz;
-      tier.finalLbs = Math.floor(finalOzTotal / 16);
-      tier.finalOz = finalOzTotal % 16;
-      tier.boxSize = boxPick.length + 'x' + boxPick.width + 'x' + boxPick.height; // clean — buildAddItemXml splits this on 'x'
-    }
     shipInfo = { shipping_policy: shippingPolicyName(tier.shippingPolicyId), shipping_profile_id: String(tier.shippingPolicyId),
                  listed_weight: tier.finalLbs, listed_weight_unit: 'lbs', box_dimensions: tier.boxSize,
                  polymailer: !!(boxPick && boxPick.box_name === 'Poly Mailer') };
   } else {
     shipInfo = calcShipping(null, null, {});
+    if(boxPick){
+      shipInfo.box_dimensions = boxPick.length + 'x' + boxPick.width + 'x' + boxPick.height;
+      shipInfo.polymailer = boxPick.box_name === 'Poly Mailer';
+    }
   }
 
   var specifics = (aiData.item_specifics && typeof aiData.item_specifics === 'object' && !Array.isArray(aiData.item_specifics)) ? aiData.item_specifics : {};
@@ -4931,7 +5062,9 @@ function assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo
     package_width: boxPick ? boxPick.width : null,
     package_height: boxPick ? boxPick.height : null,
     selected_box: boxPick ? boxPick.box_name : null,
-    shipping_weight: boxPick ? ((tier.rawLbs * 16) + tier.rawOz + boxPick.added_weight_oz) : null,
+    box_pick_path: boxPick ? (boxPick.path || '') : '',
+    box_pick_label: boxPick ? (boxPick.path_label || '') : '',
+    shipping_weight: (boxPick && tier) ? ((tier.rawLbs * 16) + tier.rawOz + boxPick.added_weight_oz) : null,
     package_dimensions: boxPick ? (boxPick.length + 'x' + boxPick.width + 'x' + boxPick.height) : null,
     // category_id/primary_category_id are resolved to a real eBay LEAF category by the
     // orchestrator (resolveLeafCategoryFromTitle) right after this record is built — 0 here
@@ -4957,11 +5090,13 @@ function assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo
     package_length: boxPick ? boxPick.length : null,
     package_width: boxPick ? boxPick.width : null,
     package_height: boxPick ? boxPick.height : null,
-    selected_box: boxPick ? boxPick.box_name : null
+    selected_box: boxPick ? boxPick.box_name : null,
+    box_pick_path: boxPick ? (boxPick.path || '') : '',
+    box_pick_label: boxPick ? (boxPick.path_label || '') : ''
   };
 
-  // Spoken or typed size and weight, kept beside the scale reading. The box above
-  // still comes from selectBestBox and the scale tier — these fields do not feed it.
+  // Spoken or typed size, kept beside the scale reading. selectBestBox already
+  // read this same text above when the vision step had no measurements.
   var spokenMeasure = (typeof parseEnteredMeasure === 'function') ? parseEnteredMeasure(transcript || '') : null;
   if(spokenMeasure){
     meta.entered_length = spokenMeasure.length;
@@ -7084,6 +7219,40 @@ const server = http.createServer(function(req, res) {
   // record.shipping_tier, so the automatic path stays intact underneath and
   // clearing this override restores it. buildAddItemXml reads record.manual_package
   // ahead of the tier. Send all fields blank/0 to clear.
+  if(req.method==='POST' && /^\/api\/listings\/\d+\/recalculate-box$/.test(req.url.split('?')[0])){
+    var rbSku = req.url.split('?')[0].split('/')[3];
+    withListingLock(rbSku, res, function(){
+      var rbDir = path.join(DATA_DIR, 'items', String(rbSku));
+      var rbLp = path.join(rbDir, 'listing.json');
+      if(!fs.existsSync(rbLp)){ sendJSON(res, 404, { success:false, wrote:false, error:'Listing not found for SKU ' + rbSku }); return; }
+      var rbRec;
+      try { rbRec = JSON.parse(fs.readFileSync(rbLp, 'utf8')); }
+      catch(e){ sendJSON(res, 500, { success:false, wrote:false, error:'Bad listing.json' }); return; }
+      if(boxEditBlocked(rbRec, rbSku)){
+        sendJSON(res, 200, { success:false, wrote:false, kept:'protected', message:'That SKU is left alone. The box was not changed.' });
+        return;
+      }
+      var rbResult = recalculateDraftBox(rbRec);
+      if(!rbResult.ok){
+        sendJSON(res, 200, { success:false, wrote:false, kept: rbResult.kept || '', message: rbResult.message, box_pick_label: rbResult.path_label || '' });
+        return;
+      }
+      try { fs.writeFileSync(rbLp, JSON.stringify(rbRec, null, 2)); }
+      catch(e){ sendJSON(res, 500, { success:false, wrote:false, error:'Write failed' }); return; }
+      try { loadListings(); } catch(e){}
+      var rbPick = rbResult.pick;
+      console.log('[BOX] SKU ' + rbSku + ' recalculated by hand: ' + rbPick.length + 'x' + rbPick.width + 'x' + rbPick.height + ' | ' + rbPick.path_label);
+      sendJSON(res, 200, {
+        success:true, wrote:true,
+        box_dimensions: rbPick.length + 'x' + rbPick.width + 'x' + rbPick.height,
+        box_pick_label: rbPick.path_label || '',
+        box_pick_path: rbPick.path || '',
+        selected_box: rbPick.box_name || ''
+      });
+    });
+    return;
+  }
+
   if(req.method==='POST' && req.url==='/api/set-package'){
     parseBody(req, function(err, parsed){
       if(err || !parsed || !parsed.sku){ sendJSON(res,400,{success:false, error:'Bad request'}); return; }
@@ -9968,6 +10137,10 @@ function processItem(item, callback) {
     } else {
       shipInfo = calcShipping(meta.weightOz, meta.dimensions, {});
     }
+    if(meta.box_pick){
+      shipInfo.box_dimensions = meta.box_pick.length + 'x' + meta.box_pick.width + 'x' + meta.box_pick.height;
+      shipInfo.polymailer = meta.box_pick.box_name === 'Poly Mailer';
+    }
 
     // Output photo ordering (Features 1 & 3): main first, testing photo at position 2,
     // remaining details after, weight photo excluded entirely.
@@ -10127,6 +10300,19 @@ function processItem(item, callback) {
       listing.listed_weight_unit = shipInfo.listed_weight_unit;
       listing.box_dimensions = shipInfo.box_dimensions;
       listing.polymailer = !!shipInfo.polymailer;
+      if(meta.box_pick){
+        listing.selected_box = meta.box_pick.box_name;
+        listing.box_pick_path = meta.box_pick.path || '';
+        listing.box_pick_label = meta.box_pick.path_label || '';
+        listing.package_length = meta.box_pick.length;
+        listing.package_width = meta.box_pick.width;
+        listing.package_height = meta.box_pick.height;
+        listing.package_dimensions = shipInfo.box_dimensions;
+        meta.box_pick_path = meta.box_pick.path || '';
+        meta.box_pick_label = meta.box_pick.path_label || '';
+        meta.selected_box = meta.box_pick.box_name;
+        delete meta.box_pick;
+      }
       listing.category_id = parseInt(listing.category_id, 10) || 0;
       if(confirmedCategoryId){ listing.category_id = confirmedCategoryId; } // confirmed eBay category wins
       // eBay item specifics (Feature: auto-population) — ensure a plain object
@@ -10363,9 +10549,13 @@ function processItem(item, callback) {
       meta.scale_warning = false;
       extractedWeight = meta.weight;
     }
+    var measuredPick = null;
     if(meta.shipping_tier){
-      applyMeasuredBox(meta.shipping_tier, { length: meta.entered_length, width: meta.entered_width, height: meta.entered_height });
+      measuredPick = applyMeasuredBox(meta.shipping_tier, { length: meta.entered_length, width: meta.entered_width, height: meta.entered_height });
+    } else if((parseFloat(meta.entered_length) > 0) && (parseFloat(meta.entered_width) > 0) && (parseFloat(meta.entered_height) > 0)){
+      measuredPick = selectBestBox(0, { item_length: meta.entered_length, item_width: meta.entered_width, item_height: meta.entered_height });
     }
+    meta.box_pick = measuredPick;
     runIdentify();
   });
 }
@@ -11965,6 +12155,8 @@ function buildDualCardHtml(r, i, colors, ebayStat){
     + shipCellHtml(eff, skuStr)
     + pkgCellHtml(eff, skuStr)
     + '<span><b>Box:</b> <span id="dim_' + skuStr + '" data-sku="' + skuStr + '" onclick="editDims(this)" title="Click to edit dimensions (LxWxH inches)" style="cursor:pointer;color:#1565c0;border-bottom:1px dashed #1565c0;">' + (eff.boxSize || '(set)') + '</span> <span id="dimmsg_' + skuStr + '" style="font-weight:bold;"></span></span>'
+    + boxPathHtml(r, skuStr)
+    + recalculateBoxButtonHtml(skuStr)
     + enteredMeasureHtml(r)
     + packageFitWarningHtml(r)
     + '<span style="display:inline-flex;align-items:center;gap:6px;"><label for="qty_' + skuStr + '"><b>Qty:</b></label><input id="qty_' + skuStr + '" type="number" min="1" max="99" value="' + quantity + '" style="width:56px;padding:4px 6px;border:1px solid #bbb;border-radius:4px;font-size:12.5px;"><button onclick="saveQty(\'' + skuStr + '\')" style="padding:4px 10px;border:none;border-radius:4px;cursor:pointer;font-size:12px;font-weight:bold;background:#455a64;color:#fff;">Save</button><span id="qtymsg_' + skuStr + '" style="font-size:12px;"></span></span>'
@@ -12347,6 +12539,8 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
       +pkgCellHtml(eff,skuStr)
       +(!wtier&&listing.listed_weight!=null?'<span><b>Listed Wt:</b> '+listing.listed_weight+' '+(listing.listed_weight_unit||'oz')+'</span>':'')
       +'<span><b>Box:</b> <span id="dim_'+skuStr+'" data-sku="'+skuStr+'" onclick="editDims(this)" title="Click to edit dimensions (LxWxH inches)" style="cursor:pointer;color:#1565c0;border-bottom:1px dashed #1565c0;">'+(eff.boxSize||'(set)')+'</span> <span id="dimmsg_'+skuStr+'" style="font-weight:bold;"></span></span>'
+      +boxPathHtml(r, skuStr)
+      +recalculateBoxButtonHtml(skuStr)
       +enteredMeasureHtml(r)
       +packageFitWarningHtml(r)
       +perUnitTotal
@@ -12428,7 +12622,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function retryListing(sku){fetch("/api/retry-listing",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:sku})}).then(function(){loadQueue();});}'
     +'var pkgChain={};function enqueuePkg(sku,job){var key=String(sku);var prev=pkgChain[key]||Promise.resolve();var run=prev.then(function(){return new Promise(function(done){try{job(done);}catch(e){done();}});},function(){return new Promise(function(done){try{job(done);}catch(e){done();}});});pkgChain[key]=run.then(function(){},function(){});}'
 +'function saveWeight(sku){var lb=document.getElementById("wtlb_"+sku);var oz=document.getElementById("wtoz_"+sku);var msg=document.getElementById("wtmsg_"+sku);var L=lb?parseInt(lb.value,10):0;if(isNaN(L))L=0;var O=oz?parseFloat(oz.value):0;if(isNaN(O))O=0;if(L<0||O<0||(L===0&&O===0)){if(msg){msg.style.color="#c62828";msg.textContent="Enter lb and/or oz";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/set-weight",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:parseInt(sku,10),lbs:L,oz:O})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713 Packed: "+d.final_lbs+"lb "+d.final_oz+"oz | Box: "+d.box_size;}setTimeout(function(){location.reload();},1200);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
-    +'function applyPkgLabels(sku,d){var sp=document.getElementById("ship_"+sku);if(sp&&d.shipping_policy){sp.textContent=d.shipping_policy;if(d.manual){var mk=document.createElement("span");mk.style.color="#2e7d32";mk.style.fontWeight="bold";mk.textContent=" (actual pkg)";sp.appendChild(mk);}}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions){dm.textContent=d.box_dimensions;}var pk=document.getElementById("mppkg_"+sku);if(pk){if(d.manual){pk.innerHTML="&#128230; Actual Pkg: "+d.pkg_label;pk.style.display="";}else{pk.style.display="none";}}}function savePackage(sku){var g=function(id){var e=document.getElementById(id+"_"+sku);return e?e.value:"";};var msg=document.getElementById("mpmsg_"+sku);var body={sku:parseInt(sku,10),lbs:g("mplb"),oz:g("mpoz"),length:g("mpl"),width:g("mpw"),height:g("mph")};var neg=["lbs","oz","length","width","height"].some(function(k){var v=parseFloat(body[k]);return !isNaN(v)&&v<0;});if(neg){if(msg){msg.style.color="#c62828";msg.textContent="Values must be positive";}return;}if(msg){msg.style.color="#555";msg.textContent="Saving...";}enqueuePkg(sku,function(finish){fetch("/api/set-package",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(res){var d=res.d||{};if(res.ok&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent=d.manual_package?"\\u2713 Saved":"Cleared - automatic padding restored";}applyPkgLabels(sku,d);setTimeout(function(){location.reload();},1000);}else{if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"Save failed";}}finish();}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}finish();});});}'
+    +'function applyPkgLabels(sku,d){var sp=document.getElementById("ship_"+sku);if(sp&&d.shipping_policy){sp.textContent=d.shipping_policy;if(d.manual){var mk=document.createElement("span");mk.style.color="#2e7d32";mk.style.fontWeight="bold";mk.textContent=" (actual pkg)";sp.appendChild(mk);}}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions){dm.textContent=d.box_dimensions;}var pk=document.getElementById("mppkg_"+sku);if(pk){if(d.manual){pk.innerHTML="&#128230; Actual Pkg: "+d.pkg_label;pk.style.display="";}else{pk.style.display="none";}}}function rebox(sku){var msg=document.getElementById("reboxmsg_"+sku);if(msg){msg.style.color="#555";msg.textContent="Checking the item size...";}fetch("/api/listings/"+sku+"/recalculate-box",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(!d||d.success!==true){if(msg){msg.style.color=(d&&d.kept==="manual")?"#2e7d32":"#c62828";msg.textContent=(d&&(d.message||d.error))||"Could not recalculate";}return;}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions)dm.textContent=d.box_dimensions;var bp=document.getElementById("boxpath_"+sku);if(bp)bp.textContent="Pick: "+(d.box_pick_label||"");var wt=document.getElementById("wt_"+sku);if(wt&&d.box_dimensions){var tx=wt.textContent||"";var bar=tx.lastIndexOf("|");if(bar>=0)wt.textContent=tx.slice(0,bar+1)+" "+d.box_dimensions;}var ent=document.getElementById("enteredline_"+sku);if(ent&&d.box_dimensions){var et=ent.textContent||"";et=et.replace(/Box used: [^|]*/, "Box used: "+d.box_dimensions+" ");et=et.replace(/\s*\|\s*Pick:.*$/, "");if(d.box_pick_label)et=et.replace(/\s+$/,"")+" | Pick: "+d.box_pick_label;ent.textContent=et;}var warn=document.getElementById("boxwarn_"+sku);if(warn)warn.style.display="none";if(msg){msg.style.color="#2e7d32";msg.textContent="Box updated. Nothing was sent to eBay.";}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}function savePackage(sku){var g=function(id){var e=document.getElementById(id+"_"+sku);return e?e.value:"";};var msg=document.getElementById("mpmsg_"+sku);var body={sku:parseInt(sku,10),lbs:g("mplb"),oz:g("mpoz"),length:g("mpl"),width:g("mpw"),height:g("mph")};var neg=["lbs","oz","length","width","height"].some(function(k){var v=parseFloat(body[k]);return !isNaN(v)&&v<0;});if(neg){if(msg){msg.style.color="#c62828";msg.textContent="Values must be positive";}return;}if(msg){msg.style.color="#555";msg.textContent="Saving...";}enqueuePkg(sku,function(finish){fetch("/api/set-package",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(res){var d=res.d||{};if(res.ok&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent=d.manual_package?"\\u2713 Saved":"Cleared - automatic padding restored";}applyPkgLabels(sku,d);setTimeout(function(){location.reload();},1000);}else{if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"Save failed";}}finish();}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}finish();});});}'
     +'function clearPackage(sku){["mplb","mpoz","mpl","mpw","mph"].forEach(function(p){var e=document.getElementById(p+"_"+sku);if(e)e.value="";});savePackage(sku);}'
     +'function repairPhotos(){var pin=prompt("Kendall PIN. This uploads stored photos onto recent eBay listings. It does not change price or title.");if(!pin)return;fetch("/api/repair-photos",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,apply:true})}).then(function(r){return r.json();}).then(function(d){var lines=(d.results||[]).map(function(row){return "SKU "+row.sku+": "+(row.photosOnDisk?row.photosOnDisk.length:0)+" on disk, uploaded "+(row.uploaded||0)+", "+(row.revised?"revised":(row.error||row.note||"not revised"));});alert(lines.join("\\n")||d.error||"Done");}).catch(function(){alert("Could not repair photos");});}'
     +'function saveOfferPct(sku){var el=document.getElementById("bopct_"+sku);if(!el)return;var raw=String(el.value||"").trim();var body={best_offer_pct:raw===""?null:parseFloat(raw)};fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){el.style.borderColor=(d&&d.success)?"#2e7d32":"#c62828";}).catch(function(){el.style.borderColor="#c62828";});}'
