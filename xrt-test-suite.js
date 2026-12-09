@@ -3977,6 +3977,34 @@ section('PACKAGE AUDIT AND SAVED BOX');
       meta: {}
     };
     test('a box far larger than the item is warned on the card', /much bigger/.test(box.warn(flagged)) && /1 cubic foot/.test(box.warn(flagged)));
+    var peaveyAuto = {
+      sku: 3181,
+      entered_length: 19, entered_width: 16, entered_height: 4,
+      scale_lbs: 28, scale_oz: 0,
+      listing: { box_dimensions: '24x20x9' },
+      shipping_tier: { rawLbs: 28, rawOz: 0, finalLbs: 31, finalOz: 0, boxSize: '24x20x9', shippingPolicyId: 272360974015 },
+      meta: {}
+    };
+    var peaveyHand = {
+      sku: 3181,
+      entered_length: 19, entered_width: 16, entered_height: 4,
+      scale_lbs: 28, scale_oz: 0,
+      manual_package: { lbs: 28, oz: 0, length: 24, width: 20, height: 9 },
+      listing: { box_dimensions: '24x18x18' },
+      shipping_tier: peaveyAuto.shipping_tier,
+      meta: {}
+    };
+    test('an automatic 24x20x9 on a 19x16x4 item still warns that the box is much bigger', /much bigger/.test(box.warn(peaveyAuto)) && /24x20x9/.test(box.warn(peaveyAuto)));
+    test('a hand-saved Actual Pkg 24x20x9 does not show the oversized-box warning', box.warn(peaveyHand).indexOf('much bigger') < 0);
+    var heavyHand = {
+      entered_length: 4, entered_width: 4, entered_height: 4,
+      scale_lbs: 4, scale_oz: 0,
+      manual_package: { lbs: 4, oz: 0, length: 24, width: 20, height: 20 },
+      listing: {},
+      shipping_tier: { rawLbs: 4, rawOz: 0, finalLbs: 5, finalOz: 0, boxSize: '12x8x8', shippingPolicyId: 272423749015 },
+      meta: {}
+    };
+    test('a hand-saved box still gets the dimensional-weight warning', /1 cubic foot/.test(box.warn(heavyHand)) && box.warn(heavyHand).indexOf('much bigger') < 0);
   } catch(e){
     test('package resolver functional eval', false);
     console.log('    ERROR:', e.message);

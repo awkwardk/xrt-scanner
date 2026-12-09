@@ -4315,7 +4315,9 @@ function packageFitWarning(record){
   var iH = parseFloat(record.entered_height) || 0;
   var itemVol = (iL > 0 && iW > 0 && iH > 0) ? iL * iW * iH : 0;
   var boxVol = (pkg.length > 0 && pkg.width > 0 && pkg.height > 0) ? pkg.length * pkg.width * pkg.height : 0;
-  if(itemVol > 0 && boxVol > itemVol * 3){
+  // A hand-saved Actual Pkg box is Kendall's choice. The oversized-box note is
+  // only for a box the app picked. The dimensional-weight note below still runs.
+  if(!pkg.boxManual && itemVol > 0 && boxVol > itemVol * 3){
     notes.push('Box ' + pkg.boxSize + ' is much bigger than the item (' + formatBoxTriple(iL, iW, iH) + '). Check it before listing.');
   }
   var actual = 0;
