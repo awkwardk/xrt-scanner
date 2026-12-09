@@ -3272,7 +3272,7 @@ function packageReviseStateView(){
     view.preview = {
       id: p.id, status: p.status, scope: p.scope, total: p.total, done: p.done,
       builtAt: p.builtAt, error: p.error || '', resetAt: p.resetAt || '', counts: p.counts || null,
-      skipped: p.skipped || [], rows: p.rows || []
+      skipSummary: p.skipSummary || null, skipped: p.skipped || [], rows: p.rows || []
     };
   }
   view.job = packageReviseJobView(packageReviseState.job);
@@ -3310,11 +3310,14 @@ function startPackageRevisePreview(ids, opts, callback){
       callback(null, { started: true, total: ids.length, toRead: needRead.length });
       var lives = [];
       var i = 0;
+      var refreshedAfterHardExpire = false;
+      var known = opts.known || {};
       function finish(status, errText, resetAt){
         var plan = packageRevisePolicy.buildPlan(lives, packageReviseAppFor);
         preview.rows = plan.rows;
         preview.skipped = plan.skipped.concat(opts.missing ? opts.missing.map(function(t){ return { itemId: '', sku: t, reason: 'Not found in the active listings.' }; }) : []);
         preview.counts = plan.counts;
+        preview.skipSummary = packageRevisePolicy.summarizeSkips(preview.skipped);
         preview.status = status;
         preview.error = errText || '';
         preview.resetAt = resetAt || '';
@@ -3322,30 +3325,62 @@ function startPackageRevisePreview(ids, opts, callback){
         try { fs.writeFileSync(PACKAGE_REVISE_LIVE, JSON.stringify(cache)); } catch(e){}
         savePackageReviseState();
         packageReviseBusy = false;
-        console.log('[PACKAGE] preview ' + status + ': ' + lives.length + ' read, ' + plan.rows.filter(function(r){ return r.mismatch; }).length + ' mismatched');
+        console.log('[PACKAGE] preview ' + status + ': ' + lives.length + ' read, ' + plan.rows.filter(function(r){ return r.mismatch; }).length + ' mismatched, ' + preview.skipped.length + ' skipped');
       }
-      function next(){
-        if(i >= ids.length){ finish('ready'); return; }
-        var id = ids[i++];
-        var hit = cache[id];
-        if(!opts.refresh && hit && (Date.now() - (hit.at || 0)) <= PACKAGE_REVISE_CACHE_MS && hit.live){
-          lives.push(hit.live); preview.done += 1; setImmediate(next); return;
-        }
-        ebayTradingCall('GetItem', conditionPolicy.getItemReadXml({ itemId: id }), token, function(err, status, body){
+      function remember(id, live){
+        var meta = known[id] || {};
+        if(!live.sku && meta.sku) live.sku = meta.sku;
+        if(!live.title && meta.title) live.title = meta.title;
+        if(!live.itemId) live.itemId = id;
+        preview.done += 1;
+        if(!live.error) cache[id] = { at: Date.now(), live: live };
+        lives.push(live);
+        if(preview.done % 10 === 0) savePackageReviseState();
+        setTimeout(next, packageRevisePolicy.READ_PACE_MS);
+      }
+      function readItem(id, tokenToUse, isRetry){
+        ebayTradingCall('GetItem', conditionPolicy.getItemReadXml({ itemId: id }), tokenToUse, function(err, status, body){
           var limit = tradingUsage.asLimit(err, body);
           if(limit){
             preview.done = i - 1;
             finish('stopped-518', tradingUsage.LIMIT_TEXT, limit.resetAt || '');
             return;
           }
+          if(packageRevisePolicy.isHardExpiredMessage(body) && !isRetry && !refreshedAfterHardExpire){
+            refreshedAfterHardExpire = true;
+            console.log('[PACKAGE] GetItem ' + id + ' returned a hard-expired token. Refreshing the OAuth token once and retrying.');
+            refreshEbayToken(function(rErr, newToken){
+              if(rErr || !newToken){
+                remember(id, { itemId: id, error: packageRevisePolicy.AUTH_SKIP_REASON });
+                return;
+              }
+              readItem(id, newToken, true);
+            });
+            return;
+          }
           var live = packageRevisePolicy.parseLiveXml(body);
-          if(!live.itemId) live.itemId = id;
-          if(err && !live.error) live.error = err.message;
-          preview.done += 1;
-          if(!live.error) cache[id] = { at: Date.now(), live: live };
-          lives.push(live);
-          if(preview.done % 10 === 0) savePackageReviseState();
-          setTimeout(next, packageRevisePolicy.READ_PACE_MS);
+          if(packageRevisePolicy.isHardExpiredMessage(body) || packageRevisePolicy.isHardExpiredMessage(live.error)){
+            live.error = packageRevisePolicy.AUTH_SKIP_REASON;
+          } else if(err && !live.error){
+            live.error = err.message;
+          }
+          remember(id, live);
+        });
+      }
+      function next(){
+        if(i >= ids.length){ finish('ready'); return; }
+        var id = String(ids[i++] || '').replace(/\D/g, '');
+        var hit = cache[id];
+        if(!opts.refresh && hit && (Date.now() - (hit.at || 0)) <= PACKAGE_REVISE_CACHE_MS && hit.live && !hit.live.error){
+          remember(id, hit.live);
+          return;
+        }
+        getEbayToken(function(tokErr, freshToken){
+          if(tokErr || !freshToken){
+            finish('error', 'eBay is not connected. Reconnect eBay from the listings page, then run this preview again.');
+            return;
+          }
+          readItem(id, freshToken, false);
         });
       }
       next();
@@ -3461,15 +3496,20 @@ function handlePackageReviseRoute(req, res, pathOnly){
       var scope = String(body.scope || '');
       var ids = [];
       var missing = [];
+      var known = {};
+      var active = readJsonFile(ACTIVE_LISTINGS_FILE, null);
+      ((active && active.items) || []).forEach(function(r){
+        var id = String(r.itemId || '').replace(/\D/g, '');
+        if(id) known[id] = { sku: String(r.sku || ''), title: String(r.title || '') };
+      });
       if(scope === 'all'){
-        var active = readJsonFile(ACTIVE_LISTINGS_FILE, null);
-        ids = ((active && active.items) || []).map(function(r){ return String(r.itemId || ''); }).filter(Boolean);
+        ids = Object.keys(known);
       } else {
         var found = textReviseResolve(String(body.query || ''));
         ids = found.ids;
         missing = found.missing;
       }
-      startPackageRevisePreview(ids, { scope: scope, missing: missing, reserve: body.reserve, refresh: body.refresh === true }, function(pErr, started){
+      startPackageRevisePreview(ids, { scope: scope, missing: missing, known: known, reserve: body.reserve, refresh: body.refresh === true }, function(pErr, started){
         if(pErr){ sendJSON(res, 200, { error: pErr.message }); return; }
         sendJSON(res, 200, started);
       });
@@ -3789,6 +3829,11 @@ function appPackageFromRecord(record){
     var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || {};
     scaleLb = parseFloat(tier.rawLbs) || 0;
     scaleOz = parseFloat(tier.rawOz) || 0;
+  }
+  var listingTitle = (record.listing && record.listing.title) || '';
+  if(titleClaimsWeight(listingTitle, scaleLb)){
+    scaleLb = 0;
+    scaleOz = 0;
   }
   var overrideBox = '';
   if((parseFloat(mp.length) || 0) > 0 && (parseFloat(mp.width) || 0) > 0 && (parseFloat(mp.height) || 0) > 0){
@@ -4774,6 +4819,27 @@ function handleSellerOps(req, res){
 
 // Raw item size and weight Reese spoke or typed. Same parser at intake and when an
 // older item is read back. Does not choose a box and does not add padding.
+function titleClaimsWeight(title, lbs){
+  var n = parseFloat(lbs);
+  if(!(n > 0)) return false;
+  var num = String(n);
+  if(num.indexOf('.') >= 0) num = num.replace(/0+$/, '').replace(/\.$/, '');
+  var re = new RegExp('(?:^|[^\\d.])' + num.replace(/\./g, '\\.') + '\\s*lbs?\\b', 'i');
+  return re.test(String(title || ''));
+}
+function stripTitleFromMeasureText(text, title){
+  var s = String(text || '');
+  var t = String(title || '').trim();
+  if(!t) return s;
+  var esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  s = s.replace(new RegExp(esc, 'ig'), ' ');
+  String(title).replace(/(\d+(?:\.\d+)?)\s*lbs?\b/gi, function(phrase){
+    var phraseEsc = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    s = s.replace(new RegExp(phraseEsc, 'ig'), ' ');
+    return phrase;
+  });
+  return s;
+}
 function parseEnteredMeasure(text){
   var out = { length:null, width:null, height:null, weight_lbs:null, weight_oz:null };
   var raw = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
@@ -4819,8 +4885,9 @@ function ensureEnteredMeasure(record){
   });
   var hasDims = parseFloat(record.entered_length) > 0 && parseFloat(record.entered_width) > 0 && parseFloat(record.entered_height) > 0;
   var hasWeight = parseFloat(record.entered_weight_lbs) > 0 || parseFloat(record.entered_weight_oz) > 0;
+  var listingTitle = (record.listing && record.listing.title) || '';
   if(!hasDims || !hasWeight){
-    var text = [meta.voice_transcript, meta.notes, meta.test_notes, record.listing && record.listing.notes].filter(Boolean).join('\n');
+    var text = stripTitleFromMeasureText([meta.voice_transcript, meta.notes, meta.test_notes, record.listing && record.listing.notes].filter(Boolean).join('\n'), listingTitle);
     var parsed = parseEnteredMeasure(text);
     if(!hasDims && parsed.length > 0 && parsed.width > 0 && parsed.height > 0){
       record.entered_length = parsed.length;
@@ -4835,7 +4902,7 @@ function ensureEnteredMeasure(record){
   var noScale = !!(record.no_scale_detected || meta.no_scale_detected);
   if(record.scale_lbs == null && record.scale_oz == null && !noScale){
     var tier = record.shipping_tier || meta.shipping_tier;
-    if(tier && ((parseFloat(tier.rawLbs) || 0) > 0 || (parseFloat(tier.rawOz) || 0) > 0)){
+    if(tier && ((parseFloat(tier.rawLbs) || 0) > 0 || (parseFloat(tier.rawOz) || 0) > 0) && !titleClaimsWeight(listingTitle, tier.rawLbs)){
       record.scale_lbs = tier.rawLbs;
       record.scale_oz = tier.rawOz;
     }
@@ -11469,10 +11536,37 @@ function parseEbayErrors(xml){
 }
 function ebayErrorCodes(xml){ return parseXmlAll(xml || '', 'ErrorCode'); }
 
+// How a token is sent to the Trading API.
+// OAuth user tokens (everything getEbayToken returns from ebay-tokens.json) go in
+// the X-EBAY-API-IAF-TOKEN header only. Stuffing that same token into
+// eBayAuthToken makes Trading treat it as an Auth'n'Auth token. eBay then returns
+// error 932, "Auth token is hard expired", on some GetItem calls (often older
+// listings, grouped by item number) while other calls with the same token succeed.
+// The listings page still says connected, because that check only looks at the
+// saved expires_at. Legacy Auth'n'Auth tokens (they start with AgAAAA) stay in
+// the XML body: <RequesterCredentials><eBayAuthToken>
+function tradingAuthFor(token){
+  token = String(token || '');
+  if(/^AgAAAA/i.test(token)){
+    return {
+      oauth: false,
+      headers: {},
+      credentialsXml: '<RequesterCredentials><eBayAuthToken>' + xmlEscape(token) + '</eBayAuthToken></RequesterCredentials>'
+    };
+  }
+  var headers = {};
+  if(token) headers['X-EBAY-API-IAF-TOKEN'] = token;
+  return { oauth: true, headers: headers, credentialsXml: '' };
+}
+var tradingAuthLogged = false;
+function logTradingAuth(callName, auth){
+  if(tradingAuthLogged) return;
+  tradingAuthLogged = true;
+  console.log('[TRADING] ' + callName + (auth.oauth
+    ? ' uses the OAuth token in X-EBAY-API-IAF-TOKEN, not inside eBayAuthToken'
+    : ' uses an Auth\'n\'Auth token in the request body'));
+}
 // POST an XML body to the Trading API (api.dll).
-// The Trading API requires the auth token INSIDE the XML body (RequesterCredentials),
-// not just in the Authorization header — otherwise it returns error 930. We inject it
-// right after the opening <...Request> element for every Trading call.
 function ebayTradingCall(callName, xmlBody, token, callback){
   var stopped = tradingUsage.currentHalt(Date.now());
   if(stopped && callName !== 'GetApiAccessRules'){
@@ -11480,25 +11574,28 @@ function ebayTradingCall(callName, xmlBody, token, callback){
     return;
   }
   tradingUsage.noteCall(callName);
-  var creds = '<RequesterCredentials><eBayAuthToken>' + xmlEscape(token) + '</eBayAuthToken></RequesterCredentials>';
-  if(xmlBody.indexOf('<RequesterCredentials>') === -1){
+  var auth = tradingAuthFor(token);
+  logTradingAuth(callName, auth);
+  var creds = auth.credentialsXml;
+  if(creds && xmlBody.indexOf('<RequesterCredentials>') === -1){
     xmlBody = xmlBody.replace(/(<[A-Za-z]+Request\b[^>]*>)/, '$1' + creds);
   }
+  var headers = {
+    'X-EBAY-API-CALL-NAME': callName,
+    'X-EBAY-API-SITEID': '0',
+    'X-EBAY-API-APP-NAME': EBAY_APP_ID,
+    'X-EBAY-API-DEV-NAME': EBAY_DEV_ID,
+    'X-EBAY-API-CERT-NAME': EBAY_CERT_ID,
+    'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
+    'Content-Type': 'text/xml',
+    'Content-Length': Buffer.byteLength(xmlBody)
+  };
+  Object.keys(auth.headers).forEach(function(key){ headers[key] = auth.headers[key]; });
   var options = {
     hostname: EBAY_BASE.replace('https://', ''),
     path: '/ws/api.dll',
     method: 'POST',
-    headers: {
-      'X-EBAY-API-CALL-NAME': callName,
-      'X-EBAY-API-SITEID': '0',
-      'X-EBAY-API-APP-NAME': EBAY_APP_ID,
-      'X-EBAY-API-DEV-NAME': EBAY_DEV_ID,
-      'X-EBAY-API-CERT-NAME': EBAY_CERT_ID,
-      'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-      'Content-Type': 'text/xml',
-      'Authorization': 'Bearer ' + token,
-      'Content-Length': Buffer.byteLength(xmlBody)
-    }
+    headers: headers
   };
   var finished = false;
   function done(err, status, data){
@@ -11773,9 +11870,10 @@ function ebayTradingMultipart(callName, xmlPayload, imageBuffer, token, callback
   var stopped = tradingUsage.currentHalt(Date.now());
   if(stopped){ callback(stopped, 0, ''); return; }
   tradingUsage.noteCall(callName);
-  var creds = '<RequesterCredentials><eBayAuthToken>' + xmlEscape(token) + '</eBayAuthToken></RequesterCredentials>';
-  if(xmlPayload.indexOf('<RequesterCredentials>') === -1){
-    xmlPayload = xmlPayload.replace(/(<[A-Za-z]+Request\b[^>]*>)/, '$1' + creds);
+  var auth = tradingAuthFor(token);
+  logTradingAuth(callName, auth);
+  if(auth.credentialsXml && xmlPayload.indexOf('<RequesterCredentials>') === -1){
+    xmlPayload = xmlPayload.replace(/(<[A-Za-z]+Request\b[^>]*>)/, '$1' + auth.credentialsXml);
   }
   var boundary = 'XRTMIMEBOUNDARY' + imageBuffer.length;
   // multipart/form-data with the RAW image binary (not base64): XML part, then image part
@@ -11800,10 +11898,10 @@ function ebayTradingMultipart(callName, xmlPayload, imageBuffer, token, callback
       'X-EBAY-API-CERT-NAME': EBAY_CERT_ID,
       'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
       'Content-Type': 'multipart/form-data;boundary=' + boundary,
-      'Authorization': 'Bearer ' + token,
       'Content-Length': body.length
     }
   };
+  Object.keys(auth.headers).forEach(function(key){ options.headers[key] = auth.headers[key]; });
   var req = https.request(options, function(res){
     var data = ''; res.on('data', function(c){ data += c; });
     res.on('end', function(){

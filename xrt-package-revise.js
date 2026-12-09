@@ -76,10 +76,21 @@ function samePolicy(a, b){
   return !!left && left === right;
 }
 function policyWhy(weightLb, choice, fromName){
+  choice = choice || {};
   var text = weightText(weightLb) + ' is ' + choice.band + ', so ' + choice.name + ' (' + choice.id + ')';
-  if(fromName && !samePolicy(fromName, choice)) text += ', not ' + fromName;
+  var current = str(fromName);
+  if(current && !samePolicy(current, choice.name)) text += ', not ' + current;
   return text;
 }
+function isSevenOnGaWithoutScale(weightLb, policyName, app){
+  var parts = splitLb(weightLb);
+  var noScale = !(num(app && app.scaleLbs) > 0 || num(app && app.scaleOz) > 0);
+  return policyKind(policyName) === 'ga' && parts.lb === 7 && parts.oz === 0 && noScale;
+}
+function isHardExpiredMessage(text){
+  return /hard expired|auth token is hard expired|>932</i.test(String(text || ''));
+}
+var AUTH_SKIP_REASON = 'Auth error. eBay says the sign-in token is hard expired for this listing. Reconnect eBay from the listings page. The connected badge only checks the saved expiry, so it can still say connected. Then run this preview again.';
 
 function tagBlock(xml, name){
   var m = str(xml).match(new RegExp('<' + name + '\\b[^>]*>([\\s\\S]*?)</' + name + '>'));
@@ -135,6 +146,7 @@ function planRow(live, app){
   var currentName = str(live.policyName || live.policyId);
   var mismatch = weightLb > 0 && !samePolicy(currentName, choice.name);
   var blocked = isProtectedSku(sku);
+  var checkWeight = !blocked && isSevenOnGaWithoutScale(weightLb, currentName, app);
   var before = {
     weightLb: weightLb,
     length: num(live.length),
@@ -160,6 +172,7 @@ function planRow(live, app){
   var why = weightLb > 0 ? policyWhy(weightLb, choice, currentName) : 'No weight on this listing, so the policy is not changed.';
   var notes = [];
   if(!weightLb) notes.push('No weight on eBay. This row cannot be revised until the package has a weight.');
+  if(checkWeight) notes.push('Check weight. eBay shows 7 lb on Ground Advantage and this card has no scale weight, so Select all leaves it unchecked.');
   if(app.hasCard && num(app.weightLb) > 0 && Math.abs(num(app.weightLb) - weightLb) > 0.05){
     notes.push('The app card weight is ' + weightText(app.weightLb) + '. This page keeps the eBay weight and only corrects the policy.');
   }
@@ -177,7 +190,8 @@ function planRow(live, app){
     listingStatus: str(live.listingStatus),
     blocked: blocked,
     mismatch: mismatch && !blocked,
-    checked: mismatch && !blocked,
+    checkWeight: checkWeight,
+    checked: false,
     group: blocked ? 'blocked' : (mismatch ? 'mismatch' : 'match'),
     why: why,
     before: before,
@@ -193,6 +207,17 @@ function buildPlan(lives, appFor){
   var rows = [];
   var skipped = [];
   (lives || []).forEach(function(live){
+    if(live && live.error && isProtectedSku(live.sku)){
+      var held = planRow(live, {});
+      held.blocked = true;
+      held.checked = false;
+      held.mismatch = false;
+      held.checkWeight = false;
+      held.group = 'blocked';
+      held.notes = [PROTECTED_NOTE, str(live.error)].filter(Boolean);
+      rows.push(held);
+      return;
+    }
     if(!live || live.error){
       skipped.push({ itemId: digits(live && live.itemId), sku: str(live && live.sku), reason: (live && live.error) || 'Could not read this listing.' });
       return;
@@ -209,13 +234,34 @@ function buildPlan(lives, appFor){
   return { rows: rows, skipped: skipped, counts: countRows(rows) };
 }
 function countRows(rows){
-  var out = { total: 0, mismatch: 0, match: 0, blocked: 0 };
+  var out = { total: 0, mismatch: 0, match: 0, blocked: 0, checkWeight: 0 };
   (rows || []).forEach(function(row){
     out.total += 1;
+    if(row.checkWeight) out.checkWeight += 1;
     if(row.blocked) out.blocked += 1;
     else if(row.mismatch) out.mismatch += 1;
     else out.match += 1;
   });
+  return out;
+}
+function includeInSelectAll(row){
+  return !!(row && row.mismatch && !row.blocked && !row.checkWeight);
+}
+function summarizeSkips(skipped){
+  var out = { total: 0, auth: 0, inactive: 0, other: 0, text: '' };
+  (skipped || []).forEach(function(row){
+    out.total += 1;
+    var reason = str(row && row.reason).toLowerCase();
+    if(/auth error|hard expired|auth token|reconnect ebay/.test(reason)) out.auth += 1;
+    else if(/not active/.test(reason)) out.inactive += 1;
+    else out.other += 1;
+  });
+  if(!out.total) return out;
+  var parts = [];
+  if(out.auth) parts.push(out.auth + ' auth error' + (out.auth === 1 ? '' : 's'));
+  if(out.inactive) parts.push(out.inactive + ' not active');
+  if(out.other) parts.push(out.other + ' other');
+  out.text = out.total + ' skipped: ' + parts.join(', ') + '.';
   return out;
 }
 
@@ -447,6 +493,11 @@ module.exports = {
   policyKind: policyKind,
   samePolicy: samePolicy,
   policyWhy: policyWhy,
+  isSevenOnGaWithoutScale: isSevenOnGaWithoutScale,
+  isHardExpiredMessage: isHardExpiredMessage,
+  AUTH_SKIP_REASON: AUTH_SKIP_REASON,
+  includeInSelectAll: includeInSelectAll,
+  summarizeSkips: summarizeSkips,
   parseLiveXml: parseLiveXml,
   planRow: planRow,
   buildPlan: buildPlan,
