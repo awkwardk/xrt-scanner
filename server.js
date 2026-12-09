@@ -8,6 +8,7 @@ const access = require('./xrt-access');
 const ops = require('./xrt-seller-ops');
 const profit = require('./xrt-profit');
 const conditionPolicy = require('./xrt-condition');
+const pricing = require('./xrt-pricing');
 const conditionFix = require('./xrt-condition-fix');
 const textRevisePolicy = require('./xrt-text-revise');
 const returnPolicy = require('./xrt-return-policy');
@@ -1445,7 +1446,117 @@ function settleNewAiPrice(record, source){
     try { rules = readPricingRules(); } catch(e){}
   }
   applyPricingRule(record, rules, source || 'initial');
+  try { pricing.enforceCeiling(record && record.listing); } catch(e){}
   return record;
+}
+// Read sold comps (Marketplace Insights, then the public sold-search page) and
+// active new listings (Browse). The model’s web-search price is only a hint.
+// groundPrice replaces it. A person’s price override is left alone.
+var COMPS_APP_TOKEN = null;
+function appEbayToken(scope, callback){
+  if(!EBAY_APP_ID || !EBAY_CERT_ID){ callback(new Error('no app credentials')); return; }
+  if(COMPS_APP_TOKEN && COMPS_APP_TOKEN.scope === scope && COMPS_APP_TOKEN.exp > Date.now() + 60000){
+    callback(null, COMPS_APP_TOKEN.token);
+    return;
+  }
+  var basic = Buffer.from(EBAY_APP_ID + ':' + EBAY_CERT_ID).toString('base64');
+  var body = 'grant_type=client_credentials&scope=' + encodeURIComponent(scope);
+  var options = { hostname: EBAY_BASE.replace('https://', ''), path: '/identity/v1/oauth2/token', method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Authorization': 'Basic ' + basic, 'Content-Length': Buffer.byteLength(body) } };
+  var req = https.request(options, function(res){
+    var data = ''; res.on('data', function(c){ data += c; });
+    res.on('end', function(){
+      var j = null; try { j = JSON.parse(data); } catch(e){ j = null; }
+      if(j && j.access_token){
+        COMPS_APP_TOKEN = { token: j.access_token, scope: scope, exp: Date.now() + ((j.expires_in || 7200) * 1000) };
+        callback(null, j.access_token);
+        return;
+      }
+      callback(new Error('app token ' + (j && j.error ? j.error : res.statusCode)));
+    });
+  });
+  req.on('error', function(e){ callback(e); });
+  req.write(body); req.end();
+}
+function httpsGetJson(hostname, pathUrl, headers, callback){
+  var req = https.request({ hostname: hostname, path: pathUrl, method: 'GET', headers: headers }, function(res){
+    var data = ''; res.on('data', function(c){ if(data.length < 1500000) data += c; });
+    res.on('end', function(){
+      var j = null; try { j = data ? JSON.parse(data) : {}; } catch(e){ j = null; }
+      callback(null, res.statusCode, j, data);
+    });
+  });
+  req.on('error', function(e){ callback(e); });
+  req.end();
+}
+function lookupPricingEvidence(query, callback){
+  var out = { sold: [], activeNew: [], activeUsed: [], source: '' };
+  var pending = 4;
+  var finished = false;
+  function finish(){
+    if(finished) return;
+    if(pending > 0) return;
+    finished = true;
+    clearTimeout(timer);
+    callback(null, out);
+  }
+  var timer = setTimeout(function(){ pending = 0; finish(); }, 8000);
+  function done(){ if(finished) return; pending--; if(pending <= 0){ clearTimeout(timer); finish(); } }
+  var q = String(query || '').trim();
+  if(!q){ pending = 0; finish(); return; }
+  appEbayToken('https://api.ebay.com/oauth/api_scope/buy.marketplace.insights', function(err, token){
+    if(err || !token){ done(); return; }
+    var filter = 'lastSoldDate:[' + new Date(Date.now() - pricing.WINDOW_MS).toISOString() + '..]';
+    var pathUrl = '/buy/marketplace_insights/v1_beta/item_sales/search?q=' + encodeURIComponent(q) + '&limit=50&filter=' + encodeURIComponent(filter);
+    httpsGetJson(EBAY_BASE.replace('https://', ''), pathUrl, {
+      'Authorization': 'Bearer ' + token, 'Accept': 'application/json', 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+    }, function(e, status, body){
+      if(!finished && !e && status >= 200 && status < 300 && body){
+        var parsedSales = pricing.parseInsightsSales(body);
+        if(parsedSales.length){ out.sold = parsedSales; out.source = 'marketplace_insights'; }
+      }
+      done();
+    });
+  });
+  var soldPath = '/sch/i.html?_nkw=' + encodeURIComponent(q) + '&LH_Sold=1&LH_Complete=1&_sop=13&rt=nc&_ipg=60';
+  httpsGetJson('www.ebay.com', soldPath, {
+    'Accept': 'text/html', 'Accept-Language': 'en-US,en;q=0.9',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+  }, function(e, status, _json, raw){
+    if(!finished && !e && status >= 200 && status < 300 && raw && out.sold.length === 0){
+      var parsedSold = pricing.parseSoldSearchHtml(raw);
+      if(parsedSold.length){ out.sold = parsedSold; out.source = out.source || 'sold_search'; }
+    }
+    done();
+  });
+  ebayCall('GET', '/buy/browse/v1/item_summary/search?q=' + encodeURIComponent(q) + '&limit=20&sort=price&filter=' + encodeURIComponent('conditions:{NEW}'), null, function(e, status, body){
+    if(!finished && !e && status >= 200 && status < 300 && body) out.activeNew = pricing.parseBrowseActives(body);
+    done();
+  });
+  ebayCall('GET', '/buy/browse/v1/item_summary/search?q=' + encodeURIComponent(q) + '&limit=20&sort=price&filter=' + encodeURIComponent('conditions:{USED}'), null, function(e2, status2, body2){
+    if(!finished && !e2 && status2 >= 200 && status2 < 300 && body2) out.activeUsed = pricing.parseBrowseActives(body2);
+    done();
+  });
+}
+function applySoldComps(record, callback){
+  callback = typeof callback === 'function' ? callback : function(){};
+  try {
+    if(record && record.listing && record.listing.price_override && Number(record.listing.price_override.price) > 0){
+      callback(record);
+      return;
+    }
+    var query = pricing.compSearchQuery(record);
+    lookupPricingEvidence(query, function(_err, evidence){
+      try { pricing.applyGroundedPrice(record, evidence || {}, Date.now()); }
+      catch(e){ console.log('[PRICE] comp ground failed: ' + e.message); }
+      var n = record && record.listing && record.listing.sold_comps ? record.listing.sold_comps.length : 0;
+      console.log('[PRICE] SKU ' + (record && record.sku) + ' comps ' + n + ' basis ' + ((record && record.listing && record.listing.price_basis) || '?') + ' $' + ((record && record.listing && record.listing.suggested_price) || '?'));
+      callback(record);
+    });
+  } catch(e){
+    console.log('[PRICE] comp lookup failed: ' + e.message);
+    callback(record);
+  }
 }
 function pricingRulesHtml(rules, opts){
   rules = rules || readPricingRules();
@@ -4852,7 +4963,7 @@ function generateVoiceListingAI(sku, transcript, shelf, pvHints, weightLine, vis
       'RULE OF STRICT FACTUALITY: Only state what is explicitly mentioned in the voice transcript or indisputably visible in the photos.\n' +
       'NO UNVERIFIED POSITIVE ASSUMPTIONS: Do NOT guess or assume functional/mechanical integrity. Never say "hinge is sturdy", "buttons are responsive", "ports are clean", or "battery cover is present" unless specifically confirmed in the voice notes or clearly shown attached in photos.\n' +
       'MISSING PARTS ACCURACY: If a compartment is open, empty, or missing in photos and the transcript notes something like "no battery" or "no charger", state only what is missing or visible (e.g. "Battery and battery cover not included"). Never hallucinate that missing covers or accessories are present.\n' +
-      'NO INTERNAL LOGISTICS IN BUYER-FACING TEXT: never mention shelf/bin location, the internal SKU or item number, or raw scale-weighing instructions (e.g. "put it on the scale", "4 pounds 8 ounces") in condition_box or description_html — these are warehouse routing details, not something a buyer needs to read. They already flow into their own structured fields.\n' +
+      'NO INTERNAL LOGISTICS IN BUYER-FACING TEXT: never mention shelf/bin location, the internal SKU or item number, an inventory sticker, or a sticker number (never write "sticker labeled 3172" or "SKU 3172"), or raw scale-weighing instructions (e.g. "put it on the scale", "4 pounds 8 ounces") in the title, condition_box, or description_html — these are warehouse routing details, not something a buyer needs to read. They already flow into their own structured fields.\n' +
       'Keep the condition box strictly factual and concise (2-3 sentences max covering observed cosmetic flaws, testing result, and what is/isn\'t included).\n\n' +
       'LAPTOPS/COMPUTERS — REQUIRED ITEM SPECIFICS: If this item is a laptop, notebook, or netbook, item_specifics MUST include Screen Size, Processor, RAM Size, and Storage Type whenever that information is stated in the transcript or legible in the photos (a BIOS/system-info screen, a spec label on the bottom of the unit, a Windows System page). Only state what you can actually read or was actually spoken — never invent a screen size or processor model that was not confirmed.\n' +
       'ITEM SPECIFIC VALUES MUST BE CLEAN: an aspect value is a short controlled-vocabulary term, not a sentence. Never write a value like "HDD (Not Included)" or "SSD (Not Installed)" — if a component described by an aspect (storage, battery, etc.) is missing, put that fact in condition_box/description_html instead and give the aspect just the plain type (e.g. Storage Type: "HDD") or, if no type is known at all, omit the aspect rather than writing a compound phrase.';
@@ -6475,8 +6586,6 @@ const server = http.createServer(function(req, res) {
                             var record = assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo, weightPhotoIndex, noScaleDetected, tier, visionInfo, aiData);
 
                             function writeVoiceRecord(){
-                              if(manualPackage){ record.manual_package = manualPackage; }
-                              conditionPolicy.stampChosenCondition(record, chosenCondition, 'intake');
                               try { settleNewAiPrice(record, 'initial'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' settle error: ' + e.message); }
                               fs.writeFileSync(path.join(itemDir, 'meta.json'), JSON.stringify(record.meta, null, 2));
                               fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(record, null, 2));
@@ -6487,12 +6596,16 @@ const server = http.createServer(function(req, res) {
                                 ' | ' + record.listing.suggested_price + ' | ' + record.listing.shipping_policy +
                                 ' | category ' + (record.listing.category_id || 'UNRESOLVED'));
                             }
+                            function resolveCategoryThenWrite(){
+                            if(manualPackage){ record.manual_package = manualPackage; }
+                            conditionPolicy.stampChosenCondition(record, chosenCondition, 'intake');
 
                             // Error [87] prevention: resolve a real eBay LEAF category ID from the generated
                             // title BEFORE listing.json is written, so it never reaches /api/listings or the
                             // publish route as 0/"(set)". Never blocks the write — on any failure the record
                             // still gets saved with category_id 0 and createEbayListing's own pre-flight
                             // resolver (Error [87] prevention, publish-time) recovers it at publish time.
+                            applySoldComps(record, function(){
                             getEbayToken(function(catTokErr, catToken){
                               if(catTokErr || !catToken){
                                 console.log('[VOICE] SKU ' + sku + ' category resolution skipped: no eBay token available');
@@ -6519,6 +6632,9 @@ const server = http.createServer(function(req, res) {
                                 writeVoiceRecord();
                               });
                             });
+                            });
+                            }
+                            resolveCategoryThenWrite();
                           } catch(eAssemble){ console.log('[VOICE] SKU ' + sku + ' assembly error: ' + eAssemble.message); fallbackToDeterministic('assembly error'); }
                         });
                       } catch(ePhotos){ console.log('[VOICE] SKU ' + sku + ' photo-block error: ' + ePhotos.message); fallbackToDeterministic('photo-block error'); }
@@ -6805,6 +6921,8 @@ const server = http.createServer(function(req, res) {
           }
           pRec.listing.suggested_price = np;
           pRec.listing.price_is_fallback = false;
+          pRec.listing.price_override = { price: np, reason: String(parsed.reason || '').trim().slice(0, 200), at: new Date().toISOString() };
+          pRec.listing.price_confidence = 'override';
           priceTouched = true;
         }
         console.log('[LISTING] SKU ' + pSku + ' price override' + (pPipe ? ' (' + pPipe + ')' : '') + ': $' + (oldp == null ? '?' : oldp) + ' → $' + np);
@@ -9148,7 +9266,7 @@ function buildListingSystemPrompt(){
     '- Never assume an item works if no photo shows it working and no confirmed test result was provided.',
     '',
     'PRICING RESEARCH:',
-    'Search eBay completed/sold listings for this exact item with these exact specifications. For a single unit, price slightly below the middle of the sold comp range — not the lowest price (that signals problems) and not the highest (that signals overpricing). Just under mid-range is the target.',
+    'Search eBay completed/sold listings for this exact item with these exact specifications. Use sold prices from the last 90 days only, for the same condition, and add shipping (free shipping is $0). Do not use retail, MSRP, active asking prices, or new prices for a used item. The server replaces suggested_price with those sold comps and will not price above the highest relevant sold. If you cannot find a sold comp, return suggested_price 0. For a single unit, the server prices at the median of those sold totals.',
     '',
     'LOT PRICING — do the research, do not multiply it yourself:',
     '- unit_median_price: the median sold price of ONE unit in comparable used condition. Also put that same per-unit median in avg_sold_price. Never put a multiplied lot total in avg_sold_price.',
@@ -9156,7 +9274,8 @@ function buildListingSystemPrompt(){
     '- The server sets the listing price: lot comps when lot_comp_median > 0, otherwise per-unit median × lot size with a bundle discount. suggested_price for a lot may be overwritten.',
     '',
     'CONDITION RULES FOR NEW, SEALED, AND OPEN-BOX ITEMS:',
-    '- Sealed, unopened, new old stock, NOS, new in box, or factory sealed is eBay New (condition 1000), even when the box has shelf wear or some box damage. Box wear does not make it used. The title must include the word Sealed (for example "New Old Stock Sealed" or "Factory Sealed"). Drop less useful words to stay inside 80 characters before you drop Sealed. Condition text says factory sealed, says the box has shelf wear when the notes mention wear, and states any real box damage in plain words.',
+    '- Sealed, unopened, new old stock, NOS, new in box, or factory sealed is eBay New (condition 1000) only when the WHOLE item is factory sealed, even when the box has shelf wear or some box damage. Box wear does not make it used. The title must include the word Sealed (for example "New Old Stock Sealed" or "Factory Sealed"). Drop less useful words to stay inside 80 characters before you drop Sealed. Condition text says factory sealed, says the box has shelf wear when the notes mention wear, and states any real box damage in plain words.',
+    '- A sealed or new-old-stock accessory, game, remote, or sport kit inside a used bundle does NOT make the listing Sealed. Do not put Sealed in the title or the condition for that. Say the accessory is new old stock in What\'s Included, and describe the main item as used.',
     '- Open box, opened, unsealed, box opened, or new open box is New other (condition 1500), not New and not Used.',
     '- Unused, or new with no original packaging mentioned, is New other (condition 1500).',
     '- A grade the operator actually said ("grade A", "grade B", "grade C", or "grade D") wins over those keywords. A sealed or NOS item is still never listed as Used unless that spoken grade is a used grade.',
@@ -9308,13 +9427,16 @@ function regenerateListing(sku, userNotes, callback){
       record.listing.title = ensureLotInTitle(record.listing.title, true, parseInt(record.listing.lot_quantity, 10));
       applyLotPrice(record.listing, parseInt(record.listing.lot_quantity, 10));
     }
-    try { settleNewAiPrice(record, 'regenerate'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' regen settle error: ' + e.message); }
+    delete record.listing.price_override;
     try { conditionPolicy.applyRecord(record); }
     catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' regen apply failed: ' + condErr.message); }
-    try { fs.writeFileSync(lp, JSON.stringify(record, null, 2)); } catch(e){ callback({success:false, error:'Write failed'}); return; }
-    scheduleListingAudit(sku);
-    console.log('[REGEN] SKU ' + sku + ' complete: "' + record.listing.title + '"');
-    callback({ success:true, title: record.listing.title, condition_box: record.listing.condition_box, description_html: record.listing.description_html, suggested_price: record.listing.suggested_price, accept_price: record.listing.accept_price, decline_price: record.listing.decline_price });
+    applySoldComps(record, function(){
+      try { settleNewAiPrice(record, 'regenerate'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' regen settle error: ' + e.message); }
+      try { fs.writeFileSync(lp, JSON.stringify(record, null, 2)); } catch(e){ callback({success:false, error:'Write failed'}); return; }
+      scheduleListingAudit(sku);
+      console.log('[REGEN] SKU ' + sku + ' complete: "' + record.listing.title + '"');
+      callback({ success:true, title: record.listing.title, condition_box: record.listing.condition_box, description_html: record.listing.description_html, suggested_price: record.listing.suggested_price, accept_price: record.listing.accept_price, decline_price: record.listing.decline_price });
+    });
   });
   });
 }
@@ -10409,8 +10531,8 @@ function processItem(item, callback) {
         if(packed.ok && packed.value) result.manual_package = packed.value;
       }
 
-      // FIX 3: persist listing.json per item so listings survive /tmp wipes
-      try { settleNewAiPrice(result, 'initial'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' settle error: ' + e.message); }
+      // Condition first, then sold comps, then the saved price. The write waits
+      // on the comps lookup so the draft shows the grounded price.
       try {
         var condDecision = conditionPolicy.applyRecord(result, packagingNotes);
         var pickedCondition = conditionPolicy.parseIntakeCondition(meta.intake_condition_id);
@@ -10424,11 +10546,13 @@ function processItem(item, callback) {
         if(pickedCondition) conditionPolicy.stampChosenCondition(result, pickedCondition, 'processor');
         console.log('[CONDITION] SKU ' + sku + ' ' + (condDecision ? condDecision.source : '?') + ' -> ' + (result.listing && result.listing.condition_id));
       } catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' batch apply failed: ' + condErr.message); }
-      try { fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(result, null, 2)); }
-      catch(e){ console.log('[LISTING] write error:', e.message); }
-      scheduleListingAudit(sku);
-
-      callback(result);
+      applySoldComps(result, function(){
+        try { settleNewAiPrice(result, 'initial'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' settle error: ' + e.message); }
+        try { fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(result, null, 2)); }
+        catch(e){ console.log('[LISTING] write error:', e.message); }
+        scheduleListingAudit(sku);
+        callback(result);
+      });
     });
     });
     }
@@ -10697,9 +10821,10 @@ function stripExternalLinks(s){
 function sanitizeListingData(record){
   if(!record || !record.listing) return record;
   var listing = record.listing;
-  if(listing.title) listing.title = stripIllegalXmlChars(stripExternalLinks(listing.title)).trim();
-  if(listing.condition_box) listing.condition_box = stripIllegalXmlChars(stripExternalLinks(listing.condition_box));
-  if(listing.description_html) listing.description_html = stripIllegalXmlChars(stripExternalLinks(listing.description_html));
+  var stripStickers = require('./xrt-pricing').stripInventoryStickers;
+  if(listing.title) listing.title = stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.title))).trim();
+  if(listing.condition_box) listing.condition_box = stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.condition_box)));
+  if(listing.description_html) listing.description_html = stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.description_html)));
   if(listing.item_specifics && typeof listing.item_specifics === 'object'){
     Object.keys(listing.item_specifics).forEach(function(k){
       var v = listing.item_specifics[k];
@@ -11369,6 +11494,11 @@ function sanitizeTitleForCategoryQuery(title){
 function trySuggestedLeaf(query, token, callback){
   getSuggestedCategory(query, token, function(scErr, cat){
     if(scErr || !cat){ callback(scErr || new Error('no suggestion for "' + query + '"')); return; }
+    var categoryPick = require('./xrt-pricing');
+    if(categoryPick.accessoryMismatch(query, cat.category_name)){
+      callback(new Error('accessory category ' + cat.category_name + ' does not match the main item "' + query + '"'));
+      return;
+    }
     getCategoryFeatures(cat.category_id, token, function(fErr, feat){
       if(fErr){ console.log('[CATEGORY] GetCategoryFeatures failed for Taxonomy-suggested category ' + cat.category_id + ' (' + cat.category_name + ') — using it anyway: ' + fErr.message); }
       console.log('[CATEGORY] Taxonomy suggested category', cat.category_id, '(' + cat.category_name + ') for query "' + query + '"');
@@ -11389,6 +11519,8 @@ function resolveLeafCategoryFromTitle(item, token, callback){
   var productType = String(item.product_type || '').trim();
   var queries = [];
   function addQuery(q){ q = String(q || '').replace(/\s+/g, ' ').trim(); if(q && queries.indexOf(q) < 0) queries.push(q); }
+  var mainDevice = require('./xrt-pricing').mainDeviceQuery(item);
+  if(mainDevice) addQuery(mainDevice);                                // Bundle: the console, not an accessory
   addQuery([brand, model, productType].filter(Boolean).join(' '));   // Attempt 1: Clean Core
   addQuery(sanitizeTitleForCategoryQuery(item.title));                // Attempt 2: Sanitized Title
   addQuery([brand, productType].filter(Boolean).join(' '));           // Attempt 3: Brand + Type
@@ -11583,7 +11715,12 @@ function validateLeafCategory(categoryId, callback){
   getEbayToken(function(tErr, token){
     if(tErr || !token){ console.log('[VALIDATE] Category', categoryId, 'leaf check: false (no token)'); callback(null, false); return; }
     getCategoryFeatures(categoryId, token, function(fErr, feat){
-      var isLeaf = !!(feat && feat.leaf === true);
+      if(fErr || !feat || feat.leaf == null){
+        console.log('[VALIDATE] Category', categoryId, 'leaf check inconclusive:', fErr ? fErr.message : 'no leaf flag');
+        callback(null, null);
+        return;
+      }
+      var isLeaf = feat.leaf === true;
       console.log('[VALIDATE] Category', categoryId, 'leaf check:', isLeaf);
       callback(null, isLeaf);
     });
@@ -12009,8 +12146,8 @@ function createEbayListing(sku, callback, scheduleTime){
       }
       if(knownCat){
         validateLeafCategory(knownCat, function(_kErr, isLeaf){
-          if(isLeaf){
-            console.log('[EBAY] SKU', sku, 'using known category', knownCat, '(leaf confirmed)');
+          if(isLeaf !== false){
+            console.log('[EBAY] SKU', sku, 'using known category', knownCat, isLeaf === true ? '(leaf confirmed)' : '(leaf check inconclusive, keeping it)');
             getCategoryFeatures(knownCat, token, function(fe, feat){
               var nm = record.ebay_category_name || (meta.identified_item && meta.identified_item.ebay_category_name) || '';
               finalizeCategory(knownCat, nm, (feat && feat.conditions) || []);
@@ -12526,6 +12663,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
       +(function(){ var q = ops.acceptPriceFor(r, pageOpts.settings || readSellerSettings()); return q ? '<span><b>Auto-accept:</b> $'+q.amount.toFixed(2)+(q.source==='item'?' (this item)':'')+'</span>' : ''; })()
       +(role==='admin' ? '<input id="bopct_'+skuStr+'" placeholder="this item %" title="Blank uses the Settings percent" style="width:100px;padding:4px 6px;border:1px solid #ccc;border-radius:4px;font-size:12px;" onblur="saveOfferPct(\''+skuStr+'\')">' : '')
       +(listing.price_note ? '<span style="flex:1 0 100%;color:#555;"><b>Price note:</b> '+String(listing.price_note).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')+'</span>' : '')
+      +pricing.compsHtml(listing)
       +auditBadgeHtml(r)
       +access.graderBadgeHtml(access.gradeAiPrice(r, answerRows))
       +'<span><b>Accept:</b> $'+accept+'</span>'

@@ -211,6 +211,55 @@ function isUntestedRecord(record){
   return hasUntestedWording(text);
 }
 
+var ACCESSORY_SEAL_RE = /\b(sport\s*kits?|wii\s*sports?(?:\s+resort)?|remotes?|nunchucks?|nunchuks?|wiimotes?|controllers?|sensor\s*bars?|cables?|chargers?|adapters?|straps?|wrist\s*straps?|games?|batter(?:y|ies)|covers?|docks?|charging\s*stations?|accessories|joy-?cons?|headsets?|mics?|manuals?|stands?)\b/;
+var MAIN_SEAL_RE = /\b(console|system|unit|bundle|laptop|projector|printer|monitor|item|device|machine|computer|receiver|encoder)\b/;
+var SEAL_WORD_RE = /\b(factory sealed|new sealed|sealed|unopened|new in box|nib|new old stock|nos)\b/;
+
+function clauseSealsWholeItem(clause){
+  var s = String(clause || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  var m = s.match(SEAL_WORD_RE);
+  if(!m) return false;
+  var before = s.slice(0, m.index);
+  var acc = before.match(ACCESSORY_SEAL_RE);
+  var main = before.match(MAIN_SEAL_RE);
+  // The noun closest to the sealed words decides. "sport kit new old stock"
+  // is the kit. "console is factory sealed" is the console.
+  if(acc && (!main || acc.index > main.index)) return false;
+  var afterWords = s.slice(m.index + m[0].length).trim().split(/\s+/).slice(0, 3).join(' ');
+  if(ACCESSORY_SEAL_RE.test(afterWords) && !MAIN_SEAL_RE.test(afterWords)) return false;
+  return true;
+}
+// Sealed / new old stock counts only when it describes the whole item.
+// A sealed accessory inside a used bundle does not.
+function wholeItemSeal(notes){
+  var text = String(notes || '').toLowerCase();
+  var clauses = text.split(/[\n.;|]+/).map(function(c){ return c.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+  if(!clauses.length && text.trim()) clauses = [text.replace(/\s+/g, ' ').trim()];
+  var sealed = false;
+  var nos = false;
+  clauses.forEach(function(clause){
+    if(!clauseSealsWholeItem(clause)) return;
+    sealed = true;
+    if(/\bnew old stock\b|\bnos\b/.test(clause)) nos = true;
+  });
+  return { sealed: sealed, nos: nos };
+}
+function stripFalseSealedTitle(title){
+  var t = String(title || '');
+  t = t.replace(/\s*[&+,/|-]\s*(?:factory\s+)?sealed\b/ig, ' ');
+  t = t.replace(/\b(?:factory\s+)?sealed\b/ig, ' ');
+  t = t.replace(/\bnew old stock\b/ig, ' ');
+  t = t.replace(/\s{2,}/g, ' ').replace(/\s+([,&])\s*$/g, '').trim();
+  return t;
+}
+function stripSealedClaims(text){
+  var s = String(text == null ? '' : text);
+  if(!s) return s;
+  var parts = s.split(/(?<=[.!])\s+/);
+  var kept = parts.filter(function(part){ return !/\b(sealed|new old stock|\bnos\b)\b/i.test(part); });
+  return kept.join(' ').replace(/\s{2,}/g, ' ').trim();
+}
+
 function classifyNotes(notes){
   var s = String(notes || '').toLowerCase().replace(/\s+/g, ' ').trim();
   var pack = {
@@ -228,10 +277,11 @@ function classifyNotes(notes){
   // "unopened" does not count as opened. "unsealed" does.
   var openedSrc = s.replace(/\bunopened\b/g, ' ');
   pack.opened = /\b(open[\s-]?box|new open box|box opened|unsealed|opened)\b/.test(openedSrc);
-  pack.nos = /\bnew old stock\b/.test(s) || /\bnos\b/.test(s);
-  pack.sealed = pack.nos || /\b(factory sealed|new sealed|sealed|unopened|new in box|nib)\b/.test(s);
+  var seal = wholeItemSeal(notes);
+  pack.nos = seal.nos;
+  pack.sealed = seal.sealed;
   // A sealed box that was then opened is open box, not New.
-  if(pack.opened) pack.sealed = false;
+  if(pack.opened){ pack.sealed = false; pack.nos = false; }
   var newSrc = s
     .replace(/\bnew old stock\b/g, ' ')
     .replace(/\bnew in box\b/g, ' ')
@@ -556,6 +606,12 @@ function applyTextRules(listing, decision, notes, asIs, record, extraNotes){
     listing.condition_box = openBoxConditionText(notes, pack);
   } else if(decision.id === 1500 && (pack.unused || pack.bareNew)){
     listing.condition_box = 'Unused. No original packaging noted.';
+  }
+  // A sealed accessory inside a used bundle must not make the title or the
+  // eBay condition say Sealed. Whole-item sealed notes already took the branch above.
+  if(!(pack.sealed && !pack.opened)){
+    if(listing.title) listing.title = stripFalseSealedTitle(listing.title);
+    if(listing.condition_box) listing.condition_box = stripSealedClaims(listing.condition_box);
   }
   if(decision.forbidUntested){
     if(listing.title) listing.title = stripUntested(listing.title);
