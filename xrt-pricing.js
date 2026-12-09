@@ -101,19 +101,25 @@ function compFamily(comp){
   return 'unknown';
 }
 function isLotComp(comp){
-  return /\blot of\b|\blots of\b|\bset of\s+\d+/i.test(String(comp && comp.title || ''));
+  return /\blot of\b|\blots of\b|\bset of\s+\d+|\b\d+\s*-\s*pack\b/i.test(String(comp && comp.title || ''));
+}
+function lotCount(comp){
+  var title = String(comp && comp.title || '');
+  var m = title.match(/\b(?:lot|set|pack)s?\s+of\s+(\d+)/i) || title.match(/\b(\d+)\s*-\s*pack\b/i);
+  return m ? (parseInt(m[1], 10) || 0) : 0;
 }
 
 function relevantSolds(solds, opts){
   opts = opts || {};
   var now = opts.now || Date.now();
   var tokens = opts.identityTokens || [];
-  var wantLot = !!opts.isLot;
+  var lotMode = opts.lotMode || (opts.isLot ? 'lot' : 'single');
   return (solds || []).filter(function(comp){
     if(!compMatchesIdentity(comp, tokens)) return false;
     if(!withinWindow(comp.soldDate, now)) return false;
     if(buyerTotal(comp) <= 0) return false;
-    if(wantLot) return isLotComp(comp);
+    if(lotMode === 'any') return true;
+    if(lotMode === 'lot') return isLotComp(comp);
     return !isLotComp(comp);
   });
 }
@@ -143,6 +149,7 @@ function groundPrice(opts){
       price_confidence: 'override',
       price_basis: 'override',
       price_note: 'Price set by a person.',
+      comps_reason: '',
       ceiling: null,
       sold_comps: [],
       new_comps: [],
@@ -151,14 +158,28 @@ function groundPrice(opts){
   }
   var partsLike = !!(opts.parts || opts.asIs || parseInt(opts.conditionId, 10) === 7000);
   var familyWant = partsLike ? 'parts' : (parseInt(opts.conditionId, 10) === 1000 || parseInt(opts.conditionId, 10) === 1500 ? 'new' : 'used');
-  var pool = relevantSolds(opts.solds, opts);
+  var lotQty = parseInt(opts.lotQty, 10) || 1;
+  var wantLot = !!opts.isLot && lotQty > 1;
+  var LOT_DISCOUNT = 0.10;
   function usable(comp, family){
     var f = compFamily(comp);
     if(family === 'used') return f === 'used' || f === 'unknown';
     return f === family;
   }
-  var matched = pool.filter(function(comp){ return usable(comp, familyWant); });
+  var soldOpts = { now: opts.now, identityTokens: opts.identityTokens };
+  var singlePool = relevantSolds(opts.solds, Object.assign({ lotMode: 'single' }, soldOpts));
+  var lotPool = relevantSolds(opts.solds, Object.assign({ lotMode: 'lot' }, soldOpts)).filter(function(comp){
+    if(!wantLot) return false;
+    var n = lotCount(comp);
+    return !n || n === lotQty;
+  });
+  var lotMatched = lotPool.filter(function(comp){ return usable(comp, familyWant); });
+  var singleMatched = singlePool.filter(function(comp){ return usable(comp, familyWant); });
+  var useLot = wantLot && lotMatched.length > 0;
+  var pool = useLot ? lotPool : singlePool;
+  var matched = useLot ? lotMatched : singleMatched;
   var working = pool.filter(function(comp){ return compFamily(comp) === 'used' || compFamily(comp) === 'unknown'; });
+  var useUnits = wantLot && !useLot && (matched.length > 0 || (partsLike && working.length > 0));
   var shown = matched.map(shapeComp).sort(function(a, b){ return String(b.sold_date).localeCompare(String(a.sold_date)); }).slice(0, 8);
   var totals = matched.map(buyerTotal).filter(function(n){ return n > 0; });
   var high = totals.length ? Math.max.apply(null, totals) : 0;
@@ -190,6 +211,23 @@ function groundPrice(opts){
   var confidence = 'ok';
   var basis = '';
   var note = '';
+  var compsReason = '';
+  var lookupReason = (opts.lookup && opts.lookup.reason) || '';
+  function soldGap(extra){
+    var tail = extra || '';
+    if(lookupReason === 'sold_lookup_blocked'){
+      return 'Sold lookup blocked. ' + tail + 'This is not the same as no sales. Low confidence — check this price before listing.';
+    }
+    if((opts.rawSoldCount || 0) > 0){
+      return 'Sold listings came back, but none matched this item (same condition, last 90 days, this model). ' + tail + 'Low confidence — check this price before listing.';
+    }
+    return 'No sales found. ' + tail + 'Low confidence — check this price before listing.';
+  }
+  function gapReason(){
+    if(lookupReason === 'sold_lookup_blocked') return 'sold_lookup_blocked';
+    if((opts.rawSoldCount || 0) > 0) return 'no_matching_solds';
+    return 'no_sales_found';
+  }
 
   if(partsLike && (totals.length || lowestWorking > 0)){
     if(totals.length) suggested = mid;
@@ -218,13 +256,41 @@ function groundPrice(opts){
     if(suggested > ceiling) suggested = ceiling;
     confidence = 'low';
     basis = 'no_solds_new_ceiling';
-    note = 'No sold comps in the last 90 days. ' + (lowestNew > 0 ? ('Lowest comparable new listing is $' + dollars(lowestNew) + ' with shipping. ') : '') + (lowestUsedAsk > 0 ? ('Lowest current used asking price is $' + dollars(lowestUsedAsk) + ' with shipping. ') : '') + 'Suggested price is not above that. Low confidence — check this before listing.';
+    compsReason = gapReason();
+    var askBits = (lowestNew > 0 ? ('Lowest comparable new listing is $' + dollars(lowestNew) + ' with shipping. ') : '') + (lowestUsedAsk > 0 ? ('Lowest current used asking price is $' + dollars(lowestUsedAsk) + ' with shipping. ') : '') + 'Suggested price is not above that current ask. ';
+    note = soldGap(askBits);
   } else {
     suggested = ai;
     ceiling = null;
     confidence = 'low';
     basis = 'no_solds';
-    note = 'No sold comps in the last 90 days and no comparable new listing. Low confidence — check this price before listing.';
+    compsReason = gapReason();
+    note = soldGap('No comparable current listing either. ');
+  }
+  if(useUnits && suggested > 0 && (basis === 'sold_median' || basis === 'parts_below_working')){
+    var unitSuggested = suggested;
+    var unitHigh = high;
+    var unitMid = mid;
+    var unitLow = low;
+    suggested = roundMoney(unitSuggested * lotQty * (1 - LOT_DISCOUNT));
+    var lotCap = unitHigh > 0 ? roundMoney(unitHigh * lotQty) : 0;
+    if(lotCap > 0 && suggested > lotCap) suggested = lotCap;
+    mid = unitMid > 0 ? roundMoney(unitMid * lotQty) : suggested;
+    high = lotCap || suggested;
+    low = unitLow > 0 ? roundMoney(unitLow * lotQty) : suggested;
+    ceiling = high;
+    if(basis === 'sold_median'){
+      basis = 'unit_x_lot';
+      note = 'Lot of ' + lotQty + ': no matching lot solds. Per-unit median $' + dollars(unitMid) + ' × ' + lotQty + ' = $' + dollars(unitMid * lotQty) + ', minus 10% lot discount = $' + dollars(suggested) + '. Not above the highest single sale ($' + dollars(unitHigh) + ') times ' + lotQty + '.';
+    } else {
+      note = 'Lot of ' + lotQty + ' for parts. Per-unit price $' + dollars(unitSuggested) + ' × ' + lotQty + ', minus 10% lot discount = $' + dollars(suggested) + '.';
+    }
+  }
+  if(useLot && basis === 'sold_median'){
+    basis = 'lot_comps';
+    note = 'Lot of ' + lotQty + ': lot solds. ' + note;
+  } else if(useLot && basis === 'parts_below_working'){
+    note = 'Lot of ' + lotQty + ': lot solds. ' + note;
   }
   suggested = roundMoney(suggested);
   return {
@@ -235,6 +301,7 @@ function groundPrice(opts){
     price_confidence: confidence,
     price_basis: basis,
     price_note: note,
+    comps_reason: compsReason,
     ceiling: ceiling,
     sold_comps: shown,
     new_comps: confidence === 'low' ? newShown : [],
@@ -269,12 +336,15 @@ function applyGroundedPrice(record, evidence, now){
     activeNew: (evidence && evidence.activeNew) || [],
     activeUsed: (evidence && evidence.activeUsed) || [],
     identityTokens: identityTokens(record),
+    lookup: evidence && evidence.lookup,
+    rawSoldCount: evidence && evidence.sold ? evidence.sold.length : 0,
     now: now || Date.now()
   });
   listing.sold_comps = grounded.sold_comps;
   listing.new_comps = grounded.new_comps;
   listing.price_confidence = grounded.price_confidence;
   listing.price_basis = grounded.price_basis;
+  listing.comps_reason = grounded.comps_reason || '';
   listing.comp_ceiling = grounded.ceiling;
   if(grounded.price_confidence === 'override') return record;
   if(!(grounded.suggested_price > 0)){
@@ -288,7 +358,7 @@ function applyGroundedPrice(record, evidence, now){
   listing.price_note = grounded.price_note;
   listing.accept_price = roundMoney(grounded.suggested_price * 0.8);
   listing.decline_price = roundMoney(grounded.suggested_price * 0.6);
-  if(grounded.price_basis === 'sold_median' || grounded.price_basis === 'parts_below_working' || grounded.price_basis === 'no_solds_new_ceiling'){
+  if(grounded.price_basis === 'sold_median' || grounded.price_basis === 'lot_comps' || grounded.price_basis === 'unit_x_lot' || grounded.price_basis === 'parts_below_working' || grounded.price_basis === 'no_solds_new_ceiling'){
     listing.price_is_fallback = false;
   }
   return record;
@@ -403,7 +473,52 @@ function compSearchQuery(record){
   if(q.length < 3){
     q = String(listing.title || '').replace(/\b(sealed|for parts or repair|for parts|tested|grade\s+[abcd])\b/ig, ' ');
   }
+  q = q.replace(/\blot of\s+\d+\b/ig, ' ');
   return q.replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+function compSearchQueries(record){
+  var base = compSearchQuery(record);
+  var listing = (record && record.listing) || {};
+  var qty = parseInt(listing.lot_quantity, 10) || 1;
+  var isLot = !!(listing.is_lot && qty > 1);
+  var out = [];
+  if(isLot && base) out.push({ kind: 'lot', q: ('lot of ' + qty + ' ' + base).replace(/\s+/g, ' ').trim().slice(0, 80) });
+  if(base) out.push({ kind: 'single', q: base });
+  return out;
+}
+function soldPageBlock(status, html){
+  var code = parseInt(status, 10) || 0;
+  var src = String(html || '');
+  if(/pardon our interruption/i.test(src)) return 'captcha';
+  if(/<title[^>]*>\s*error page/i.test(src)) return code === 403 ? 'http_403' : 'error_page';
+  if(/captcha|recaptcha|are you a robot|robot check/i.test(src) && src.length < 80000) return 'captcha';
+  if(code === 403) return 'http_403';
+  if(code === 429) return 'http_429';
+  if(code === 401) return 'http_401';
+  if(code === 503) return 'http_503';
+  if(code >= 400) return 'http_' + code;
+  return '';
+}
+function soldPageEmptyKind(status, html, parsedCount){
+  if(soldPageBlock(status, html)) return 'blocked';
+  if(parsedCount > 0) return 'ok';
+  var src = String(html || '');
+  var code = parseInt(status, 10) || 0;
+  if(src.length > 2 && src.charCodeAt(0) === 31 && src.charCodeAt(1) === 139) return 'unparsed';
+  if(/no exact matches found|0 results found|did not match any items/i.test(src)) return 'no_sales';
+  if(code >= 200 && code < 300 && src.length > 40000) return 'unparsed';
+  if(code >= 200 && code < 300) return 'no_sales';
+  return 'blocked';
+}
+function lookupReason(attempts){
+  var sold = (attempts || []).filter(function(a){ return a && (a.source === 'insights' || a.source === 'soldpage'); });
+  if(sold.some(function(a){ return a.results > 0; })) return '';
+  var cleanEmpty = sold.some(function(a){
+    var status = parseInt(a.status, 10);
+    return !a.blocked && a.emptyKind !== 'unparsed' && status >= 200 && status < 300 && !(a.results > 0);
+  });
+  if(cleanEmpty) return 'no_sales_found';
+  return 'sold_lookup_blocked';
 }
 
 function dateLabel(iso){
@@ -413,14 +528,28 @@ function dateLabel(iso){
   var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return months[d.getUTCMonth()] + ' ' + d.getUTCDate() + ', ' + d.getUTCFullYear();
 }
+function basisLine(listing){
+  if(listing.price_basis === 'lot_comps') return 'Basis: lot solds (median of same-condition sales, not above the highest).';
+  if(listing.price_basis === 'unit_x_lot') return 'Basis: per-unit solds × lot size, with a 10% lot discount. No matching lot solds.';
+  if(listing.price_basis === 'sold_median') return 'Basis: same-condition solds.';
+  return '';
+}
 function compsHtml(listing){
   listing = listing || {};
   var bits = [];
+  if(listing.comps_reason === 'sold_lookup_blocked'){
+    bits.push('<div style="flex:1 0 100%;color:#e65100;font-weight:bold;">Sold lookup blocked. eBay did not return sold listings, so this is not "no sales".</div>');
+  } else if(listing.comps_reason === 'no_sales_found'){
+    bits.push('<div style="flex:1 0 100%;color:#e65100;font-weight:bold;">No sales found for this search.</div>');
+  } else if(listing.comps_reason === 'no_matching_solds'){
+    bits.push('<div style="flex:1 0 100%;color:#e65100;font-weight:bold;">Sold listings came back, but none matched this item.</div>');
+  }
   if(listing.price_confidence === 'low'){
     bits.push('<div style="flex:1 0 100%;color:#e65100;font-weight:bold;">Low confidence — check this price before listing.</div>');
   }
   var comps = Array.isArray(listing.sold_comps) ? listing.sold_comps : [];
-  if(!comps.length && listing.price_confidence !== 'low') return bits.join('');
+  var why = basisLine(listing);
+  if(!comps.length && listing.price_confidence !== 'low' && !listing.comps_reason && !why) return bits.join('');
   if(comps.length){
     var rows = comps.map(function(c){
       var when = dateLabel(c.sold_date);
@@ -428,7 +557,9 @@ function compsHtml(listing){
       var link = c.url ? ('<a href="' + esc(c.url) + '" target="_blank" rel="noopener">' + esc(c.title || 'Sold listing') + '</a>') : esc(c.title || 'Sold listing');
       return '<li>' + link + ' — ' + (when ? (esc(when) + ' — ') : '') + '$' + dollars(c.price) + ship + ' = $' + dollars(c.total) + (c.condition ? (' (' + esc(c.condition) + ')') : '') + '</li>';
     }).join('');
-    bits.push('<div style="flex:1 0 100%;font-size:12.5px;color:#333;"><b>Sold comps used</b> (price + shipping, last 90 days)<ul style="margin:4px 0 0 18px;padding:0;">' + rows + '</ul></div>');
+    bits.push('<div style="flex:1 0 100%;font-size:12.5px;color:#333;"><b>Sold comps used</b> (price + shipping, last 90 days)' + (why ? ('<div>' + esc(why) + '</div>') : '') + '<ul style="margin:4px 0 0 18px;padding:0;">' + rows + '</ul></div>');
+  } else if(why){
+    bits.push('<div style="flex:1 0 100%;font-size:12.5px;color:#333;"><b>Sold comps used</b><div>' + esc(why) + '</div></div>');
   }
   var news = Array.isArray(listing.new_comps) ? listing.new_comps : [];
   if(news.length && listing.price_confidence === 'low'){
@@ -483,6 +614,10 @@ module.exports = {
   parseBrowseActives: parseBrowseActives,
   parseSoldSearchHtml: parseSoldSearchHtml,
   compSearchQuery: compSearchQuery,
+  compSearchQueries: compSearchQueries,
+  soldPageBlock: soldPageBlock,
+  soldPageEmptyKind: soldPageEmptyKind,
+  lookupReason: lookupReason,
   compsHtml: compsHtml,
   mainDeviceQuery: mainDeviceQuery,
   accessoryMismatch: accessoryMismatch,
