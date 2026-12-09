@@ -1236,6 +1236,7 @@ function toolsNav(role){
     + (role === 'admin' ? link('/package-audit', 'Package audit') : '')
     + (role === 'admin' ? link('/condition-fix', 'Fix sealed listings') : '')
     + (role === 'admin' ? link('/revise-text', 'Revise listing text') : '')
+    + (role === 'admin' ? link('/revise-package', 'Revise package') : '')
     + (role === 'admin' ? link('/settings', 'Settings') : '')
     + '</div>';
 }
@@ -3049,6 +3050,41 @@ function policyWeightLimitLb(name){
   var m = String(name || '').match(/(\d+(?:\.\d+)?)\s*lbs?\s+or\s+less/i);
   return m ? parseFloat(m[1]) : 0;
 }
+function auditPolicyKind(name){
+  var s = String(name || '').toLowerCase();
+  if(s.indexOf('heavy') >= 0) return 'heavy';
+  if(s.indexOf('fedex') >= 0) return 'fedex';
+  if(/\bga\b/.test(s) || s.indexOf('ground advantage') >= 0 || s.indexOf('6lbs or less') >= 0 || s.indexOf('6 lbs or less') >= 0) return 'ga';
+  return '';
+}
+function auditHasCard(app){
+  if(!app || typeof app !== 'object') return false;
+  if(app.hasCard === false) return false;
+  if(app.hasCard === true) return true;
+  if(app.sku) return true;
+  if(app.box) return true;
+  if((parseFloat(app.weightLb) || 0) > 0) return true;
+  if((parseFloat(app.length) || 0) > 0) return true;
+  return false;
+}
+function auditDefaultBox(weightLb){
+  var oz = Math.round((parseFloat(weightLb) || 0) * 16);
+  if(oz <= 15) return '12x8x8';
+  if(oz <= 96) return '15x12x10';
+  if(oz <= 240) return '22x13x15';
+  return '24x18x18';
+}
+function auditSameBox(length, width, height, spec){
+  var want = String(spec || '').split(/x/i).map(function(s){ return Math.round((parseFloat(s) || 0) * 10) / 10; }).sort(function(a, b){ return a - b; });
+  if(want.length !== 3 || !(want[0] > 0)) return false;
+  var got = [length, width, height].map(function(n){ return Math.round((parseFloat(n) || 0) * 10) / 10; }).sort(function(a, b){ return a - b; });
+  return got[0] === want[0] && got[1] === want[1] && got[2] === want[2];
+}
+function auditDimDivisor(policyName){
+  var kind = auditPolicyKind(policyName);
+  if(kind === 'fedex' || kind === 'heavy') return 139;
+  return 166;
+}
 function splitAuditLb(lb){
   if(!(lb > 0)) return { lb: 0, oz: 0 };
   var total = Math.round(lb * 16);
@@ -3070,18 +3106,28 @@ function packageAuditRow(listItem, parsed, app){
   if(!(length > 0 && width > 0 && height > 0)) flags.push('dims_missing');
   var limit = policyWeightLimitLb(policy);
   if(weightLb > 0 && limit > 0 && weightLb > limit + 0.02) flags.push('over_policy');
+  var kind = auditPolicyKind(policy);
+  if(weightLb > 0 && weightLb <= 15.02 && kind === 'heavy') flags.push('light_on_heavy');
+  if(weightLb > 0 && weightLb <= 6.02 && kind === 'fedex') flags.push('light_on_fedex');
+  if(weightLb > 6.02 && kind === 'ga') flags.push('ga_over');
   var vol = (length > 0 && width > 0 && height > 0) ? length * width * height : 0;
-  var dimLb = vol > 0 ? vol / 166 : 0;
-  if(weightLb > 0 && dimLb > weightLb * 2 && vol > 1728) flags.push('dim_weight');
+  var divisor = auditDimDivisor(policy);
+  var dimLb = vol > 0 ? vol / divisor : 0;
+  var dimApplies = kind === 'fedex' || kind === 'heavy' ? vol > 0 : vol > 1728;
+  if(weightLb > 0 && dimApplies && dimLb > weightLb * 2) flags.push('dim_weight');
+  if(weightLb > 0 && length > 0 && width > 0 && height > 0 && auditSameBox(length, width, height, auditDefaultBox(weightLb))) flags.push('default_box');
+  var hasCard = auditHasCard(app);
   var appLb = parseFloat(app.weightLb) || 0;
   var differs = false;
-  if(weightLb > 0 || appLb > 0){
-    if(Math.abs(weightLb - appLb) > 0.05) differs = true;
-  }
-  if(length > 0 || (parseFloat(app.length) || 0) > 0){
-    if(Math.abs(length - (parseFloat(app.length) || 0)) > 0.2) differs = true;
-    if(Math.abs(width - (parseFloat(app.width) || 0)) > 0.2) differs = true;
-    if(Math.abs(height - (parseFloat(app.height) || 0)) > 0.2) differs = true;
+  if(hasCard){
+    if(weightLb > 0 || appLb > 0){
+      if(Math.abs(weightLb - appLb) > 0.05) differs = true;
+    }
+    if(length > 0 || (parseFloat(app.length) || 0) > 0){
+      if(Math.abs(length - (parseFloat(app.length) || 0)) > 0.2) differs = true;
+      if(Math.abs(width - (parseFloat(app.width) || 0)) > 0.2) differs = true;
+      if(Math.abs(height - (parseFloat(app.height) || 0)) > 0.2) differs = true;
+    }
   }
   if(differs) flags.push('differs');
   return {
@@ -3091,6 +3137,7 @@ function packageAuditRow(listItem, parsed, app){
     price: listItem.price != null ? listItem.price : (ebay.price || 0),
     qty: parseInt(listItem.quantity, 10) || 0,
     startTime: listItem.startTime || '',
+    listingDate: String(listItem.startTime || '').slice(0, 10),
     weightLb: parts.lb,
     weightOz: parts.oz,
     weightDecimal: weightLb,
@@ -3105,6 +3152,10 @@ function packageAuditRow(listItem, parsed, app){
     appOverrideBox: app.overrideBox || '',
     appScaleLb: app.scaleLbs || 0,
     appScaleOz: app.scaleOz || 0,
+    hasCard: hasCard,
+    dimLb: Math.round(dimLb * 10) / 10,
+    dimDivisor: divisor,
+    boxNext: app.boxNext || 'measure it',
     flags: flags,
     flagged: flags.length > 0,
     error: failed ? (parsed && parsed.error ? parsed.error : 'eBay did not return this listing') : ''
@@ -3117,17 +3168,19 @@ function csvAuditCell(value){
 }
 function packageAuditCsv(report){
   report = report || {};
-  var header = ['sku','item_id','title','price','qty','weight_lb','weight_oz','length','width','height','package_type','policy_name','app_box','app_weight_lb','app_weight_oz','app_override_lb','app_override_oz','app_override_box','app_scale_lb','app_scale_oz','ebay_differs','dim_weight','weight_missing','over_policy','dims_missing','error'];
+  var header = ['sku','item_id','title','listing_date','price','qty','weight_lb','weight_oz','length','width','height','package_type','policy_name','app_box','app_weight_lb','app_weight_oz','app_override_lb','app_override_oz','app_override_box','app_scale_lb','app_scale_oz','ebay_differs','dim_weight','dim_lb','dim_divisor','weight_missing','over_policy','ga_over','light_on_heavy','light_on_fedex','default_box','dims_missing','box_next','error'];
   var lines = [header.join(',')];
   (report.items || []).forEach(function(row){
     var flags = row.flags || [];
     function has(name){ return flags.indexOf(name) >= 0 ? 'yes' : ''; }
     lines.push([
-      row.sku, row.itemId, row.title, row.price, row.qty, row.weightLb, row.weightOz,
+      row.sku, row.itemId, row.title, row.listingDate || '', row.price, row.qty, row.weightLb, row.weightOz,
       row.length, row.width, row.height, row.packageType, row.policyName,
       row.appBox, row.appWeightLb, row.appWeightOz, row.appOverrideLb, row.appOverrideOz, row.appOverrideBox,
       row.appScaleLb, row.appScaleOz,
-      has('differs'), has('dim_weight'), has('weight_missing'), has('over_policy'), has('dims_missing'),
+      has('differs'), has('dim_weight'), row.dimLb, row.dimDivisor, has('weight_missing'), has('over_policy'),
+      has('ga_over'), has('light_on_heavy'), has('light_on_fedex'), has('default_box'), has('dims_missing'),
+      row.boxNext || 'measure it',
       row.error || report.error || ''
     ].map(csvAuditCell).join(','));
   });
@@ -3232,6 +3285,41 @@ function packageAuditJobView(job){
   }
   return { readOnly: true, wrote: false, status: 'idle', items: [], count: 0, flagged: 0, finishedAt: null, note: 'No audit has finished yet.' };
 }
+function packageAuditFlagText(flags){
+  var labels = {
+    differs: 'differs from the app card',
+    dim_weight: 'dimensional weight',
+    weight_missing: 'weight missing',
+    over_policy: 'over the policy limit',
+    ga_over: 'GA listing over 6 lb',
+    light_on_heavy: '15 lb or less on Heavy Calculated',
+    light_on_fedex: '6 lb or less on FedEx',
+    default_box: 'box is the weight-band default (never measured)',
+    dims_missing: 'dimensions missing'
+  };
+  return (flags || []).map(function(flag){ return labels[flag] || flag; }).join('; ');
+}
+function packageAuditTableHtml(view){
+  var items = (view && view.items) || [];
+  var flagged = items.filter(function(row){ return row.flagged; });
+  if(!flagged.length) return '';
+  var rows = flagged.slice(0, 200).map(function(row){
+    var box = (row.length > 0 && row.width > 0 && row.height > 0) ? (row.length + 'x' + row.width + 'x' + row.height) : '';
+    return '<tr style="vertical-align:top;">'
+      + '<td style="padding:8px;border-top:1px solid #eee;word-break:break-word;">' + htmlEscape(row.sku || '') + '<br><span style="color:#555;">' + htmlEscape(row.itemId || '') + '</span></td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + htmlEscape(row.listingDate || '') + '</td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + htmlEscape(String(row.weightLb || 0)) + ' lb ' + htmlEscape(String(row.weightOz || 0)) + ' oz</td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;">' + htmlEscape(box) + '</td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;word-break:break-word;">' + htmlEscape(row.policyName || '') + '</td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;word-break:break-word;">' + htmlEscape(packageAuditFlagText(row.flags)) + '</td>'
+      + '<td style="padding:8px;border-top:1px solid #eee;word-break:break-word;">' + htmlEscape(row.boxNext || 'measure it') + '</td>'
+      + '</tr>';
+  }).join('');
+  return '<div style="overflow-x:auto;background:#fff;border-radius:8px;margin:0 0 12px;"><table style="border-collapse:collapse;width:100%;font-size:14px;">'
+    + '<tr><th style="text-align:left;padding:8px;">SKU</th><th style="text-align:left;padding:8px;">Listed</th><th style="text-align:left;padding:8px;">Weight</th><th style="text-align:left;padding:8px;">Box</th><th style="text-align:left;padding:8px;">Policy</th><th style="text-align:left;padding:8px;">Flags</th><th style="text-align:left;padding:8px;">Next box</th></tr>'
+    + rows + '</table></div>'
+    + (flagged.length > 200 ? '<p>Showing 200 of ' + flagged.length + ' flagged listings. Download CSV for the rest.</p>' : '');
+}
 function packageAuditPageHtml(role, view){
   view = view || {};
   var statusText = 'No audit has finished yet.';
@@ -3244,6 +3332,8 @@ function packageAuditPageHtml(role, view){
   }
   var intro = '<h1>Package audit</h1>'
     + '<p style="overflow-wrap:anywhere;">Read only. This does not change a listing, a price, or a shipping policy. It reads every active listing in the background and compares the box and weight on eBay with the box and weight this app would send. You can leave this page. The last finished result is kept on disk.</p>'
+    + '<p style="overflow-wrap:anywhere;">A listing is marked differs only when this app has a card for it. Dimensional weight uses 139 for FedEx and Heavy Calculated, and 166 for Ground Advantage (GA, and only when the box is over 1,728 cubic inches). Light items on Heavy or FedEx, a GA listing over 6 lb, and a box that is still the weight-band default are flagged. The next box is measure it, unless the card has an item size, in which case it is recomputed with the current box rule.</p>'
+    + packageAuditTableHtml(view)
     + '<p><button id="auditStart" type="button" style="padding:12px 16px;background:#2e7d32;color:#fff;border:none;border-radius:6px;font-weight:bold;font-size:16px;">Start audit</button></p>'
     + '<p id="auditStatus" style="overflow-wrap:anywhere;">' + htmlEscape(statusText) + '</p>'
     + '<p><a href="/package-audit.csv" style="display:inline-block;padding:12px 16px;background:#1565c0;color:#fff;border-radius:6px;text-decoration:none;font-weight:bold;">Download CSV</a></p>'

@@ -11,6 +11,7 @@ const conditionPolicy = require('./xrt-condition');
 const pricing = require('./xrt-pricing');
 const conditionFix = require('./xrt-condition-fix');
 const textRevisePolicy = require('./xrt-text-revise');
+const packageRevisePolicy = require('./xrt-package-revise');
 const returnPolicy = require('./xrt-return-policy');
 const tradingUsage = require('./xrt-trading-usage');
 
@@ -536,32 +537,61 @@ function effectivePackage(record){
     }
     if(box.empty && bad) box = { ok: false, empty: true, length: 0, width: 0, height: 0, boxSize: '', boxManual: false, error: bad };
   }
-  var lbs = null, oz = null, policyId = null, policyName = '';
+  var lbs = null, oz = null, policyId = null, policyName = '', policyOz = 0, policyReason = '';
+  // The band is the item (scale) weight when that was saved. A draft that only
+  // has the packed/listed weight — including a refresh post whose tier has
+  // final pounds and no shippingPolicyId — uses that packed weight. The
+  // account's first fulfillment policy is never the answer.
+  function bandOf(totalOz, why){
+    var id = String(shippingPolicyIdForOz(totalOz));
+    var name = shippingPolicyName(id);
+    var band = totalOz > 240 ? 'over 15 lb' : (totalOz > 96 ? 'over 6 lb through 15 lb' : '6 lb or less');
+    return { id: id, name: name, oz: totalOz, reason: why + ' is ' + band + ', so ' + name + ' (' + id + ')' };
+  }
   if(manual){
     var totalOz = Math.round((mpLbs * 16) + mpOz);
     lbs = Math.floor(totalOz / 16);
     oz = totalOz % 16;
-    policyId = String(shippingPolicyIdForOz(totalOz));
-    policyName = shippingPolicyName(policyId);
-  } else if(tier && typeof tier.finalLbs === 'number'){
-    lbs = tier.finalLbs;
+    var manualBand = bandOf(totalOz, 'actual package weight ' + lbs + ' lb ' + oz + ' oz');
+    policyId = manualBand.id;
+    policyName = manualBand.name;
+    policyOz = manualBand.oz;
+    policyReason = manualBand.reason;
+  } else if(tier && (typeof tier.finalLbs === 'number' || tier.rawLbs != null || tier.rawOz != null)){
+    lbs = typeof tier.finalLbs === 'number' ? tier.finalLbs : 0;
     oz = tier.finalOz || 0;
-    policyId = tier.shippingPolicyId ? String(tier.shippingPolicyId) : null;
-    policyName = listing.shipping_policy || (policyId ? shippingPolicyName(policyId) : '');
+    var rawKnown = tier.rawLbs != null || tier.rawOz != null;
+    var rawOz = (parseFloat(tier.rawLbs) || 0) * 16 + (parseFloat(tier.rawOz) || 0);
+    var packedOz = (parseFloat(lbs) || 0) * 16 + (parseFloat(oz) || 0);
+    var bandOz = rawKnown ? rawOz : packedOz;
+    var why = rawKnown
+      ? ('item weight ' + (parseFloat(tier.rawLbs) || 0) + ' lb ' + (parseFloat(tier.rawOz) || 0) + ' oz (the band uses the item weight, before packing allowance)')
+      : ('listed package weight ' + (lbs || 0) + ' lb ' + (oz || 0) + ' oz (no saved item weight, so this is not the account\'s first shipping policy)');
+    var tierBand = bandOf(bandOz, why);
+    policyId = tierBand.id;
+    policyName = tierBand.name;
+    policyOz = tierBand.oz;
+    policyReason = tierBand.reason;
   } else {
     var lwUnit = String(listing.listed_weight_unit || 'oz').toLowerCase();
     var lwVal = parseFloat(listing.listed_weight) || 0;
     var legacyOz = Math.round(lwUnit.indexOf('lb') >= 0 ? lwVal * 16 : lwVal);
     lbs = Math.floor(legacyOz / 16);
     oz = legacyOz % 16;
+    var listedBand = bandOf(legacyOz, 'listed package weight ' + lbs + ' lb ' + oz + ' oz (no saved shipping tier)');
     if(lbs >= 1 && oz > 0){ lbs = lbs + 1; oz = 0; }
-    policyName = listing.shipping_policy || '';
+    policyId = listedBand.id;
+    policyName = listedBand.name;
+    policyOz = listedBand.oz;
+    policyReason = listedBand.reason + (legacyOz > 0 ? '' : '. No weight was saved, so this is Ground Advantage, not the account default');
   }
   return {
     manual: manual,
     boxManual: !!box.boxManual,
     policyId: policyId,
     policyName: policyName,
+    policyOz: policyOz,
+    policyReason: policyReason,
     lbs: lbs, oz: oz,
     length: box.length || 0, width: box.width || 0, height: box.height || 0,
     boxSize: box.boxSize || '',
@@ -840,6 +870,9 @@ function boxFitWarning(opts){
   }
   if(!hasDims && total > 96 && total <= 240 && boxVolumeOf(guess) >= 22 * 13 * 15){
     return { ok: false, box: guess, warning: 'No size was entered, so this item would ship in a ' + guess + ' box. Measure it if it is smaller than that.' };
+  }
+  if(!hasDims && total > 240 && boxVolumeOf(guess) >= 24 * 18 * 18){
+    return { ok: false, box: guess, warning: 'No size was entered, so this item over 15 lb would ship in a ' + guess + ' box. Measure it before submitting.' };
   }
   return { ok: true, box: guess, warning: '' };
 }
@@ -3180,6 +3213,303 @@ function handleTextReviseRoute(req, res, pathOnly, query){
 }
 
 var conditionFixBusy = false;
+
+// ---- Revise package (admin only) ----
+// Weight, box dimensions, and shipping policy only. See xrt-package-revise.js.
+var PACKAGE_REVISE_STATE = path.join(DATA_DIR, 'package-revise-state.json');
+var PACKAGE_REVISE_LOG = path.join(DATA_DIR, 'package-revise-log.json');
+var PACKAGE_REVISE_LIVE = path.join(DATA_DIR, 'package-revise-live.json');
+var PACKAGE_REVISE_CACHE_MS = 6 * 60 * 60 * 1000;
+var PACKAGE_REVISE_FRESH_MS = 24 * 60 * 60 * 1000;
+var packageReviseBusy = false;
+var packageReviseState = readPackageReviseState();
+
+function readPackageReviseState(){
+  var s = readJsonFile(PACKAGE_REVISE_STATE, null);
+  if(!s || typeof s !== 'object') s = {};
+  if(s.preview && s.preview.status === 'reading'){
+    s.preview.status = 'error';
+    s.preview.error = 'The app restarted while reading. Start the preview again.';
+  }
+  if(s.job && s.job.status === 'running'){
+    s.job.status = 'stopped-restart';
+    s.job.message = 'The app restarted. Tap Resume to send the rest.';
+  }
+  return s;
+}
+function savePackageReviseState(){
+  try { fs.writeFileSync(PACKAGE_REVISE_STATE, JSON.stringify(packageReviseState)); }
+  catch(e){ console.log('[PACKAGE] could not save state: ' + e.message); }
+}
+function appendPackageReviseLog(entry){
+  var log = readJsonFile(PACKAGE_REVISE_LOG, []);
+  if(!Array.isArray(log)) log = [];
+  log.push(entry);
+  log = packageRevisePolicy.trimLog(log);
+  try { fs.writeFileSync(PACKAGE_REVISE_LOG, JSON.stringify(log)); }
+  catch(e){ console.log('[PACKAGE] could not write the log: ' + e.message); }
+}
+function packageReviseFindRow(itemId){
+  var id = String(itemId || '').replace(/\D/g, '');
+  var rows = (packageReviseState.preview && packageReviseState.preview.rows) || [];
+  for(var i = 0; i < rows.length; i++){ if(rows[i].itemId === id) return { row: rows[i], at: packageReviseState.preview.builtAt }; }
+  return null;
+}
+function packageReviseJobView(job){
+  if(!job) return null;
+  var out = JSON.parse(JSON.stringify(job));
+  out.counts = packageRevisePolicy.jobCounts(job);
+  out.canResume = packageRevisePolicy.canResume(job).ok && !packageReviseBusy;
+  out.rows = (out.rows || []).map(function(r){
+    return { itemId: r.itemId, sku: r.sku, status: r.status, error: r.error, why: r.why, at: r.at };
+  });
+  return out;
+}
+function packageReviseStateView(){
+  var p = packageReviseState.preview;
+  var view = { protectedNote: packageRevisePolicy.PROTECTED_NOTE, tradingCalls: tradingUsage.countForDay(Date.now()) };
+  if(p){
+    view.preview = {
+      id: p.id, status: p.status, scope: p.scope, total: p.total, done: p.done,
+      builtAt: p.builtAt, error: p.error || '', resetAt: p.resetAt || '', counts: p.counts || null,
+      skipped: p.skipped || [], rows: p.rows || []
+    };
+  }
+  view.job = packageReviseJobView(packageReviseState.job);
+  return view;
+}
+function packageReviseAppFor(live){
+  var records = {};
+  try { records = localShipRecords(); } catch(e){ records = {}; }
+  var rec = null;
+  var id = String(live && live.itemId || '').replace(/\D/g, '');
+  var sku = String(live && live.sku || '');
+  var head = sku.split('-')[0];
+  if(id && records[id]) rec = records[id];
+  if(!rec && sku && records['sku:' + sku]) rec = records['sku:' + sku];
+  if(!rec && head && records['sku:' + head]) rec = records['sku:' + head];
+  if(!rec) return { hasCard: false, boxNext: 'measure it' };
+  return appPackageFromRecord(rec);
+}
+function startPackageRevisePreview(ids, opts, callback){
+  opts = opts || {};
+  if(packageReviseBusy){ callback(new Error('Another read or send is running. Wait for it to finish.')); return; }
+  if(!ids.length){ callback(new Error('No listings to read.')); return; }
+  var cache = readJsonFile(PACKAGE_REVISE_LIVE, {});
+  if(!cache || typeof cache !== 'object') cache = {};
+  var now = Date.now();
+  var needRead = ids.filter(function(id){ return opts.refresh || !cache[id] || (now - (cache[id].at || 0)) > PACKAGE_REVISE_CACHE_MS; });
+  var reserve = Math.max(0, parseInt(opts.reserve, 10) || 0);
+  ensureRoom({ aggregate: needRead.length + reserve }, function(_e, gate){
+    if(gate && gate.ok === false){ callback(new Error(gate.error || tradingUsage.NOT_ENOUGH_TEXT)); return; }
+    function begin(token){
+      packageReviseBusy = true;
+      var preview = { id: 'pk' + now.toString(36), status: 'reading', scope: opts.scope || '', total: ids.length, done: 0, startedAt: new Date(now).toISOString(), builtAt: '', rows: [], skipped: [], counts: null, error: '', resetAt: '' };
+      packageReviseState.preview = preview;
+      savePackageReviseState();
+      callback(null, { started: true, total: ids.length, toRead: needRead.length });
+      var lives = [];
+      var i = 0;
+      function finish(status, errText, resetAt){
+        var plan = packageRevisePolicy.buildPlan(lives, packageReviseAppFor);
+        preview.rows = plan.rows;
+        preview.skipped = plan.skipped.concat(opts.missing ? opts.missing.map(function(t){ return { itemId: '', sku: t, reason: 'Not found in the active listings.' }; }) : []);
+        preview.counts = plan.counts;
+        preview.status = status;
+        preview.error = errText || '';
+        preview.resetAt = resetAt || '';
+        preview.builtAt = new Date().toISOString();
+        try { fs.writeFileSync(PACKAGE_REVISE_LIVE, JSON.stringify(cache)); } catch(e){}
+        savePackageReviseState();
+        packageReviseBusy = false;
+        console.log('[PACKAGE] preview ' + status + ': ' + lives.length + ' read, ' + plan.rows.filter(function(r){ return r.mismatch; }).length + ' mismatched');
+      }
+      function next(){
+        if(i >= ids.length){ finish('ready'); return; }
+        var id = ids[i++];
+        var hit = cache[id];
+        if(!opts.refresh && hit && (Date.now() - (hit.at || 0)) <= PACKAGE_REVISE_CACHE_MS && hit.live){
+          lives.push(hit.live); preview.done += 1; setImmediate(next); return;
+        }
+        ebayTradingCall('GetItem', conditionPolicy.getItemReadXml({ itemId: id }), token, function(err, status, body){
+          var limit = tradingUsage.asLimit(err, body);
+          if(limit){
+            preview.done = i - 1;
+            finish('stopped-518', tradingUsage.LIMIT_TEXT, limit.resetAt || '');
+            return;
+          }
+          var live = packageRevisePolicy.parseLiveXml(body);
+          if(!live.itemId) live.itemId = id;
+          if(err && !live.error) live.error = err.message;
+          preview.done += 1;
+          if(!live.error) cache[id] = { at: Date.now(), live: live };
+          lives.push(live);
+          if(preview.done % 10 === 0) savePackageReviseState();
+          setTimeout(next, packageRevisePolicy.READ_PACE_MS);
+        });
+      }
+      next();
+    }
+    if(!needRead.length){ begin(''); return; }
+    getEbayToken(function(err, token){
+      if(err || !token){ callback(new Error('eBay is not connected')); return; }
+      begin(token);
+    });
+  });
+}
+function updateRecordsAfterPackageRevise(row, by){
+  var at = new Date().toISOString();
+  var out = { item: false };
+  try {
+    fs.readdirSync(path.join(DATA_DIR, 'items')).forEach(function(name){
+      var rec = readListingFile(name);
+      if(rec && String(rec.ebay_item_id || '').replace(/\D/g, '') === row.itemId){
+        packageRevisePolicy.applyToListingRecord(rec, row, by, at);
+        writeListingFile(name, rec);
+        out.item = true;
+      }
+    });
+  } catch(e){ console.log('[PACKAGE] item record: ' + e.message); }
+  return out;
+}
+function packageReviseDeps(){
+  return {
+    limitText: tradingUsage.LIMIT_TEXT,
+    halted: function(){ return tradingUsage.currentHalt(Date.now()); },
+    asLimit: function(err, body){ return tradingUsage.asLimit(err, body); },
+    send: function(row, cb){
+      getEbayToken(function(tErr, token){
+        if(tErr || !token){ var e = new Error('eBay is not connected'); e.noToken = true; cb(e, 0, ''); return; }
+        ebayTradingCall('ReviseFixedPriceItem', packageRevisePolicy.reviseXml(row), token, cb);
+      });
+    },
+    updateRecords: function(row, by){ return updateRecordsAfterPackageRevise(row, by); },
+    log: function(entry){
+      appendPackageReviseLog(entry);
+      console.log('[PACKAGE] SKU ' + entry.sku + ' Item ' + entry.itemId + (entry.ok ? ' revised' : ' not changed: ' + entry.error));
+    },
+    save: savePackageReviseState
+  };
+}
+function runPackageReviseJob(){
+  var job = packageReviseState.job;
+  packageRevisePolicy.step(job, packageReviseDeps(), function(delay){
+    if(delay == null){
+      packageReviseBusy = false;
+      if(job) console.log('[PACKAGE] job ' + job.id + ' ' + job.status);
+      return;
+    }
+    setTimeout(runPackageReviseJob, delay);
+  });
+}
+function startPackageReviseJob(body, callback){
+  body = body || {};
+  if(packageReviseBusy || (packageReviseState.job && packageReviseState.job.status === 'running')){ callback(new Error('A read or send is already running.'), 409); return; }
+  if(String(body.confirm || '') !== packageRevisePolicy.CONFIRM_WORD){ callback(new Error('Type ' + packageRevisePolicy.CONFIRM_WORD + ' to confirm.'), 400); return; }
+  var name = String(body.name || '').replace(/[^\w .'-]/g, '').trim().slice(0, 60);
+  if(!name){ callback(new Error('Type your name so the log shows who did it.'), 400); return; }
+  var items = Array.isArray(body.items) ? body.items : [];
+  if(!items.length){ callback(new Error('Check at least one listing.'), 400); return; }
+  var rows = [];
+  var seen = {};
+  for(var i = 0; i < items.length; i++){
+    var id = String((items[i] && items[i].itemId) || '').replace(/\D/g, '');
+    if(!id || seen[id]) continue;
+    seen[id] = 1;
+    var hit = packageReviseFindRow(id);
+    if(!hit){ callback(new Error('Item ' + id + ' is not in the preview. Build the preview again.'), 400); return; }
+    var row = hit.row;
+    if(row.blocked || packageRevisePolicy.isProtectedSku(row.sku)){ callback(new Error('SKU ' + row.sku + ' is blocked and is never changed from this page.'), 403); return; }
+    var at = Date.parse(hit.at || '');
+    if(!isFinite(at) || (Date.now() - at) > PACKAGE_REVISE_FRESH_MS){ callback(new Error('The preview for SKU ' + row.sku + ' is more than 24 hours old. Build it again.'), 409); return; }
+    var bad = packageRevisePolicy.validateSend(row);
+    if(bad){ callback(new Error('SKU ' + row.sku + ': ' + bad), 400); return; }
+    rows.push(row);
+  }
+  if(!rows.length){ callback(new Error('Nothing to send.'), 400); return; }
+  var reserve = Math.max(0, parseInt(body.reserve, 10) || 0);
+  ensureRoom({ aggregate: rows.length + reserve, revise: rows.length }, function(_e, gate){
+    if(gate && gate.ok === false){ callback(new Error(gate.error || tradingUsage.NOT_ENOUGH_TEXT), 409); return; }
+    var job = packageRevisePolicy.newJob({ by: name + ' (admin)', rows: rows });
+    job.status = 'running';
+    packageReviseState.job = job;
+    packageReviseBusy = true;
+    savePackageReviseState();
+    console.log('[PACKAGE] job ' + job.id + ' started by ' + job.by + ': ' + rows.length + ' listings');
+    callback(null, 200, { ok: true, jobId: job.id, queued: rows.length });
+    setTimeout(runPackageReviseJob, 50);
+  });
+}
+function handlePackageReviseRoute(req, res, pathOnly){
+  var isPage = req.method === 'GET' && pathOnly === '/revise-package';
+  var isApi = /^\/api\/package-revise\//.test(pathOnly);
+  if(!isPage && !isApi) return false;
+  if(req.xrtRole !== 'admin'){ sendJSON(res, 403, { error: 'Kendall (admin) has to approve package revisions.' }); return true; }
+  if(isPage){
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(packageRevisePolicy.pageHtml());
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/package-revise/state'){
+    sendJSON(res, 200, packageReviseStateView());
+    return true;
+  }
+  if(req.method !== 'POST'){ sendJSON(res, 405, { error: 'Use POST.' }); return true; }
+  parseBody(req, function(err, body){
+    if(err || !body){ sendJSON(res, 400, { error: 'Bad request' }); return; }
+    if(pathOnly === '/api/package-revise/preview'){
+      var scope = String(body.scope || '');
+      var ids = [];
+      var missing = [];
+      if(scope === 'all'){
+        var active = readJsonFile(ACTIVE_LISTINGS_FILE, null);
+        ids = ((active && active.items) || []).map(function(r){ return String(r.itemId || ''); }).filter(Boolean);
+      } else {
+        var found = textReviseResolve(String(body.query || ''));
+        ids = found.ids;
+        missing = found.missing;
+      }
+      startPackageRevisePreview(ids, { scope: scope, missing: missing, reserve: body.reserve, refresh: body.refresh === true }, function(pErr, started){
+        if(pErr){ sendJSON(res, 200, { error: pErr.message }); return; }
+        sendJSON(res, 200, started);
+      });
+      return;
+    }
+    if(pathOnly === '/api/package-revise/apply'){
+      startPackageReviseJob(body, function(aErr, status, payload){
+        if(aErr){ sendJSON(res, status || 400, { error: aErr.message }); return; }
+        sendJSON(res, status || 200, payload);
+      });
+      return;
+    }
+    if(pathOnly === '/api/package-revise/resume'){
+      var job = packageReviseState.job;
+      var can = packageRevisePolicy.canResume(job, Date.now());
+      if(!can.ok || packageReviseBusy){ sendJSON(res, 200, { error: can.error || 'It is still running.' }); return; }
+      if(tradingUsage.currentHalt(Date.now())){ sendJSON(res, 200, { error: tradingUsage.LIMIT_TEXT }); return; }
+      ensureRoom({ aggregate: packageRevisePolicy.pendingRows(job).length, revise: packageRevisePolicy.pendingRows(job).length }, function(_e, gate){
+        if(gate && gate.ok === false){ sendJSON(res, 200, { error: gate.error || tradingUsage.NOT_ENOUGH_TEXT }); return; }
+        job.status = 'running';
+        job.message = '';
+        packageReviseBusy = true;
+        savePackageReviseState();
+        sendJSON(res, 200, { ok: true });
+        setTimeout(runPackageReviseJob, 50);
+      });
+      return;
+    }
+    if(pathOnly === '/api/package-revise/stop'){
+      var j = packageReviseState.job;
+      if(!j || j.status !== 'running'){ sendJSON(res, 200, { error: 'Nothing is running.' }); return; }
+      j.stopRequested = true;
+      savePackageReviseState();
+      sendJSON(res, 200, { ok: true });
+      return;
+    }
+    sendJSON(res, 404, { error: 'Not found' });
+  });
+  return true;
+}
 var CONDITION_FIX_LOG = path.join(DATA_DIR, 'condition-fix-log.json');
 function conditionFixApplyAllowed(req){
   return !!(req && req.xrtRole === 'admin');
@@ -3428,7 +3758,27 @@ function startPackageAudit(){
   });
   return begun.body;
 }
+function auditBoxNext(record){
+  record = ensureEnteredMeasure(record || {});
+  var L = parseFloat(record.entered_length) || 0;
+  var W = parseFloat(record.entered_width) || 0;
+  var H = parseFloat(record.entered_height) || 0;
+  if(!(L > 0 && W > 0 && H > 0)) return 'measure it';
+  var oz = 0;
+  if((parseFloat(record.scale_lbs) || 0) > 0 || (parseFloat(record.scale_oz) || 0) > 0){
+    oz = (parseFloat(record.scale_lbs) || 0) * 16 + (parseFloat(record.scale_oz) || 0);
+  } else {
+    var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || {};
+    oz = (parseFloat(tier.rawLbs) || 0) * 16 + (parseFloat(tier.rawOz) || 0);
+    if(!(oz > 0)) oz = (parseFloat(tier.finalLbs) || 0) * 16 + (parseFloat(tier.finalOz) || 0);
+  }
+  if(!(oz > 0)) oz = 16;
+  var pick = selectBestBox(oz, { item_length: L, item_width: W, item_height: H });
+  if(!pick || !(pick.length > 0)) return 'measure it';
+  return pick.length + 'x' + pick.width + 'x' + pick.height;
+}
 function appPackageFromRecord(record){
+  var hasCard = !!(record && (record.listing || record.sku || (record.meta && (record.meta.sku || record.meta.notes || record.meta.voice_transcript))));
   record = record || {};
   try { ensureEnteredMeasure(record); } catch(e){}
   var pkg = effectivePackage(record);
@@ -3445,6 +3795,8 @@ function appPackageFromRecord(record){
     overrideBox = formatBoxTriple(mp.length, mp.width, mp.height);
   }
   return {
+    hasCard: hasCard,
+    boxNext: hasCard ? auditBoxNext(record) : 'measure it',
     sku: String(record.sku || (record.listing && record.listing.custom_sku) || ''),
     box: pkg.boxSize || '',
     length: pkg.length || 0,
@@ -4111,6 +4463,7 @@ function handleSellerOps(req, res){
     return true;
   }
   if(handleTextReviseRoute(req, res, pathOnly, query)) return true;
+  if(handlePackageReviseRoute(req, res, pathOnly, query)) return true;
   if(pathOnly === '/api/ops/condition-fix'){
     if(!buddyAuth(req, res)) return true;
     if(req.method !== 'GET'){
@@ -5101,7 +5454,9 @@ function generateVoiceListingAI(sku, transcript, shelf, pvHints, weightLine, vis
       'STRICT ANTI-HALLUCINATION RULES FOR condition_box AND description_html:\n' +
       'RULE OF STRICT FACTUALITY: Only state what is explicitly mentioned in the voice transcript or indisputably visible in the photos.\n' +
       'NO UNVERIFIED POSITIVE ASSUMPTIONS: Do NOT guess or assume functional/mechanical integrity. Never say "hinge is sturdy", "buttons are responsive", "ports are clean", or "battery cover is present" unless specifically confirmed in the voice notes or clearly shown attached in photos.\n' +
-      'MISSING PARTS ACCURACY: If a compartment is open, empty, or missing in photos and the transcript notes something like "no battery" or "no charger", state only what is missing or visible (e.g. "Battery and battery cover not included"). Never hallucinate that missing covers or accessories are present.\n' +
+      'MISSING PARTS ACCURACY: State that a part is missing only when the seller\'s own words say so (for example "no hard drive", "no power cord", or "no power supply"). Never guess, and never list missing accessories on your own. An open or empty compartment in a photo is not enough. If the transcript does say a part is missing, state only that part (e.g. "Battery and battery cover not included"). Never hallucinate that missing covers or accessories are present.\n' +
+      'CLOSING SENTENCE: every description_html ends with "Please see pictures for condition and what\'s included. Only the items shown are included." Replace any "see pictures for cosmetic condition" line with that sentence.\n' +
+      'EQUIPMENT UPGRADE: never write that the item comes from an equipment upgrade unless the spoken notes say so.\n' +
       'NO INTERNAL LOGISTICS IN BUYER-FACING TEXT: never mention shelf/bin location, the internal SKU or item number, an inventory sticker, or a sticker number (never write "sticker labeled 3172" or "SKU 3172"), or raw scale-weighing instructions (e.g. "put it on the scale", "4 pounds 8 ounces") in the title, condition_box, or description_html — these are warehouse routing details, not something a buyer needs to read. They already flow into their own structured fields.\n' +
       'Keep the condition box strictly factual and concise (2-3 sentences max covering observed cosmetic flaws, testing result, and what is/isn\'t included).\n\n' +
       'LAPTOPS/COMPUTERS — REQUIRED ITEM SPECIFICS: If this item is a laptop, notebook, or netbook, item_specifics MUST include Screen Size, Processor, RAM Size, and Storage Type whenever that information is stated in the transcript or legible in the photos (a BIOS/system-info screen, a spec label on the bottom of the unit, a Windows System page). Only state what you can actually read or was actually spoken — never invent a screen size or processor model that was not confirmed.\n' +
@@ -8669,7 +9024,11 @@ function postRefreshItem(item, callback){
       var newSku = orig.sku || ('XR-' + Date.now().toString(36));
       var record = {
         sku: newSku, grade: gradeLetter, meta: { grade: gradeLetter, quantity: 1 },
-        shipping_tier: { finalLbs: parseInt(imp.weight_lbs != null ? imp.weight_lbs : orig.weight_lbs, 10) || 0, finalOz: parseFloat(imp.weight_oz != null ? imp.weight_oz : orig.weight_oz) || 0, boxSize: allDims ? (imp.dimensions_length + 'x' + imp.dimensions_width + 'x' + imp.dimensions_height) : null, tier: 0 },
+        shipping_tier: (function(){
+          var fLbs = parseInt(imp.weight_lbs != null ? imp.weight_lbs : orig.weight_lbs, 10) || 0;
+          var fOz = parseFloat(imp.weight_oz != null ? imp.weight_oz : orig.weight_oz) || 0;
+          return { finalLbs: fLbs, finalOz: fOz, shippingPolicyId: shippingPolicyIdForOz((fLbs * 16) + fOz), boxSize: allDims ? (imp.dimensions_length + 'x' + imp.dimensions_width + 'x' + imp.dimensions_height) : null, tier: 0 };
+        })(),
         listing: {
           title: imp.title || orig.title || ('SKU ' + newSku),
           description_html: imp.description_html || orig.description_html || '',
@@ -9478,7 +9837,7 @@ function buildListingSystemPrompt(){
     'REQUIRED DESCRIPTION TEMPLATE — MANDATORY, EVERY ITEM, EVERY TIME:',
     '',
     'description_html MUST contain these five sections, in this exact order, with these exact headings,',
-    'and NOTHING before the first heading or after the last section:',
+    'and NOTHING before the first heading. After Specifications, add only the required closing sentence:',
     '',
     '  <h3>Overview</h3>',
     '  <h3>What\'s Included</h3>',
@@ -9510,8 +9869,12 @@ function buildListingSystemPrompt(){
     '- WORKING LINE: the eBay condition description (condition_box) is the exception. When the seller notes, or a Prior listing test result, say the item was tested and works, condition_box must include the sentence "Tested and working." (for a VCR: "Tested and confirmed to play VHS tapes."), after any as-is lead sentence. "Power tested only" is not working. Never add it to For parts or not working, New, or sealed items.',
     '- AS-IS ITEMS: if the seller notes say the item is sold as-is or as is, the condition_box must START with the exact sentence "This item is being sold as-is." before anything else (before "Used condition..."). The Condition section of description_html must also start with that sentence. Do not change the eBay condition because of this.',
     '- Do NOT repeat specs in Overview — Specifications only.',
-    '- Do NOT append a closing paragraph, a sales pitch, a shipping paragraph, or an "Important',
-    '  Notice" block after Specifications. The Specifications section is the end of the description.',
+    '- Do NOT append a closing paragraph, a sales pitch, a shipping paragraph, or an "Important Notice" block. The required closing sentence below is the one exception.',
+    '- CLOSING SENTENCE: every buyer-facing description ends with this exact sentence, after Specifications:',
+    '  "Please see pictures for condition and what\'s included. Only the items shown are included."',
+    '  That sentence replaces any "see pictures for cosmetic condition" or "see photos for cosmetic condition" line. Do not write both.',
+    '- EQUIPMENT UPGRADE: never write that the item "comes from an equipment upgrade" unless the seller notes use those words.',
+    '- MISSING PARTS: state that a part is missing only when the seller notes say so (for example no hard drive, no power cord, or no power supply). Never guess, and never list missing accessories on your own. An empty bay in a photo is not enough.',
     'If you find yourself writing a fact a second time, delete it — the first placement stands.',
     '',
     'Return ONLY this JSON with no markdown:',
@@ -9604,8 +9967,11 @@ function regenerateListing(sku, userNotes, callback){
       applyLotPrice(record.listing, parseInt(record.listing.lot_quantity, 10));
     }
     delete record.listing.price_override;
-    try { conditionPolicy.applyRecord(record); }
+      try { conditionPolicy.applyRecord(record); }
     catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' regen apply failed: ' + condErr.message); }
+    var regenNotes = [meta.notes, meta.test_notes, meta.voice_transcript, userNotes].filter(Boolean).join('\n');
+    if(record.listing.description_html) record.listing.description_html = finishBuyerCopy(record.listing.description_html, regenNotes);
+    if(record.listing.condition_box) record.listing.condition_box = finishBuyerCopy(record.listing.condition_box, regenNotes, { closer: false });
     applySoldComps(record, function(){
       try { settleNewAiPrice(record, 'regenerate'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' regen settle error: ' + e.message); }
       try { fs.writeFileSync(lp, JSON.stringify(record, null, 2)); } catch(e){ callback({success:false, error:'Write failed'}); return; }
@@ -10722,6 +11088,9 @@ function processItem(item, callback) {
         if(pickedCondition) conditionPolicy.stampChosenCondition(result, pickedCondition, 'processor');
         console.log('[CONDITION] SKU ' + sku + ' ' + (condDecision ? condDecision.source : '?') + ' -> ' + (result.listing && result.listing.condition_id));
       } catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' batch apply failed: ' + condErr.message); }
+      var batchNotes = [meta.notes, meta.test_notes, meta.voice_transcript].filter(Boolean).join('\n');
+      if(result.listing && result.listing.description_html) result.listing.description_html = finishBuyerCopy(result.listing.description_html, batchNotes);
+      if(result.listing && result.listing.condition_box) result.listing.condition_box = finishBuyerCopy(result.listing.condition_box, batchNotes, { closer: false });
       applySoldComps(result, function(){
         try { settleNewAiPrice(result, 'initial'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' settle error: ' + e.message); }
         try { fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(result, null, 2)); }
@@ -10989,6 +11358,63 @@ function stripExternalLinks(s){
   v = v.replace(/[ \t]{2,}/g, ' '); // collapse whitespace left behind by a removed citation
   return v;
 }
+// Buyer-facing copy. The closing sentence is required. "Comes from an equipment
+// upgrade" and a missing accessory are kept only when the processor's own notes say so.
+function finishBuyerCopy(html, notes, opts){
+  var CLOSER = 'Please see pictures for condition and what\'s included. Only the items shown are included.';
+  var PARTS = ['hard drive', 'hdd', 'ssd', 'power cord', 'power supply', 'power adapter', 'battery', 'charger', 'remote control', 'remote', 'cable', 'adapter', 'manual', 'stand'];
+  opts = opts || {};
+  function allow(phrase){
+    var n = String(notes || '').toLowerCase();
+    var p = String(phrase || '').toLowerCase();
+    var at = n.indexOf(p);
+    if(at < 0) return false;
+    var window = n.slice(Math.max(0, at - 24), at + p.length + 24);
+    return /\b(no|missing|without|removed|absent|not included)\b/.test(window);
+  }
+  function drop(sentence){
+    var plain = String(sentence || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if(!plain) return '';
+    if(/equipment\s+upgrade/i.test(plain) && !/equipment\s+upgrade/i.test(String(notes || ''))) return '';
+    if(/see\s+(?:pictures|photos)\s+for\s+cosmetic\s+condition/i.test(plain)) return '';
+    for(var i = 0; i < PARTS.length; i++){
+      var part = PARTS[i];
+      var re = new RegExp('\\b' + part.replace(/\s+/g, '\\s+') + '\\b', 'i');
+      if(!re.test(plain)) continue;
+      if(/\b(?:no|missing|not included|is not included|does not include|doesn't include|without)\b/i.test(plain) && !allow(part)) return '';
+    }
+    return sentence;
+  }
+  function filterText(text){
+    var bits = String(text || '').split(/(?<=[.!?])\s+/);
+    var kept = [];
+    bits.forEach(function(bit){
+      var next = drop(bit);
+      if(String(next || '').trim()) kept.push(next);
+    });
+    return kept.join(' ').replace(/\s{2,}/g, ' ').trim();
+  }
+  var s = String(html == null ? '' : html);
+  if(!s.trim()){
+    if(opts.closer === false) return s;
+    return '<p>' + CLOSER + '</p>';
+  }
+  if(/<(?:p|li)\b/i.test(s)){
+    s = s.replace(/<(p|li)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, function(_, tag, attrs, inner){
+      var next = filterText(inner);
+      if(!next) return '';
+      return '<' + tag + (attrs || '') + '>' + next + '</' + tag + '>';
+    });
+  } else {
+    s = filterText(s);
+  }
+  s = s.replace(/<p>\s*<\/p>/gi, '').replace(/<li>\s*<\/li>/gi, '').replace(/\n{3,}/g, '\n\n').trim();
+  if(opts.closer === false) return s;
+  if(s.toLowerCase().indexOf(CLOSER.toLowerCase()) < 0){
+    s = (s ? s + '\n' : '') + '<p>' + CLOSER + '</p>';
+  }
+  return s;
+}
 // Cleans a listing record's title/condition/description/item_specifics in place: strips illegal XML
 // control characters, removes external links/citations, and normalizes item_specifics values via
 // sanitizeSpecificValue. Called once the record is assembled (voice intake) and again right before
@@ -10998,9 +11424,10 @@ function sanitizeListingData(record){
   if(!record || !record.listing) return record;
   var listing = record.listing;
   var stripStickers = require('./xrt-pricing').stripInventoryStickers;
+  var buyerNotes = [record.meta && record.meta.notes, record.meta && record.meta.test_notes, record.meta && record.meta.voice_transcript].filter(Boolean).join('\n');
   if(listing.title) listing.title = stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.title))).trim();
-  if(listing.condition_box) listing.condition_box = stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.condition_box)));
-  if(listing.description_html) listing.description_html = stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.description_html)));
+  if(listing.condition_box) listing.condition_box = finishBuyerCopy(stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.condition_box))), buyerNotes, { closer: false });
+  if(listing.description_html) listing.description_html = finishBuyerCopy(stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.description_html))), buyerNotes);
   if(listing.item_specifics && typeof listing.item_specifics === 'object'){
     Object.keys(listing.item_specifics).forEach(function(k){
       var v = listing.item_specifics[k];
@@ -11200,12 +11627,10 @@ function buildAddItemXml(record, opts){
   // Weight and box are the same numbers the listing card shows (effectivePackage).
   // A saved actual package wins. Otherwise the stored tier box wins. Box text is
   // parsed so 20X16X11 and "20x16x11 (from 20x16x15)" are not dropped.
-  var tier = record.shipping_tier || null;
   var pkg = effectivePackage(record);
   var wLbs = pkg.lbs == null ? 0 : pkg.lbs;
   var wOz = pkg.oz == null ? 0 : pkg.oz;
   var dimXml = '';
-  var mpPolicyId = (pkg.manual && pkg.policyId) ? pkg.policyId : null;
   if(pkg.length > 0 && pkg.width > 0 && pkg.height > 0){
     dimXml = '<PackageDepth unit="inches">' + xmlEscape(String(pkg.height)) + '</PackageDepth>'
            + '<PackageLength unit="inches">' + xmlEscape(String(pkg.length)) + '</PackageLength>'
@@ -11245,15 +11670,11 @@ function buildAddItemXml(record, opts){
   var policies = opts.policies;
   var shippingBlock;
   if(policies && policies.fulfillment_id && policies.payment_id && policies.return_id){
-    var shipId = mpPolicyId ? String(mpPolicyId)
-      : ((tier && tier.shippingPolicyId) ? String(tier.shippingPolicyId)
-      : ((policies.shipping_map && policies.shipping_map[listing.shipping_policy]) || policies.fulfillment_id));
-    if(mpPolicyId){
-      console.log('[EBAY] SKU ' + sku + ' MANUAL package weight ' + wLbs + 'lb ' + wOz + 'oz -> shipping policy '
-        + mpPolicyId + ' (' + shippingPolicyName(mpPolicyId) + ')'
-        + ((tier && tier.shippingPolicyId && String(tier.shippingPolicyId) !== String(mpPolicyId))
-            ? ' — overriding automatic tier policy ' + tier.shippingPolicyId + ' (' + shippingPolicyName(tier.shippingPolicyId) + ')' : ''));
-    }
+    // Weight picks the policy. A missing tier used to fall through to
+    // policies.fulfillment_id, which is whatever policy the Account API
+    // returned first (Heavy Calculated on this account).
+    var shipId = pkg.policyId ? String(pkg.policyId) : String(shippingPolicyIdForOz((wLbs * 16) + wOz));
+    console.log('[EBAY] SKU ' + sku + ' shipping policy ' + shippingPolicyName(shipId) + ' (' + shipId + ') because ' + (pkg.policyReason || ('package weight ' + wLbs + ' lb ' + wOz + ' oz')));
     shippingBlock = '<SellerProfiles>'
       + '<SellerShippingProfile><ShippingProfileID>' + xmlEscape(shipId) + '</ShippingProfileID></SellerShippingProfile>'
       + '<SellerReturnProfile><ReturnProfileID>' + xmlEscape(returnId) + '</ReturnProfileID></SellerReturnProfile>'
@@ -13030,6 +13451,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'<a href="/pricing-rules" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Pricing rules</a>'
     +(role === 'admin' ? '<a href="/condition-fix" style="padding:8px 16px;background:#1565c0;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Fix sealed listings</a>' : '')
     +(role === 'admin' ? '<a href="/revise-text" style="padding:8px 16px;background:#1565c0;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Revise listing text</a>' : '')
+    +(role === 'admin' ? '<a href="/revise-package" style="padding:8px 16px;background:#1565c0;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Revise package</a>' : '')
     +(role === 'admin' ? '<a href="/answer-key" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Answer key</a>' : '')
     +'<a href="/api/listings" style="padding:8px 16px;background:#455a64;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;font-weight:bold;">Refresh</a>'
     +(role === 'admin' && !pageOpts.showingHidden ? '<button onclick="clearAll()" style="padding:8px 16px;background:#ff1744;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;">Clear page</button>' : '')
