@@ -2171,7 +2171,7 @@ test('pricing rules have a read-only page', has("req.url.split('?')[0]==='/prici
     return content.slice(st, e);
   }
   try {
-    var code = ['moneyPrice','appendPriceHistory','includesAndMissing','captureAiPrice','pricingMedian','lotSizeKey','pricingBucketKey','plainRuleSentence','buildPricingRules','ruleForListing','applyPricingRule','auditFingerprint','auditCacheFresh','normalizeAuditResult','publishBlockedByAudit','buildAuditPrompt','escAudit','auditBadgeHtml','pricingRulesHtml'].map(ex).join('\n');
+    var code = ['moneyPrice','appendPriceHistory','includesAndMissing','captureAiPrice','pricingMedian','lotSizeKey','pricingBucketKey','plainRuleSentence','buildPricingRules','ruleForListing','applyPricingRule','auditFingerprint','auditCacheFresh','normalizeAuditResult','publishBlockedByAudit','buildAuditPrompt','escAudit','formatPacific','auditAckWhen','auditBadgeHtml','pricingRulesHtml'].map(ex).join('\n');
     code += '\nvar PRICING_RULE_MIN_SAMPLES = 5;\n';
     var box = {};
     eval(code + '\nbox.append=appendPriceHistory;box.capture=captureAiPrice;box.median=pricingMedian;box.rules=buildPricingRules;box.ruleFor=ruleForListing;box.apply=applyPricingRule;box.fp=auditFingerprint;box.fresh=auditCacheFresh;box.norm=normalizeAuditResult;box.block=publishBlockedByAudit;box.prompt=buildAuditPrompt;box.badge=auditBadgeHtml;box.page=pricingRulesHtml;box.plain=plainRuleSentence;');
@@ -2223,6 +2223,16 @@ test('pricing rules have a read-only page', has("req.url.split('?')[0]==='/prici
     test('a fresh audit is reused', box.fresh(card) === true && /AUDIT WARN/.test(box.badge(card)) && /Publishing is not blocked/.test(box.badge(card)));
     card.listing.suggested_price = 70;
     test('a price change makes the audit stale', box.fresh(card) === false);
+    var failCard = { sku: 3178, quantity: 1, meta: { grade: 'B' }, listing: { suggested_price: 12, title: 'Low Price Radio', description_html: '<p>Used radio.</p>', is_lot: false, lot_quantity: 1, item_specifics: { Brand: 'Acme' }, price_note: '' } };
+    failCard.listing.audit = { verdict: 'fail', suggested_price: 40, reasons: ['Price looks too low versus sold comps'], fingerprint: box.fp(failCard) };
+    var failHtml = box.badge(failCard);
+    test('a failed audit shows the check button', /AUDIT FAIL/.test(failHtml) && /I checked this/.test(failHtml) && /data-needs-ack="1"/.test(failHtml) && /id="ackbtn_3178"/.test(failHtml));
+    failCard.listing.audit_ack = { fingerprint: failCard.listing.audit.fingerprint, at: '2026-12-08T04:42:00.000Z', by: 'admin' };
+    var checkedHtml = box.badge(failCard);
+    test('an acknowledged audit replaces the failed badge', /AUDIT CHECKED/.test(checkedHtml) && /Good to list/.test(checkedHtml) && /data-needs-ack="0"/.test(checkedHtml) && /2026/.test(checkedHtml) && !/AUDIT FAIL/.test(checkedHtml) && !/I checked this/.test(checkedHtml));
+    test('checking an audit paints the card and clears that batch error', has('function showAuditCleared(') && has('AUDIT CHECKED') && has('function clearAuditListError(') && has('Good to list'));
+    test('listing shows a busy button and a batch count', has('function setListButtonBusy(') && has('Listing…') && has('"Listing "') && has('" of "'));
+    test('a missing audit fingerprint is still saved on the check', has('if(!auditNow.fingerprint) auditNow.fingerprint = auditFingerprint(pRec)') && has('needs_ack: access.failAuditNeedsAck(pRec)'));
     var norm = box.norm({ verdict: 'FAIL', reasons: ['lot priced as one unit'], suggested_price: 30 });
     test('audit JSON normalizes to fail', norm.verdict === 'fail' && norm.suggested_price === 30 && norm.reasons[0] === 'lot priced as one unit');
     test('an unknown audit verdict becomes warn', box.norm({ verdict: 'maybe' }).verdict === 'warn');

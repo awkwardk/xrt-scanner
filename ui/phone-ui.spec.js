@@ -292,6 +292,158 @@ test('listing cards show Used and For parts instead of Grade B', async function 
   await expect(page.locator('body')).not.toContainText('Grade B');
 });
 
+test('audit check is visible and listing shows progress', async function ({ page }) {
+  test.setTimeout(45000);
+  const shots = process.env.XRT_UI_SHOTS || '/opt/cursor/artifacts/phone-ui';
+  const artifacts = '/opt/cursor/artifacts';
+  fs.mkdirSync(shots, { recursive: true });
+  fs.mkdirSync(artifacts, { recursive: true });
+  const dialogs = [];
+  page.on('dialog', async function (dialog) {
+    dialogs.push(dialog.type() + ':' + dialog.message());
+    await dialog.accept();
+  });
+  let mode = 'single';
+  let releaseSingle;
+  const singleHold = new Promise(function (resolve) { releaseSingle = resolve; });
+  let releaseBatch;
+  const batchHold = new Promise(function (resolve) { releaseBatch = resolve; });
+  await page.route('**/api/send-to-ebay', async function (route) {
+    const body = route.request().postDataJSON() || {};
+    if (body.usageCheck) {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+      return;
+    }
+    if (mode === 'single') {
+      await singleHold;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, item_id: '9001', listing_url: 'https://www.ebay.com/itm/9001' })
+      });
+      return;
+    }
+    if (mode === 'batch-hold') {
+      await batchHold;
+      mode = 'batch-go';
+    }
+    if (body.sku === 4243) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: false, error: 'eBay did not accept this listing.' })
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, item_id: '9002', listing_url: 'https://www.ebay.com/itm/9002' })
+    });
+  });
+
+  await page.goto('/api/listings', { waitUntil: 'domcontentloaded' });
+  // Fixture cards have no photos or weight, so the page blocks listing. Kendall's
+  // real cards are past that gate. Drop it here so the test can show listing progress.
+  await page.evaluate(function () {
+    ['4242', '4243', '3178'].forEach(function (sku) {
+      var hold = document.getElementById('listhold_' + sku);
+      if (hold) hold.removeAttribute('data-list-block');
+    });
+  });
+  const audit = page.locator('#audit_3178');
+  await audit.scrollIntoViewIfNeeded();
+  await expect(audit).toContainText('AUDIT FAIL');
+  await expect(audit).toContainText('I checked this');
+  await expect(audit).toHaveAttribute('data-needs-ack', '1');
+  await page.screenshot({ path: path.join(shots, 'audit-fail-before.png') });
+  await page.screenshot({ path: path.join(artifacts, 'audit-fail-before.png') });
+  await audit.screenshot({ path: path.join(artifacts, 'audit-fail-before-card.png') });
+
+  const listBtn = page.locator('#ebaybtn_4242');
+  await listBtn.scrollIntoViewIfNeeded();
+  await listBtn.click();
+  await expect(listBtn).toBeDisabled();
+  await expect(listBtn).toContainText('Listing');
+  await expect(listBtn.locator('.xrt-spin')).toBeVisible();
+  const singleState = page.locator('#liststate_4242');
+  await expect(singleState).toBeVisible();
+  await expect(singleState).toHaveAttribute('data-state', 'listing');
+  await expect(singleState).toContainText('Listing');
+  await page.screenshot({ path: path.join(artifacts, 'listing-single-progress.png') });
+  await page.screenshot({ path: path.join(shots, 'listing-single-progress.png') });
+  releaseSingle();
+  await expect(page.locator('#ebaybtn_4242')).toContainText('Listed');
+  await expect(singleState).toBeHidden();
+
+  await page.locator('.bulkSel[value="4243"]').check();
+  await page.locator('.bulkSel[value="3178"]').check();
+  mode = 'batch-hold';
+  await page.locator('#listSelectedBtn').click();
+  await expect(page.locator('#listSelectedBtn')).toBeDisabled();
+  await expect(page.locator('#listSelectedBtn')).toContainText('Listing');
+  await expect(page.locator('#bulkProgress')).toHaveText('Listing 1 of 2');
+  await expect(page.locator('#liststate_4243')).toContainText('Listing');
+  await expect(page.locator('#ebaybtn_4243')).toBeDisabled();
+  await expect(page.locator('#ebaybtn_4243 .xrt-spin')).toBeVisible();
+  await page.locator('#bulkBar').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(artifacts, 'listing-batch-progress.png') });
+  await page.screenshot({ path: path.join(shots, 'listing-batch-progress.png') });
+  await page.locator('#ebaybtn_4243').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(artifacts, 'listing-item-progress.png') });
+
+  releaseBatch();
+  await expect(page.locator('#liststate_4243')).toContainText('eBay did not accept this listing.');
+  await expect(page.locator('#ebaybtn_4243')).toHaveText('Retry');
+  await expect(page.locator('#ebaybtn_4243')).toBeEnabled();
+  await expect(page.locator('#liststate_3178')).toContainText('I checked this');
+  await expect(page.locator('#bulkProgress')).toContainText('3178');
+  await page.locator('#liststate_3178').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(artifacts, 'listing-item-error.png') });
+  await page.screenshot({ path: path.join(shots, 'listing-item-error.png') });
+  await page.locator('#bulkProgress').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(artifacts, 'listing-batch-error.png') });
+  await page.screenshot({ path: path.join(shots, 'listing-batch-error.png') });
+
+  const ackResponse = page.waitForResponse(function (response) {
+    return response.url().indexOf('/api/listings/3178') >= 0 && response.request().method() === 'PATCH';
+  });
+  await page.locator('#ackbtn_3178').click();
+  const ack = await (await ackResponse).json();
+  expect(ack.success).toBe(true);
+  expect(ack.needs_ack).toBe(false);
+  expect(ack.audit_ack && ack.audit_ack.at).toBeTruthy();
+  expect(ack.audit_ack.fingerprint).toBeTruthy();
+  await expect(audit).toContainText('AUDIT CHECKED');
+  await expect(audit).toContainText('Good to list');
+  await expect(audit).toContainText('You checked this');
+  await expect(audit).toHaveAttribute('data-needs-ack', '0');
+  await expect(page.locator('#ackbtn_3178')).toHaveCount(0);
+  await expect(page.locator('#liststate_3178')).toBeHidden();
+  await expect(page.locator('#bulkProgress')).not.toContainText('3178');
+  await expect(page.locator('#bulkProgress')).toContainText('4243');
+  await page.locator('#bulkProgress').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(artifacts, 'listing-batch-cleared.png') });
+  await page.screenshot({ path: path.join(shots, 'listing-batch-cleared.png') });
+  await audit.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(artifacts, 'audit-checked-after.png') });
+  await page.screenshot({ path: path.join(shots, 'audit-checked-after.png') });
+  await audit.screenshot({ path: path.join(artifacts, 'audit-checked-after-card.png') });
+
+  const wide = await page.evaluate(function () {
+    var doc = document.documentElement;
+    return { scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth };
+  });
+  expect(wide.scrollWidth, 'phone width scrolls sideways').toBeLessThanOrEqual(wide.clientWidth);
+  expect(dialogs.filter(function (line) { return line.indexOf('alert:') === 0; })).toEqual([]);
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#audit_3178')).toContainText('AUDIT CHECKED');
+  await expect(page.locator('#audit_3178')).toContainText('Good to list');
+  await expect(page.locator('#ackbtn_3178')).toHaveCount(0);
+  await expect(page.locator('#audit_3178')).toHaveAttribute('data-needs-ack', '0');
+});
+
 test('the test server made no outbound HTTPS calls', async function () {
   const file = process.env.XRT_UI_BLOCK_LOG || path.join('/tmp', 'xrt-phone-ui', 'outbound-blocked.log');
   let text = '';
