@@ -61,6 +61,35 @@ function seed(dataDir) {
     }
   });
   writeItem(dataDir, {
+    sku: 3178,
+    quantity: 1,
+    condition_id: 3000,
+    condition_override: { id: 3000, by: 'intake' },
+    meta: { grade: 'B', grade_explicit: true, shelf: 'C3', quantity: 1, photoCount: 0, condition_id: 3000, condition_source: 'override' },
+    listing: {
+      title: 'Low Price Radio',
+      condition_id: 3000,
+      condition_box: 'Used, price checked.',
+      description_html: '<p>Used radio, price checked by hand.</p>',
+      suggested_price: 12,
+      avg_sold_price: 48,
+      price_low: 30,
+      price_high: 60,
+      accept_price: 10,
+      decline_price: 8,
+      is_lot: false,
+      lot_quantity: 1,
+      item_specifics: { Brand: 'Acme' },
+      price_note: 'Manual price is under the sold range.',
+      audit: {
+        verdict: 'fail',
+        suggested_price: 40,
+        reasons: ['Price looks too low versus sold comps'],
+        fingerprint: ''
+      }
+    }
+  });
+  writeItem(dataDir, {
     sku: 4243,
     quantity: 1,
     condition_id: 7000,
