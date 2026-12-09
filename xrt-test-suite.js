@@ -1549,6 +1549,7 @@ test('Box badge shows the package publish sends', has('function effectivePackage
     test('a measured size replaces the weight-band box on the tier', applied && tier.boxSize === '8x8x4' && tier.measured_box === true && tier.box_pick_label === 'saved box 12x8x8');
     test('the scale shot does not count toward the 5 listing photos', box.shots(6) === 5 && box.shots(5) === 4);
     test('intake blocks short photos, a missing weight, and the big default box', /5 photos/.test(box.block({ photos: 5, lbs: 2 })) && /weight/.test(box.block({ photos: 6 })) && /15x12x10/.test(box.block({ photos: 6, lbs: 2 })) && box.block({ photos: 6, lbs: 2, length: 6, width: 4, height: 2 }) === '' && box.block({ photos: 6, lbs: 2, boxConfirmed: true }) === '');
+    test('intake blocks an item over 15 lb until it is measured', /24x18x18/.test(box.block({ photos: 6, lbs: 18 })) && /over 15 lb/.test(box.block({ photos: 6, lbs: 16, oz: 1 })) && box.block({ photos: 6, lbs: 18, length: 19, width: 16, height: 4 }) === '' && box.block({ photos: 6, lbs: 18, boxConfirmed: true }) === '');
     var manualRec = {
       sku: 3181,
       entered_length: 19, entered_width: 16, entered_height: 4, entered_weight_lbs: 28,
@@ -1609,7 +1610,7 @@ section('FEDEX ESTIMATE PADDING — over 6 lb is 1 lb higher; 6 lb and under, an
       + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n'
       + ex('selectBestBox') + '\n' + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n' + ex('normalizeManualPackage') + '\n' + ex('effectiveShipping') + '\n'
       + ex('splitToLimit') + '\n' + ex('trimAspects') + '\n'
-      + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('sanitizeListingData') + '\n'
+      + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('finishBuyerCopy') + '\n' + ex('sanitizeListingData') + '\n'
       + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
       + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
@@ -1717,7 +1718,7 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
       + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n' + ex('calcShipping') + '\n'
       + ex('selectBestBox') + '\n'
       + ex('lookupKnownModelSpecs') + '\n' + ex('autoFillRequiredSpecifics') + '\n'
-      + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('sanitizeListingData') + '\n'
+      + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('finishBuyerCopy') + '\n' + ex('sanitizeListingData') + '\n'
       + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
       + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
@@ -1837,7 +1838,7 @@ section('CATEGORY 177 ITEM SPECIFICS AUTO-FILL + ERROR 240 SANITIZER');
       + ex('splitToLimit') + '\n' + ex('trimAspects') + '\n'
       + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n' + ex('calcShipping') + '\n' + ex('selectBestBox') + '\n'
       + ex('lookupKnownModelSpecs') + '\n' + ex('autoFillRequiredSpecifics') + '\n'
-      + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('sanitizeListingData') + '\n'
+      + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('finishBuyerCopy') + '\n' + ex('sanitizeListingData') + '\n'
       + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
       + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
@@ -4528,6 +4529,180 @@ section('SOLD COMPS, STICKERS, SEALED ACCESSORIES, BUNDLE CATEGORY');
   test('an accessory category is rejected for a console query', pricing.accessoryMismatch('Nintendo Wii console', 'Smart Speaker Accessories') === true && pricing.accessoryMismatch('Zebra P4T Label Printer', 'Label/Thermal Printers') === false);
   test('comps lookup is wired into voice, regenerate, and batch saves', has('function applySoldComps(') && has('applySoldComps(record, function(){') && has('applySoldComps(result, function(){'));
   test('a failed leaf check does not throw away a known category', has("if(isLeaf !== false)") && has('leaf check inconclusive'));
+})();
+
+section('SHIPPING POLICY FROM WEIGHT');
+(function(){
+  function ex(n){
+    var s2 = content.indexOf('function ' + n + '(');
+    if(s2 < 0) return '';
+    var d = 0, seen = false, e = -1;
+    for(var i = s2; i < content.length; i++){ var c = content[i]; if(c === '{'){ d++; seen = true; } else if(c === '}'){ d--; if(seen && d === 0){ e = i + 1; break; } } }
+    return content.slice(s2, e);
+  }
+  try {
+    var box = {};
+    var code = ex('shippingPolicyIdForOz') + '\n' + ex('shippingPolicyName') + '\n'
+      + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n'
+      + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('estimateShipCost') + '\n'
+      + ex('sanitizeSpecificValue') + '\n' + ex('stripExternalLinks') + '\n' + ex('splitToLimit') + '\n' + ex('trimAspects') + '\n'
+      + ex('buildItemSpecificsXml') + '\n' + ex('conditionIdForCategory') + '\n' + ex('buildAddItemXml') + '\n'
+      + 'box.pkg = effectivePackage; box.xml = buildAddItemXml; box.id = shippingPolicyIdForOz; box.name = shippingPolicyName;';
+    var logs = [];
+    var prev = console.log;
+    console.log = function(){ logs.push(Array.prototype.join.call(arguments, ' ')); };
+    eval(code);
+    console.log = prev;
+    var GA = '272423749015', FEDEX = '272434338015', HEAVY = '272360974015';
+    test('bands are 6 lb and 15 lb, with the saved policy names', box.id(96) === Number(GA) && box.id(97) === Number(FEDEX) && box.id(240) === Number(FEDEX) && box.id(241) === Number(HEAVY) && box.name(GA) === 'GA 6lbs or less' && box.name(FEDEX) === 'FedEx 6lbs or more' && box.name(HEAVY) === 'Heavy Calculated');
+    var policies = { fulfillment_id: HEAVY, payment_id: 'P1', return_id: 'R1', shipping_map: {} };
+    function xmlOf(rec){
+      logs.length = 0;
+      var prev2 = console.log;
+      console.log = function(){ logs.push(Array.prototype.join.call(arguments, ' ')); };
+      var xml;
+      try { xml = box.xml(rec, { policies: policies, categoryId: 177, conditionId: 3000 }); }
+      finally { console.log = prev2; }
+      return xml;
+    }
+    function shipId(xml){ return (xml.match(/<ShippingProfileID>([^<]*)<\/ShippingProfileID>/) || [])[1] || ''; }
+    var noTier = { sku: '0735', meta: { grade: 'B' }, listing: { title: 'Light item', suggested_price: 20, custom_sku: '0735', listed_weight: 2, listed_weight_unit: 'lbs', item_specifics: { Brand: 'Acme' } } };
+    var noTierXml = xmlOf(noTier);
+    test('a draft with no shipping tier does not use the account first policy', shipId(noTierXml) === GA && shipId(noTierXml) !== HEAVY && /because /.test(logs.join('\n')) && /GA 6lbs or less/.test(logs.join('\n')));
+    var stale = { sku: '2297-E1', meta: { grade: 'B' }, shipping_tier: { rawLbs: 3, rawOz: 0, finalLbs: 4, finalOz: 0, boxSize: '12x10x8', shippingPolicyId: Number(HEAVY) }, listing: { title: 'Stale heavy', suggested_price: 20, custom_sku: '2297-E1', shipping_policy: 'Heavy Calculated', item_specifics: {} } };
+    var staleXml = xmlOf(stale);
+    test('a saved Heavy id is ignored when the item weight is 3 lb', shipId(staleXml) === GA && /item weight 3 lb 0 oz/.test(logs.join('\n')));
+    var six = { sku: '6', meta: { grade: 'B' }, shipping_tier: { rawLbs: 6, rawOz: 0, finalLbs: 7, finalOz: 0, boxSize: '15x12x10', shippingPolicyId: Number(GA) }, listing: { title: 'Six', suggested_price: 20, custom_sku: '6', item_specifics: {} } };
+    test('exactly 6 lb stays Ground Advantage even though the packed weight is 7 lb', shipId(xmlOf(six)) === GA && six.shipping_tier.finalLbs === 7);
+    var just = { sku: '6oz', meta: { grade: 'B' }, shipping_tier: { rawLbs: 6, rawOz: 1, finalLbs: 9, finalOz: 0, shippingPolicyId: Number(FEDEX) }, listing: { title: 'Just over', suggested_price: 20, custom_sku: '6oz', item_specifics: {} } };
+    var mid = { sku: '15', meta: { grade: 'B' }, shipping_tier: { rawLbs: 15, rawOz: 0, finalLbs: 18, finalOz: 0, shippingPolicyId: Number(HEAVY) }, listing: { title: 'Fifteen', suggested_price: 20, custom_sku: '15', item_specifics: {} } };
+    var over = { sku: '16', meta: { grade: 'B' }, shipping_tier: { rawLbs: 15, rawOz: 1, finalLbs: 19, finalOz: 0, shippingPolicyId: Number(HEAVY) }, listing: { title: 'Heavy', suggested_price: 20, custom_sku: '16', item_specifics: {} } };
+    test('6 lb 1 oz is FedEx, 15 lb is FedEx, and 15 lb 1 oz is Heavy', shipId(xmlOf(just)) === FEDEX && shipId(xmlOf(mid)) === FEDEX && shipId(xmlOf(over)) === HEAVY);
+    var packedOnly = { sku: '2024-F1', meta: { grade: 'B' }, shipping_tier: { finalLbs: 2, finalOz: 0, tier: 0 }, listing: { title: 'Refresh', suggested_price: 20, custom_sku: '2024-F1', item_specifics: {} } };
+    var packedXml = xmlOf(packedOnly);
+    test('a tier with only a packed weight uses that weight, not the first policy', shipId(packedXml) === GA && /listed package weight/.test(logs.join('\n')) && /no saved item weight/.test(logs.join('\n')));
+    var manual = { sku: '9', manual_package: { lbs: 10, oz: 0, length: 12, width: 10, height: 8 }, shipping_tier: { rawLbs: 2, rawOz: 0, finalLbs: 3, finalOz: 0, shippingPolicyId: Number(GA) }, listing: { title: 'Packed', suggested_price: 20, custom_sku: '9', item_specifics: {} }, meta: { grade: 'B' } };
+    test('an actual package of 10 lb is FedEx', shipId(xmlOf(manual)) === FEDEX && /actual package weight/.test(logs.join('\n')));
+  } catch(e){
+    test('shipping policy from weight', false);
+    console.log('    ERROR:', e.message);
+  }
+})();
+
+section('PACKAGE AUDIT FLAGS');
+(function(){
+  var ops = require('./xrt-seller-ops');
+  var noCard = ops.packageAuditRow(
+    { itemId: '1', sku: '1650g4', title: 'No card', price: 10, quantity: 1, startTime: '2026-12-06T18:00:00.000Z' },
+    { weightLb: 3, length: 10, width: 8, height: 6, policyName: 'Heavy Calculated' },
+    {}
+  );
+  test('differs is not flagged when there is no app card', noCard.flags.indexOf('differs') < 0 && noCard.hasCard === false && noCard.listingDate === '2026-12-06' && noCard.flags.indexOf('light_on_heavy') >= 0 && noCard.boxNext === 'measure it');
+  var card = ops.packageAuditRow(
+    { itemId: '2', sku: '3123-C2', title: 'Has card', startTime: '2026-12-01T00:00:00.000Z' },
+    { weightLb: 21.5, length: 24, width: 18, height: 11, policyName: 'Heavy Calculated' },
+    { hasCard: true, sku: '3123-C2', box: '24x18x12', length: 24, width: 18, height: 12, weightLb: 21.4375, boxNext: '24x18x12' }
+  );
+  test('differs is flagged when the app card box does not match', card.hasCard === true && card.flags.indexOf('differs') >= 0 && card.boxNext === '24x18x12');
+  var fedexDim = ops.packageAuditRow(
+    { itemId: '3', sku: '2906-G5' },
+    { weightLb: 3, length: 12, width: 10, height: 8, policyName: 'fedex 6lbs or more' },
+    { hasCard: true, weightLb: 3, length: 12, width: 10, height: 8 }
+  );
+  var gaDim = ops.packageAuditRow(
+    { itemId: '4', sku: 'ga' },
+    { weightLb: 3, length: 12, width: 10, height: 8, policyName: 'GA 6lbs or less' },
+    { hasCard: true, weightLb: 3, length: 12, width: 10, height: 8 }
+  );
+  test('FedEx dimensional weight uses 139 and GA uses 166', fedexDim.dimDivisor === 139 && fedexDim.flags.indexOf('dim_weight') >= 0 && fedexDim.flags.indexOf('light_on_fedex') >= 0 && gaDim.dimDivisor === 166 && gaDim.flags.indexOf('dim_weight') < 0);
+  var gaHeavy = ops.packageAuditRow({ itemId: '5', sku: '2574-C3', startTime: '2026-11-02T00:00:00.000Z' }, { weightLb: 7, length: 22, width: 13, height: 8, policyName: 'GA 6lbs or less' }, { hasCard: true, weightLb: 7, length: 22, width: 13, height: 8 });
+  var def = ops.packageAuditRow({ itemId: '6', sku: '2112-C3' }, { weightLb: 8, length: 22, width: 13, height: 15, policyName: 'Heavy Calculated' }, { hasCard: true, weightLb: 8, length: 22, width: 13, height: 15 });
+  var measured = ops.packageAuditRow({ itemId: '7', sku: 'ok' }, { weightLb: 8, length: 16, width: 12, height: 10, policyName: 'FedEx 6lbs or more' }, { hasCard: true, weightLb: 8, length: 16, width: 12, height: 10 });
+  test('GA over 6 lb, a light item on Heavy, and the weight-band default box are flagged', gaHeavy.flags.indexOf('ga_over') >= 0 && gaHeavy.flags.indexOf('over_policy') >= 0 && def.flags.indexOf('light_on_heavy') >= 0 && def.flags.indexOf('default_box') >= 0 && measured.flags.indexOf('default_box') < 0 && measured.flags.indexOf('light_on_fedex') < 0 && measured.flags.indexOf('light_on_heavy') < 0);
+  var csv = ops.packageAuditCsv({ items: [noCard, gaHeavy] });
+  test('the CSV has a listing date and does not guess a bigger box', csv.indexOf('listing_date') > 0 && csv.indexOf('2026-12-06') > 0 && csv.indexOf('box_next') > 0 && csv.indexOf('measure it') > 0 && csv.indexOf('Suggested box') < 0);
+})();
+
+section('BUYER COPY RULES');
+(function(){
+  function ex(n){
+    var s2 = content.indexOf('function ' + n + '(');
+    if(s2 < 0) return '';
+    var d = 0, seen = false, e = -1;
+    for(var i = s2; i < content.length; i++){ var c = content[i]; if(c === '{'){ d++; seen = true; } else if(c === '}'){ d--; if(seen && d === 0){ e = i + 1; break; } } }
+    return content.slice(s2, e);
+  }
+  test('the listing prompt requires the closing sentence and forbids guessed upgrades and missing parts', has('Please see pictures for condition and what') && has('Only the items shown are included.') && has('see pictures for cosmetic condition') && has('comes from an equipment upgrade') && has('no hard drive') && has('no power cord') && has('Never guess'));
+  test('sealed and for-parts rules are still in the prompt', has('NEVER use the words "untested"') && has('This item is being sold as-is.'));
+  try {
+    var box = {};
+    eval(ex('finishBuyerCopy') + '\nbox.finish = finishBuyerCopy;');
+    var closer = 'Please see pictures for condition and what\'s included. Only the items shown are included.';
+    var guessed = box.finish('<h3>Overview</h3><p>This unit comes from an equipment upgrade. See pictures for cosmetic condition.</p><ul><li>No power cord included.</li><li>The unit.</li></ul>', 'used laptop, powers on');
+    test('guessed upgrade, cosmetic line, and a missing cord are removed, and the closer is added once', guessed.indexOf(closer) > 0 && (guessed.match(/Please see pictures/g) || []).length === 1 && !/equipment upgrade/i.test(guessed) && !/cosmetic condition/i.test(guessed) && !/power cord/i.test(guessed) && /The unit/.test(guessed));
+    var told = box.finish('<p>No power cord and no power supply are included. This comes from an equipment upgrade.</p>', 'no power cord, no power supply, comes from an equipment upgrade');
+    test('a missing part and an upgrade stay when the processor said so', /power cord/i.test(told) && /power supply/i.test(told) && /equipment upgrade/i.test(told) && told.indexOf(closer) > 0);
+    var again = box.finish(told, 'no power cord, no power supply, comes from an equipment upgrade');
+    test('the closer is not added twice', (again.match(/Please see pictures/g) || []).length === 1);
+    var cond = box.finish('Scratches on the bezel. Untested.', 'used, untested', { closer: false });
+    test('a used condition note keeps untested and does not grow the closing sentence', /untested/i.test(cond) && cond.indexOf(closer) < 0);
+  } catch(e){
+    test('buyer copy finisher', false);
+    console.log('    ERROR:', e.message);
+  }
+})();
+
+section('REVISE PACKAGE');
+(function(){
+  var pkg = require('./xrt-package-revise');
+  var access = require('./xrt-access');
+  test('the page and its API are admin-only', access.isAdminOnly('GET', '/revise-package') && access.isAdminOnly('POST', '/api/package-revise/apply') && access.isAdminOnly('GET', '/api/package-revise/state') && !access.isPublicPath('GET', '/revise-package') && !access.isPublicPath('POST', '/api/package-revise/apply'));
+  var heavyLight = pkg.planRow({ itemId: '8001', sku: '0735', title: 'Light', listingStatus: 'Active', weightLb: 2, length: 12, width: 10, height: 8, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID, returnPolicyId: '272360797015', paymentPolicyId: 'PAY1', startTime: '2026-12-06T00:00:00.000Z' });
+  test('a 2 lb listing on Heavy is mismatched and the new policy is Ground Advantage', heavyLight.mismatch === true && heavyLight.checked === true && heavyLight.after.policyName === 'GA 6lbs or less' && heavyLight.after.policyId === pkg.GA_ID && heavyLight.after.weightLb === 2 && heavyLight.after.length === 12 && /6 lb or less/.test(heavyLight.why));
+  var gaOver = pkg.planRow({ itemId: '8002', sku: '2574-C3', listingStatus: 'Active', weightLb: 7, length: 22, width: 13, height: 8, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID });
+  test('7 lb on GA becomes FedEx and the weight stays', gaOver.mismatch === true && gaOver.after.policyId === pkg.FEDEX_ID && gaOver.after.weightLb === 7);
+  var packedGa = pkg.planRow({ itemId: '8010', sku: '6lb', listingStatus: 'Active', weightLb: 7, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID }, { hasCard: true, scaleLbs: 6, scaleOz: 0, weightLb: 7 });
+  test('a 7 lb Ground Advantage listing notes when the scale weight was still 6 lb', packedGa.mismatch === true && packedGa.after.policyId === pkg.FEDEX_ID && /scale weight was 6 lb 0 oz/.test(packedGa.notes.join(' ')) && /6 lb or less/.test(packedGa.notes.join(' ')));
+  var fifteen = pkg.planRow({ itemId: '8003', sku: '2144-D1', listingStatus: 'Active', weightLb: 15, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID });
+  var just = pkg.planRow({ itemId: '8004', sku: '3181', listingStatus: 'Active', weightLb: 15.1, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID });
+  var ok = pkg.planRow({ itemId: '8005', sku: '4001', listingStatus: 'Active', weightLb: 4, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID });
+  test('15 lb on Heavy is a mismatch, just over 15 lb on Heavy is not, and GA at 4 lb matches', fifteen.mismatch === true && fifteen.after.policyId === pkg.FEDEX_ID && just.mismatch === false && just.after.policyId === pkg.HEAVY_ID && ok.mismatch === false && ok.checked === false);
+  var blocked = pkg.planRow({ itemId: '8006', sku: '3099-B1', listingStatus: 'Active', weightLb: 2, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID });
+  var blocked2 = pkg.planRow({ itemId: '8007', sku: '3100-B1', listingStatus: 'Active', weightLb: 2, policyName: 'Heavy Calculated' });
+  test('3099-B1 and 3100-B1 are blocked even when the policy is wrong', blocked.blocked === true && blocked.checked === false && blocked.mismatch === false && blocked2.blocked === true && pkg.validateSend(blocked).indexOf('3099-B1') >= 0);
+  var xml = pkg.reviseXml(heavyLight);
+  test('the revise sends only the package and the shipping profile', xml.indexOf('ReviseFixedPriceItemRequest') > 0 && xml.indexOf('<ShippingProfileID>' + pkg.GA_ID + '</ShippingProfileID>') > 0 && xml.indexOf('<WeightMajor unit="lbs">2</WeightMajor>') > 0 && xml.indexOf('<ReturnProfileID>272360797015</ReturnProfileID>') > 0 && xml.indexOf('PAY1') > 0 && xml.indexOf('<Title>') < 0 && xml.indexOf('StartPrice') < 0 && xml.indexOf('Description') < 0 && xml.indexOf('Picture') < 0 && xml.indexOf('Quantity') < 0 && xml.indexOf('ConditionID') < 0);
+  var live = pkg.parseLiveXml('<GetItemResponse><Ack>Success</Ack><Item><ItemID>8001</ItemID><SKU>0735</SKU><Title>Light</Title><ListingStatus>Active</ListingStatus><StartTime>2026-12-06T00:00:00.000Z</StartTime><SellerProfiles><SellerShippingProfile><ShippingProfileID>' + pkg.HEAVY_ID + '</ShippingProfileID><ShippingProfileName>Heavy Calculated</ShippingProfileName></SellerShippingProfile><SellerReturnProfile><ReturnProfileID>272360797015</ReturnProfileID></SellerReturnProfile></SellerProfiles><ShippingPackageDetails><WeightMajor unit="lbs">2</WeightMajor><WeightMinor unit="oz">0</WeightMinor><PackageLength unit="inches">12</PackageLength><PackageWidth unit="inches">10</PackageWidth><PackageDepth unit="inches">8</PackageDepth></ShippingPackageDetails></Item></GetItemResponse>');
+  var planned = pkg.buildPlan([live]);
+  test('a GetItem package is planned as a mismatch', !live.error && planned.rows.length === 1 && planned.rows[0].mismatch === true && planned.counts.mismatch === 1);
+  var job = pkg.newJob({ by: 'Kendall (admin)', rows: [blocked, heavyLight] });
+  job.status = 'running';
+  var sent = [];
+  pkg.step(job, {
+    limitText: 'limit',
+    halted: function(){ return null; },
+    asLimit: function(){ return null; },
+    send: function(row, cb){ sent.push(row.sku); cb(null, 200, '<Ack>Success</Ack>'); },
+    updateRecords: function(){ return { item: true }; },
+    log: function(){},
+    save: function(){}
+  }, function(){});
+  test('a protected SKU is not sent', sent.indexOf('3099-B1') < 0 && job.rows[0].status === 'failed');
+  var limited = pkg.newJob({ by: 'Kendall', rows: [heavyLight] });
+  limited.status = 'running';
+  var called = 0;
+  pkg.step(limited, {
+    limitText: "eBay's daily limit is used up. Try again after 12:00 AM Pacific.",
+    halted: function(){ return { resetAt: '2026-12-10T08:00:00.000Z' }; },
+    asLimit: function(){ return null; },
+    send: function(row, cb){ called++; cb(null, 200, '<Ack>Success</Ack>'); },
+    updateRecords: function(){ return {}; },
+    log: function(){},
+    save: function(){}
+  }, function(){});
+  test('the daily eBay limit stops the job before a revise', called === 0 && limited.status === 'stopped-518' && pkg.canResume(limited, Date.parse('2026-12-10T07:00:00.000Z')).ok === false);
+  var src = fs.readFileSync(serverFile, 'utf8');
+  test('package revise uses ReviseFixedPriceItem and is linked for admins', src.indexOf("ebayTradingCall('ReviseFixedPriceItem', packageRevisePolicy.reviseXml(row)") > 0 && /link\('\/revise-package', 'Revise package'\)/.test(fs.readFileSync('./xrt-seller-ops.js', 'utf8')) && /href="\/revise-package"/.test(src));
 })();
 
 section('SYNTAX CHECK');
