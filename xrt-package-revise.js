@@ -1,21 +1,23 @@
 'use strict';
 // Revise package on live listings: weight, box dimensions, and shipping policy
 // only. No network and no disk here. The policy always comes from the package
-// weight, using the same bands as shippingPolicyIdForOz:
+// weight, using the one packed-weight band rule shared with /listings2 (xrt-weight-rule.js):
 //   <=  96 oz (6 lb)  -> GA 6lbs or less     (272423749015)
-//   <= 240 oz (15 lb) -> FedEx 6lbs or more  (272434338015)
-//   >  240 oz         -> Heavy Calculated    (272360974015)
+//   <= 320 oz (20 lb) -> FedEx 6lbs or more  (272434338015)
+//   >  320 oz         -> Heavy Calculated    (272360974015)
+// The weight judged here is the package weight on eBay, which is the packed weight.
 
 var conditionFix = require('./xrt-condition-fix');
+var weightRule = require('./xrt-weight-rule');
 
 var CONFIRM_WORD = 'REVISE';
 var PACE_MS = 1500;
 var READ_PACE_MS = 400;
 var LOG_MAX = 5000;
 var PROTECTED_NOTE = 'Blocked. SKUs 3099-B1 and 3100-B1 are never changed from this page.';
-var GA_ID = '272423749015';
-var FEDEX_ID = '272434338015';
-var HEAVY_ID = '272360974015';
+var GA_ID = weightRule.POLICY.GA.id;
+var FEDEX_ID = weightRule.POLICY.FEDEX.id;
+var HEAVY_ID = weightRule.POLICY.HEAVY.id;
 
 function str(v){ return v == null ? '' : String(v); }
 function digits(v){ return str(v).replace(/\D/g, ''); }
@@ -52,16 +54,10 @@ function isProtectedSku(sku){
   return conditionFix.isProtectedSku(sku);
 }
 
-// Same thresholds as shippingPolicyIdForOz. totalOz is the weight the band uses.
+// The shared packed-weight band rule. totalOz is the packed weight the band uses.
 function policyForOz(totalOz){
-  totalOz = num(totalOz);
-  if(totalOz > 240){
-    return { id: HEAVY_ID, name: 'Heavy Calculated', band: 'over 15 lb' };
-  }
-  if(totalOz > 96){
-    return { id: FEDEX_ID, name: 'FedEx 6lbs or more', band: 'over 6 lb through 15 lb' };
-  }
-  return { id: GA_ID, name: 'GA 6lbs or less', band: '6 lb or less' };
+  var b = weightRule.bandForPackedOz(num(totalOz));
+  return { id: b.id, name: b.name, band: b.band };
 }
 function policyKind(nameOrId){
   var s = str(nameOrId).toLowerCase().replace(/\s+/g, ' ');
@@ -177,7 +173,7 @@ function planRow(live, app){
     notes.push('The app card weight is ' + weightText(app.weightLb) + '. This page keeps the eBay weight and only corrects the policy.');
   }
   if((num(app.scaleLbs) > 0 || num(app.scaleOz) > 0)){
-    var scaleChoice = policyForOz(Math.round((num(app.scaleLbs) * 16) + num(app.scaleOz)));
+    var scaleChoice = policyForOz(weightRule.packedWeight((num(app.scaleLbs) * 16) + num(app.scaleOz)).packedOz);
     if(!samePolicy(scaleChoice.name, choice.name)){
       notes.push('The scale weight was ' + weightText(num(app.scaleLbs) + num(app.scaleOz) / 16) + ', which is ' + scaleChoice.band + ' (' + scaleChoice.name + '). The policy below follows the weight on eBay.');
     }

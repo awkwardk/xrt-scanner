@@ -1,12 +1,13 @@
 {
   "name": "xrt-scanner",
   "version": "1.0.0",
-  "description": "XRT Floor Scanner — eBay resale triage tool",
+  "description": "XRT Floor Scanner \u2014 eBay resale triage tool",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "test": "node xrt-test-suite.js server.js",
-    "test:ui": "playwright test --config=playwright.config.js"
+    "test:ui": "playwright test --config=playwright.config.js",
+    "test:listings2": "node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js && playwright test --config=playwright.listings2.config.js --trace off"
   },
   "engines": {
     "node": ">=18.0.0"
