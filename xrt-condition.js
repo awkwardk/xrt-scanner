@@ -451,12 +451,35 @@ function stripShippingWords(text){
     .replace(/\s+([,.;])/g, '$1')
     .trim();
 }
-// A run-on processing note ("lot of five ... part number ... 18 lb 12x12x12")
-// is not a buyer sentence. Pull the condition facts out of it.
-function isDictationDump(clause){
-  var s = String(clause || '');
-  if(s.length > 80 && /\b(part number|lot of|sku)\b/i.test(s)) return true;
-  if(s.length > 70 && hasShippingWords(s) && /\b(sealed|damage|written|dock|station|box)\b/i.test(s)) return true;
+function noteKey(s){
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+// True when this buyer sentence is the raw seller note or voice transcript,
+// or that same note pasted twice. A longer description that only starts the
+// same way is not a copy.
+function matchesRawNote(clause, rawNotes){
+  var c = noteKey(clause);
+  if(c.length < 24) return false;
+  var blob = String(rawNotes == null ? '' : rawNotes);
+  if(!blob.trim()) return false;
+  var parts = blob.split(/\n+/);
+  parts.push(blob);
+  for(var i = 0; i < parts.length; i++){
+    var n = noteKey(parts[i]);
+    if(n.length < 24) continue;
+    if(c === n || c === n + n) return true;
+  }
+  return false;
+}
+// A pasted processing note is not a buyer sentence. Pull the condition facts
+// out of it. "Lot of" and length are not enough: an Overview often says
+// "Lot of 9 ..." in one long sentence. Drop the clause only when it still
+// carries a weight or a box size, or when it is the raw note itself.
+function isDictationDump(clause, rawNotes){
+  var s = String(clause || '').replace(/\s+/g, ' ').trim();
+  if(!s) return false;
+  if(matchesRawNote(s, rawNotes)) return true;
+  if(hasShippingWords(s)) return true;
   return false;
 }
 function factsFromClause(clause){
@@ -510,13 +533,21 @@ function boxDamageSentence(notes){
   });
   return hits.join(' ');
 }
-function scrubBuyerPlain(text){
+function scrubBuyerPlain(text, rawNotes){
+  var whole = String(text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if(whole && matchesRawNote(whole, rawNotes)){
+    var dumped = [];
+    String(text || '').split(/(?<=[.!?])\s+|\n+/).forEach(function(p){
+      factsFromClause(p).forEach(function(f){ pushFact(dumped, f); });
+    });
+    return dumped.join(' ');
+  }
   var parts = String(text || '').split(/(?<=[.!?])\s+|\n+/);
   var hits = [];
   parts.forEach(function(p){
     var raw = p.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     if(!raw) return;
-    if(isDictationDump(raw)){
+    if(isDictationDump(raw, rawNotes)){
       factsFromClause(raw).forEach(function(f){ pushFact(hits, f); });
       return;
     }
@@ -526,13 +557,13 @@ function scrubBuyerPlain(text){
   });
   return hits.join(' ');
 }
-function scrubBuyerHtml(html){
+function scrubBuyerHtml(html, rawNotes){
   var s = String(html || '');
   if(!s) return s;
-  if(!/<(?:p|li|h3)\b/i.test(s)) return scrubBuyerPlain(s);
+  if(!/<(?:p|li|h3)\b/i.test(s)) return scrubBuyerPlain(s, rawNotes);
   var seen = [];
   s = s.replace(/<(p)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, function(_, tag, attrs, inner){
-    var next = scrubBuyerPlain(inner);
+    var next = scrubBuyerPlain(inner, rawNotes);
     if(!next) return '';
     var key = factKey(next);
     for(var i = 0; i < seen.length; i++){
@@ -763,8 +794,8 @@ function applyTextRules(listing, decision, notes, asIs, record, extraNotes){
   applyAsIsLead(listing, asIs && !(pack.sealed && !pack.opened && decision.id === 1000));
   // Working line goes after the as-is lead so an as-is item still starts with it.
   if(record) applyWorkingLine(listing, decision, record, extraNotes);
-  if(listing.condition_box) listing.condition_box = scrubBuyerPlain(listing.condition_box);
-  if(listing.description_html) listing.description_html = scrubBuyerHtml(listing.description_html);
+  if(listing.condition_box) listing.condition_box = scrubBuyerPlain(listing.condition_box, notes);
+  if(listing.description_html) listing.description_html = scrubBuyerHtml(listing.description_html, notes);
   return listing;
 }
 

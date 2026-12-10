@@ -2837,6 +2837,30 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   sellerPhrase.meta.voice_transcript = sellerPhrase.meta.notes;
   cond.applyRecord(sellerPhrase, sellerPhrase.meta.notes);
   test('3191 drops an internal per seller notes phrase', !/per seller notes/i.test(sellerPhrase.listing.condition_box + sellerPhrase.listing.description_html) && /An X is written on the box/.test(sellerPhrase.listing.condition_box));
+  var sangomaOverview = 'Lot of 9 Sangoma S500 IP phones with handsets and stands, pulled from a working office.';
+  var stevensOverview = 'Lot of Stevens microphones with clips, cables, and stands, pulled from a working radio station and sold together.';
+  var rawDock = 'Lot of five docking stations, has an X on the box 11lbs 12x12x8';
+  var voiceOnly = 'Lot of five spare handsets pulled from the closet and marked with tape on the bag';
+  function lotOverviewRecord(sku, pasted, note){
+    return {
+      sku: sku,
+      listing: {
+        title: 'Lot of 9 Sangoma S500 IP Phones',
+        condition_box: pasted,
+        description_html: '<h3>Overview</h3><p>' + sangomaOverview + '</p><p>' + stevensOverview + '</p><h3>Condition</h3><p>' + pasted + '</p>',
+        condition_id: 3000
+      },
+      meta: { grade: 'B', grade_explicit: true, notes: note, voice_transcript: note }
+    };
+  }
+  var phones3190 = lotOverviewRecord('3190', rawDock, rawDock);
+  cond.applyRecord(phones3190);
+  test('a long Lot of 9 overview survives cleanup', sangomaOverview.length > 80 && phones3190.listing.description_html.indexOf(sangomaOverview) >= 0);
+  test('a long Lot of overview with no count survives cleanup', stevensOverview.length > 80 && !/\blot of\s+\d/i.test(stevensOverview) && phones3190.listing.description_html.indexOf(stevensOverview) >= 0);
+  test('a raw docking note with weight and box size is removed from the condition text', phones3190.listing.condition_box.toLowerCase().indexOf('lot of five docking') < 0 && phones3190.listing.condition_box.indexOf('11lbs') < 0 && phones3190.listing.condition_box.indexOf('12x12x8') < 0 && phones3190.listing.description_html.toLowerCase().indexOf('lot of five docking') < 0 && phones3190.listing.description_html.indexOf('11lbs') < 0 && phones3190.listing.description_html.indexOf('12x12x8') < 0);
+  var mics3189 = lotOverviewRecord('3189', voiceOnly, voiceOnly);
+  cond.applyRecord(mics3189);
+  test('a pasted voice transcript is removed and the overviews stay', mics3189.listing.condition_box.indexOf(voiceOnly) < 0 && mics3189.listing.description_html.indexOf(voiceOnly) < 0 && mics3189.listing.description_html.indexOf(sangomaOverview) >= 0 && mics3189.listing.description_html.indexOf(stevensOverview) >= 0);
   var note3192 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12';
   var rec3192 = {
     sku: '3192',
@@ -4810,6 +4834,14 @@ section('BUYER COPY RULES');
     var note3191 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12 per seller notes';
     var rewritten = box.finish('<p>' + note3191 + '. ' + note3191 + '</p>', note3191);
     test('3191 dictation is not pasted into buyer copy, and the closing line is added once', rewritten.indexOf(closer) > 0 && (rewritten.match(/Please see pictures/g) || []).length === 1 && !/Lot of five Dell wd19s/i.test(rewritten) && !/\b18\s*lb\b/i.test(rewritten) && !/12x12x12/.test(rewritten) && !/per seller notes/i.test(rewritten) && /An X is written on the box/.test(rewritten) && (rewritten.match(/cosmetic damage/gi) || []).length === 1);
+    var sangomaOverview = 'Lot of 9 Sangoma S500 IP phones with handsets and stands, pulled from a working office.';
+    var stevensOverview = 'Lot of Stevens microphones with clips, cables, and stands, pulled from a working radio station and sold together.';
+    var rawDock = 'Lot of five docking stations, has an X on the box 11lbs 12x12x8';
+    var published = box.finish('<h3>Overview</h3><p>' + sangomaOverview + '</p><p>' + stevensOverview + '</p><h3>Condition</h3><p>' + rawDock + '</p>', rawDock);
+    test('publish keeps a long Lot of overview and drops the raw weight note', sangomaOverview.length > 80 && published.indexOf(sangomaOverview) >= 0 && stevensOverview.length > 80 && !/\blot of\s+\d/i.test(stevensOverview) && published.indexOf(stevensOverview) >= 0 && published.toLowerCase().indexOf('lot of five docking') < 0 && published.indexOf('11lbs') < 0 && published.indexOf('12x12x8') < 0);
+    var voiceOnly = 'Lot of five spare handsets pulled from the closet and marked with tape on the bag';
+    var publishedVoice = box.finish('<h3>Overview</h3><p>' + sangomaOverview + '</p><h3>Condition</h3><p>' + voiceOnly + '</p>', voiceOnly);
+    test('publish drops a condition sentence that is the voice transcript', publishedVoice.indexOf(voiceOnly) < 0 && publishedVoice.indexOf(sangomaOverview) >= 0);
   test('a lot-count mismatch is on the card and blocks list and schedule', has('function lotCountFlagHtml(') && has('function pickLotCount(') && has('id="lotcount_') && has('data-list-block') && exFn('createEbayListing').indexOf('lotCountMismatch') > 0 && exFn('createEbayListing').indexOf('Pick the count on the listing card before listing') > 0);
   } catch(e){
     test('buyer copy finisher', false);
