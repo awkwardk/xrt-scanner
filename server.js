@@ -14,6 +14,7 @@ const textRevisePolicy = require('./xrt-text-revise');
 const packageRevisePolicy = require('./xrt-package-revise');
 const returnPolicy = require('./xrt-return-policy');
 const tradingUsage = require('./xrt-trading-usage');
+const listings2 = require('./xrt-listings2');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || '/data/xrt-data'; // Render persistent disk mounts at /data
@@ -6498,6 +6499,27 @@ const server = http.createServer(function(req, res) {
   }
 
   if(handleSellerOps(req, res)) return;
+
+  // /listings2 (rebuilt listing page, docs/LISTING_PAGE_SPEC.md). Beside the old /api/listings page, which is unchanged.
+  // Live sending to eBay is NOT wired here: sender stays empty unless the test stub is switched on.
+  if(reqPath === '/listings2' || reqPath === '/listings2/' || reqPath.indexOf('/api/listings2') === 0){
+    var l2Stub = process.env.XRT_LISTINGS2_STUB_EBAY === '1';
+    var l2Sender = l2Stub ? function(payload, record, cb){
+      // test stub: records exactly what would be sent, sends nothing
+      try { fs.appendFileSync(path.join(DATA_DIR, 'listings2-stub-sent.log'), JSON.stringify({ at: new Date().toISOString(), sku: record.sku, payload: payload, xml: listings2.payloadToAddItemXml(payload, {}) }) + '\n'); } catch(e){}
+      if(process.env.XRT_LISTINGS2_STUB_REJECT === '1'){ cb(new Error('eBay stub: condition 1500 is not valid for this category')); return; }
+      cb(null, { itemId: '9' + String(record.sku).replace(/\D/g, '').padStart(11, '0'), status: 'ACTIVE' });
+    } : null;
+    var l2PriceSender = l2Stub ? function(payload, record, cb){ cb(null); } : null;
+    try {
+      if(listings2.handleRequest(req, res, { dataDir: DATA_DIR, role: req.xrtRole, readSettings: readSellerSettings, sender: l2Sender, priceSender: l2PriceSender })) return;
+    } catch(l2Err){
+      // a /listings2 fault must never take the app down or touch the old page
+      console.log('[LISTINGS2] error: ' + (l2Err && l2Err.message));
+      if(!res.headersSent){ sendJSON(res, 500, { success:false, error:'Listings2 error' }); }
+      return;
+    }
+  }
 
   // ── SCANNER ROUTES ──
   if(req.method==='GET' && req.url==='/'){
