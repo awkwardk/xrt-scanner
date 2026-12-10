@@ -16,6 +16,21 @@ Searched: server.js (old page, publish, intake, the AI writer prompts, the relis
 | xrt-seller-ops.js `light_on_heavy` flag, `auditDefaultBox`, policy name and kind ids | 15 lb or less on Heavy; literals | 20 lb or less on Heavy; shared constants |
 | xrt-package-revise.js, xrt-package-revise-page.js | 240 oz Heavy line, literals, "through 15 lb" wording | shared rule and constants, "through 20 lb" |
 
+## Round 4: fixed
+
+Items #1 to #7 and #12 below were fixed in round 4 (the old publish is now a pure send; the old page no longer revises a live price by itself). Where, in server.js:
+
+| # | Fixed where |
+| --- | --- |
+| 1 | `createEbayListing` no longer calls `sanitizeListingData` or `conditionPolicy.applyRecord`; `buildAddItemXml` has no condition-wording rules. `sanitizeListingData` is now called only by intake (`assembleVoiceRecordFromAI`). |
+| 2 | The condition-text rules inside `buildAddItemXml` are removed (no "untested" strip, no as-is lead, no working line). |
+| 3 | The title cut in `buildAddItemXml` and the auto-truncate block are removed. A title over 80 characters stops the publish: "The title is N characters. eBay allows 80. Shorten it." |
+| 4 | The title-error retry that cut the title is removed. |
+| 5 | `condFallbacks` and both condition retries are removed. eBay's rejection text goes back to the card. |
+| 6 | The not-a-leaf fall back to 183446 and `recheckCategory` are removed. `fallbackCategory` keeps a category you confirmed as 183446 and otherwise stops with a plain message. |
+| 7 | `autoFillRequiredSpecifics` is no longer called at publish or by the relist poster; both use `publishMissingRequired` (facts on the record only) and stop with "Missing required specifics: ...". Placeholders are dropped from every request by `dropPlaceholderSpecifics`. The poster skips such an item, saves the reason on the poster page and moves on. Still calling `autoFillRequiredSpecifics`: the intake draft assembly for category 177 only. |
+| 12 | `schedulePriceRevise` is no longer called by the old card's price edit or by markdown approval on its own. The old card has the explicit "Send price to eBay" button; markdown approval runs it only after the confirmation. |
+
 ## Listed only (would change behavior beyond the same rule twice)
 
 | # | File and line | What it does now | What the spec says |
