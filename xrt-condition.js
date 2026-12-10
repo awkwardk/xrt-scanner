@@ -419,21 +419,135 @@ function stripUntestedHtml(html){
   return s;
 }
 
+function factKey(s){
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+function tidyFact(s){
+  s = String(s || '').replace(/\s+/g, ' ').trim().replace(/^(?:and|but)\s+/i, '');
+  if(!s) return '';
+  s = s.charAt(0).toUpperCase() + s.slice(1);
+  if(!/[.!?]$/.test(s)) s += '.';
+  return s;
+}
+function pushFact(out, sentence){
+  sentence = tidyFact(sentence);
+  var key = factKey(sentence);
+  if(!key) return;
+  for(var i = 0; i < out.length; i++){
+    if(factKey(out[i]) === key) return;
+  }
+  out.push(sentence);
+}
+function hasShippingWords(text){
+  return /\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|oz|ounces?)\b/i.test(text) || /\b\d+\s*x\s*\d+\s*x\s*\d+\b/i.test(text);
+}
+function stripShippingWords(text){
+  return String(text || '')
+    .replace(/\b(?:per|according to)\s+(?:the\s+)?seller(?:'s)?\s+notes\b/gi, ' ')
+    .replace(/\b(?:internal|processor)\s+notes?\b/gi, ' ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|oz|ounces?)\b/gi, ' ')
+    .replace(/\b\d+\s*x\s*\d+\s*x\s*\d+\b/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;])/g, '$1')
+    .trim();
+}
+// A run-on processing note ("lot of five ... part number ... 18 lb 12x12x12")
+// is not a buyer sentence. Pull the condition facts out of it.
+function isDictationDump(clause){
+  var s = String(clause || '');
+  if(s.length > 80 && /\b(part number|lot of|sku)\b/i.test(s)) return true;
+  if(s.length > 70 && hasShippingWords(s) && /\b(sealed|damage|written|dock|station|box)\b/i.test(s)) return true;
+  return false;
+}
+function factsFromClause(clause){
+  var out = [];
+  var s = String(clause || '');
+  if(/\b(?:has\s+)?(?:an?\s+)?["']?x["']?\s+written\s+on\s+(?:the\s+)?box\b/i.test(s)){
+    pushFact(out, 'An X is written on the box');
+  }
+  var boxHas = s.match(/\b(?:the\s+)?box\s+has\s+((?:light|minor|some|slight|heavy)\s+)?((?:cosmetic)\s+)?(damage|wear|scuffs?|scratches?|dents?|marks?)\b/i);
+  if(boxHas){
+    var adj = String(boxHas[1] || '').replace(/\s+/g, ' ').trim();
+    var cosmetic = String(boxHas[2] || '').replace(/\s+/g, ' ').trim();
+    var kind = String(boxHas[3] || '').toLowerCase();
+    if(!(kind === 'wear' && !adj && !cosmetic)){
+      pushFact(out, 'The box has ' + [adj, cosmetic, kind].filter(Boolean).join(' '));
+    }
+  } else if(/\blight cosmetic damage\b/i.test(s)){
+    pushFact(out, 'The box has light cosmetic damage');
+  }
+  if(/\bwith\s+(?:a\s+)?power\s+supply\b/i.test(s) && !/\b(?:no|without|missing)\s+(?:a\s+)?power\s+supply\b/i.test(s)){
+    pushFact(out, 'Power supply is included');
+  }
+  return out;
+}
 function boxDamageSentence(notes){
   var parts = String(notes || '').split(/[.;\n]+/).map(function(p){ return p.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
   var hits = [];
+  var seenPart = {};
   parts.forEach(function(p){
+    var partKey = p.toLowerCase();
+    if(seenPart[partKey]) return;
+    seenPart[partKey] = 1;
     var low = p.toLowerCase();
     var wearOnly = /\b(shelf wear|box wear|box has wear|has wear|shows wear|showing wear|storage wear)\b/.test(low) && !/\bdamage/.test(low);
-    if(wearOnly) return;
-    if(/\b(crush\w*|dent\w*|torn|rips?|ripped|punctur\w*|stain\w*|creas\w*|split|hole|damaged|damage)\b/i.test(p)){
-      var bit = p.replace(/^(and|but)\s+/i, '');
-      bit = bit.charAt(0).toUpperCase() + bit.slice(1);
-      if(!/[.!?]$/.test(bit)) bit += '.';
-      hits.push(bit);
+    var facts = factsFromClause(p);
+    if(wearOnly && !/\bwritten\s+on\b/.test(low)){
+      facts.forEach(function(f){ pushFact(hits, f); });
+      return;
     }
+    if(isDictationDump(p)){
+      facts.forEach(function(f){ pushFact(hits, f); });
+      return;
+    }
+    facts.forEach(function(f){ pushFact(hits, f); });
+    if(facts.length) return;
+    if(!/\b(crush\w*|dent\w*|torn|rips?|ripped|punctur\w*|stain\w*|creas\w*|split|hole|damaged|damage|written\s+on)\b/i.test(p)) return;
+    var cleaned = stripShippingWords(p);
+    if(!cleaned || cleaned.length > 90) return;
+    if(/\b(lot of|part number|per seller)\b/i.test(cleaned)) return;
+    pushFact(hits, cleaned);
   });
   return hits.join(' ');
+}
+function scrubBuyerPlain(text){
+  var parts = String(text || '').split(/(?<=[.!?])\s+|\n+/);
+  var hits = [];
+  parts.forEach(function(p){
+    var raw = p.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if(!raw) return;
+    if(isDictationDump(raw)){
+      factsFromClause(raw).forEach(function(f){ pushFact(hits, f); });
+      return;
+    }
+    var cleaned = stripShippingWords(raw);
+    if(!cleaned || !/[a-z]/i.test(cleaned)) return;
+    pushFact(hits, cleaned);
+  });
+  return hits.join(' ');
+}
+function scrubBuyerHtml(html){
+  var s = String(html || '');
+  if(!s) return s;
+  if(!/<(?:p|li|h3)\b/i.test(s)) return scrubBuyerPlain(s);
+  var seen = [];
+  s = s.replace(/<(p)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, function(_, tag, attrs, inner){
+    var next = scrubBuyerPlain(inner);
+    if(!next) return '';
+    var key = factKey(next);
+    for(var i = 0; i < seen.length; i++){
+      if(seen[i] === key || (key && seen[i].indexOf(key) >= 0)) return '';
+    }
+    if(key) seen.push(key);
+    return '<' + tag + (attrs || '') + '>' + next + '</' + tag + '>';
+  });
+  // Spec lines stay as written. Only a shipping weight or box size is removed.
+  s = s.replace(/<(li)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, function(_, tag, attrs, inner){
+    var next = stripShippingWords(String(inner).replace(/<[^>]+>/g, ' ')).replace(/\s{2,}/g, ' ').trim();
+    if(!next || !/[a-z]/i.test(next)) return '';
+    return '<' + tag + (attrs || '') + '>' + next + '</' + tag + '>';
+  });
+  return s;
 }
 
 function sealedConditionText(notes, pack){
@@ -525,9 +639,30 @@ function ensureSealedTitle(title, pack){
 var AS_IS_RE = /\bas[\s\-]?is\b/i;
 var AS_IS_LEAD = 'This item is being sold as-is.';
 
+function joinUniqueNotes(parts){
+  var out = [];
+  var seen = [];
+  (parts || []).forEach(function(part){
+    var s = String(part || '').replace(/\s+/g, ' ').trim();
+    if(!s) return;
+    var low = s.toLowerCase();
+    for(var i = 0; i < seen.length; i++){
+      if(seen[i] === low || seen[i].indexOf(low) >= 0) return;
+    }
+    for(var j = seen.length - 1; j >= 0; j--){
+      if(low.indexOf(seen[j]) >= 0 && low !== seen[j]){
+        seen.splice(j, 1);
+        out.splice(j, 1);
+      }
+    }
+    seen.push(low);
+    out.push(s);
+  });
+  return out.join('\n');
+}
 function sellerNotesBlob(record, extraNotes){
   var meta = (record && record.meta) || {};
-  return [extraNotes, meta.voice_transcript, meta.notes, meta.test_notes].filter(Boolean).join('\n');
+  return joinUniqueNotes([extraNotes, meta.voice_transcript, meta.notes, meta.test_notes]);
 }
 
 function isAsIsRecord(record, extraNotes){
@@ -628,6 +763,8 @@ function applyTextRules(listing, decision, notes, asIs, record, extraNotes){
   applyAsIsLead(listing, asIs && !(pack.sealed && !pack.opened && decision.id === 1000));
   // Working line goes after the as-is lead so an as-is item still starts with it.
   if(record) applyWorkingLine(listing, decision, record, extraNotes);
+  if(listing.condition_box) listing.condition_box = scrubBuyerPlain(listing.condition_box);
+  if(listing.description_html) listing.description_html = scrubBuyerHtml(listing.description_html);
   return listing;
 }
 
@@ -782,7 +919,7 @@ function applyToListing(listing, decision, notes){
 function noteBlob(record, extraNotes){
   var meta = (record && record.meta) || {};
   var listing = (record && record.listing) || {};
-  return [extraNotes, meta.voice_transcript, meta.notes, meta.test_notes, listing.notes].filter(Boolean).join('\n');
+  return joinUniqueNotes([extraNotes, meta.voice_transcript, meta.notes, meta.test_notes, listing.notes]);
 }
 
 // A grade letter counts only when someone picked it (processor buttons or a spoken
@@ -1219,6 +1356,8 @@ module.exports = {
   priorTestResultText: priorTestResultText,
   workingLineFor: workingLineFor,
   sealedConditionText: sealedConditionText,
+  scrubBuyerPlain: scrubBuyerPlain,
+  scrubBuyerHtml: scrubBuyerHtml,
   openBoxConditionText: openBoxConditionText,
   ensureSealedTitle: ensureSealedTitle,
   matchSkuPrefix: matchSkuPrefix,

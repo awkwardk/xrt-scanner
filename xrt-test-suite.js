@@ -2807,6 +2807,36 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
     var d = cond.resolveCondition({ notes: 'factory sealed. Corner is crushed.' });
     return d.id === 1000 && /Corner is crushed/.test(cond.sealedConditionText('factory sealed. Corner is crushed.', d.pack));
   })());
+  var note3191 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12';
+  var closer3191 = 'Please see pictures for condition and what\'s included. Only the items shown are included.';
+  function lot3191(extra){
+    return {
+      sku: '3191',
+      listing: {
+        title: 'Lot of 5 Dell WD19S Docking Station',
+        condition_box: 'The model wrote a clean condition and this should not survive as the raw note.',
+        description_html: '<h3>Overview</h3><p>Five Dell WD19S docks.</p><h3>Condition</h3><p>' + note3191 + (extra || '') + '</p><h3>Testing Notes</h3><p>Untested. No testing was performed.</p><p>' + closer3191 + '</p>',
+        condition_id: 3000,
+        is_lot: true,
+        lot_quantity: 5
+      },
+      meta: { grade: 'B', grade_explicit: false, notes: note3191, voice_transcript: note3191 }
+    };
+  }
+  var rec3191 = lot3191();
+  var dec3191 = cond.applyRecord(rec3191, note3191);
+  var again3191 = cond.applyRecord(rec3191, note3191);
+  test('3191 sealed lot stays New, says Sealed, and does not say untested', dec3191.id === 1000 && again3191.id === 1000 && /\bSealed\b/.test(rec3191.listing.title) && !cond.hasUntestedWording(blob(rec3191.listing)));
+  test('3191 condition box is clean sentences, not the raw note twice', rec3191.listing.condition_box === 'Factory sealed. New old stock. An X is written on the box. The box has light cosmetic damage. Power supply is included.' && (rec3191.listing.condition_box.match(/Lot of five/gi) || []).length === 0 && !/\b18\s*lb\b/i.test(rec3191.listing.condition_box) && !/12x12x12/.test(rec3191.listing.condition_box) && !/part number/i.test(rec3191.listing.condition_box) && (rec3191.listing.condition_box.match(/cosmetic damage/gi) || []).length === 1);
+  test('3191 description keeps the X and the closing line, without the dictation or the weight', (function(){
+    var html = rec3191.listing.description_html;
+    return /An X is written on the box/.test(html) && html.indexOf(closer3191) > 0 && (html.match(/Please see pictures/g) || []).length === 1 && !/Lot of five Dell wd19s/i.test(html) && !/\b18\s*lb\b/i.test(html) && !/12x12x12/.test(html) && !/per seller notes/i.test(html);
+  })());
+  var sellerPhrase = lot3191(' per seller notes');
+  sellerPhrase.meta.notes = note3191 + ' per seller notes';
+  sellerPhrase.meta.voice_transcript = sellerPhrase.meta.notes;
+  cond.applyRecord(sellerPhrase, sellerPhrase.meta.notes);
+  test('3191 drops an internal per seller notes phrase', !/per seller notes/i.test(sellerPhrase.listing.condition_box + sellerPhrase.listing.description_html) && /An X is written on the box/.test(sellerPhrase.listing.condition_box));
   test('plain new without packaging is New other', cond.resolveCondition({ notes: 'unused, no box' }).id === 1500 && cond.resolveCondition({ notes: 'brand new' }).id === 1500);
   var crowded = cond.ensureSealedTitle('HP LaserJet Extra Words The Item With Photos And More Filler Text That Makes This Title Much Too Long For eBay', { nos: true, sealed: true });
   test('a long sealed title drops other words before Sealed', crowded.length <= 80 && /\bSealed\b/.test(crowded) && crowded.indexOf('Sealed') > crowded.length - 12);
@@ -4749,6 +4779,9 @@ section('BUYER COPY RULES');
     test('the closer is not added twice', (again.match(/Please see pictures/g) || []).length === 1);
     var cond = box.finish('Scratches on the bezel. Untested.', 'used, untested', { closer: false });
     test('a used condition note keeps untested and does not grow the closing sentence', /untested/i.test(cond) && cond.indexOf(closer) < 0);
+    var note3191 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12 per seller notes';
+    var rewritten = box.finish('<p>' + note3191 + '. ' + note3191 + '</p>', note3191);
+    test('3191 dictation is not pasted into buyer copy, and the closing line is added once', rewritten.indexOf(closer) > 0 && (rewritten.match(/Please see pictures/g) || []).length === 1 && !/Lot of five Dell wd19s/i.test(rewritten) && !/\b18\s*lb\b/i.test(rewritten) && !/12x12x12/.test(rewritten) && !/per seller notes/i.test(rewritten) && /An X is written on the box/.test(rewritten) && (rewritten.match(/cosmetic damage/gi) || []).length === 1);
   } catch(e){
     test('buyer copy finisher', false);
     console.log('    ERROR:', e.message);
