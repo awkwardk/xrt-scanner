@@ -198,6 +198,7 @@ function weeklySuggestions(records, now){
   }
   (records || []).forEach(function(rec){
     var listing = rec.listing || {};
+    if(listing.price_basis === 'no_solds_new_ceiling' || listing.price_ask_grounded) return;
     var key = bucket(rec);
     key.id = key.grade + '|' + key.category.toLowerCase() + '|' + key.lot_size;
     var hist = [].concat(listing.price_history || []);
@@ -309,6 +310,7 @@ function answerKeyRow(record, opts){
 }
 function rowsFromRecord(record){
   var listing = (record && record.listing) || {};
+  if(listing.price_basis === 'no_solds_new_ceiling' || listing.price_ask_grounded) return [];
   var ai = parseFloat(listing.ai_suggested_price);
   if(!(ai > 0)) return [];
   var rows = [];

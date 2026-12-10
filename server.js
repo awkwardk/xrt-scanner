@@ -1367,6 +1367,7 @@ function buildPricingRules(records){
   var groups = {};
   (records || []).forEach(function(rec){
     var listing = (rec && rec.listing) || {};
+    if(listing.price_basis === 'no_solds_new_ceiling' || listing.price_ask_grounded) return;
     var ai = moneyPrice(listing.ai_suggested_price);
     var published = moneyPrice(rec && rec.published_price);
     var sold = moneyPrice(rec && rec.sale && rec.sale.sold_price);
@@ -1486,8 +1487,9 @@ function settleNewAiPrice(record, source){
   return record;
 }
 // Read sold comps (Marketplace Insights, then the public sold-search page) and
-// active new listings (Browse). The model’s web-search price is only a hint.
-// groundPrice replaces it. A person’s price override is left alone.
+// active listings (Browse, best match — not cheapest first). Sold comps set
+// the price. With no sold comps, the model's estimate stays and asks are saved
+// for review only. A person’s price override is left alone.
 var COMPS_APP_TOKEN = null;
 function appEbayToken(scope, callback){
   if(!EBAY_APP_ID || !EBAY_CERT_ID){ callback(new Error('no app credentials')); return; }
@@ -1661,7 +1663,7 @@ function lookupPricingEvidence(sku, queries, callback){
       done();
     });
     function takeBrowse(attempt, filterName, bucket){
-      ebayCall('GET', '/buy/browse/v1/item_summary/search?q=' + encodeURIComponent(q.q) + '&limit=20&sort=price&filter=' + encodeURIComponent(filterName), null, function(e, status, body){
+      ebayCall('GET', '/buy/browse/v1/item_summary/search?q=' + encodeURIComponent(q.q) + '&limit=20&filter=' + encodeURIComponent(filterName), null, function(e, status, body){
         if(!finished){
           attempt.status = e ? 0 : status;
           if(e){
@@ -1783,8 +1785,24 @@ function buildAuditPrompt(record){
     'Is lot: ' + (!!listing.is_lot) + ', lot size: ' + (listing.lot_quantity || 1),
     'Suggested price: ' + (listing.suggested_price || ''),
     'Original AI price: ' + (listing.ai_suggested_price == null ? 'unknown' : listing.ai_suggested_price),
-    'Avg sold: ' + (snap.avg_sold_price || listing.avg_sold_price || ''),
-    'Price low/high: ' + (snap.price_low || listing.price_low || '') + ' / ' + (snap.price_high || listing.price_high || ''),
+    'No sold data: ' + (listing.no_sold_data ? 'yes' : 'no'),
+    'Model estimate: ' + (listing.model_estimate || listing.unit_median_price || snap.unit_median_price || ''),
+    'Model unit median: ' + (listing.unit_median_price || snap.unit_median_price || ''),
+    'Model lot median: ' + (listing.lot_comp_median || snap.lot_comp_median || ''),
+    'Avg sold: ' + (listing.no_sold_data ? 'none' : (snap.avg_sold_price || listing.avg_sold_price || '')),
+    'Price low/high: ' + (listing.no_sold_data ? 'none / none' : ((snap.price_low || listing.price_low || '') + ' / ' + (snap.price_high || listing.price_high || ''))),
+    'Active comp titles: ' + (function(){
+      var rows = [];
+      function add(list){ (list || []).forEach(function(c){ if(c && c.title) rows.push(c); }); }
+      add(listing.active_comps);
+      if(!rows.length){ add(listing.new_comps); add(listing.used_comps); add(listing.sold_comps); }
+      return rows.slice(0, 16).map(function(c){
+        var bit = String(c.title);
+        if(c.total > 0) bit += ' $' + c.total;
+        if(c.reject) bit += ' (' + c.reject + ')';
+        return bit;
+      }).join('; ');
+    })(),
     'Price note: ' + (listing.price_note || snap.price_note || ''),
     'Category: ' + (record.ebay_category_name || snap.category_name || ''),
     'Seller notes: ' + [meta.notes, meta.test_notes].filter(Boolean).join(' | '),

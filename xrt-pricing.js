@@ -3,9 +3,15 @@
 // A sold comp's value is the item price plus shipping (free shipping is 0).
 // The suggested price is never above the highest relevant sold total unless
 // a person has already overridden it.
+// With no sold comps, the model's estimate is kept. Active asks are stored
+// and shown, and they do not lower the price.
 
 var WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 var PARTS_OF_WORKING = 0.70;
+// Active asks this far under the model estimate are not the item.
+var FAR_BELOW = 0.35;
+var LOT_UNDER = 0.05;
+var LOT_DISCOUNT = 0.10;
 
 function roundMoney(n){
   var x = Math.round(Number(n) * 100) / 100;
@@ -108,6 +114,105 @@ function lotCount(comp){
   var m = title.match(/\b(?:lot|set|pack)s?\s+of\s+(\d+)/i) || title.match(/\b(\d+)\s*-\s*pack\b/i);
   return m ? (parseInt(m[1], 10) || 0) : 0;
 }
+// Fan, cable, cover, mount, and the same kind of add-on. A dock that is
+// "for Latitude" is still the dock; "fan for WD19S" is not.
+var ACCESSORY_TITLE_RE = /\b(fans?|cables?|cords?|covers?|cases?|mounts?|mounting|brackets?|replacements?|faceplates?|bezels?|screws?|stands?|cradles?|holsters?|skins?|sleeves?|heatsinks?|antennas?|latches?)\b/i;
+function titleMentionsModelAfterFor(title, tokens){
+  var low = String(title || '').toLowerCase();
+  var at = low.search(/\bfor\b/);
+  if(at < 0 || !tokens || !tokens.length) return false;
+  var after = normAlnum(low.slice(at + 3));
+  var before = normAlnum(low.slice(0, at));
+  for(var i = 0; i < tokens.length; i++){
+    if(tokens[i] && after.indexOf(tokens[i]) >= 0 && before.indexOf(tokens[i]) < 0) return true;
+  }
+  return false;
+}
+function powerSupplyOnly(title){
+  var t = String(title || '');
+  var supply = /\b(power\s*supplies|power\s*supply|power\s*adapters?|ac\s*adapters?|chargers?|psu)\b/i.test(t);
+  var adapterOnly = /\b(adapters?|adaptors?)\b/i.test(t) && /\bonly\b/i.test(t);
+  if(!supply && !adapterOnly) return false;
+  var device = /\b(dock(?:ing)?(?:\s+stations?)?|switches?|phones?|laptops?|projectors?|monitors?|routers?|printers?|computers?|servers?|consoles?)\b/i.test(t);
+  if(device && /\b(with|includes|included|w\/)\b/i.test(t)) return false;
+  if(device && !/\b(only|replacement|for)\b/i.test(t)) return false;
+  return true;
+}
+function forModelAddon(title, tokens){
+  if(!titleMentionsModelAfterFor(title, tokens)) return false;
+  var low = String(title || '').toLowerCase();
+  var at = low.search(/\bfor\b/);
+  var before = title.slice(0, at);
+  if(ACCESSORY_TITLE_RE.test(before) || powerSupplyOnly(before)) return true;
+  if(/\b(parts?|add-?ons?|accessories|modules?|boards?|pcb|kits?|trays?|cadd(?:y|ies)|feet|foot|doors?|lids?|filters?|handles?)\b/i.test(before)) return true;
+  if(/\b(replacement|compatible|oem|spare|genuine)\b/i.test(before)) return true;
+  return false;
+}
+function isAccessoryTitle(title, tokens){
+  var t = String(title || '');
+  if(!t.trim()) return false;
+  if(ACCESSORY_TITLE_RE.test(t)) return true;
+  if(powerSupplyOnly(t)) return true;
+  if(forModelAddon(t, tokens || [])) return true;
+  return false;
+}
+function itemIsNew(opts){
+  var id = parseInt(opts && opts.conditionId, 10);
+  if(id === 1000 || id === 1500) return true;
+  return !!(opts && (opts.sealed || opts.isNew));
+}
+function activeLotOk(comp, opts){
+  var lotQty = parseInt(opts && opts.lotQty, 10) || 1;
+  var wantLot = !!(opts && opts.isLot) && lotQty > 1;
+  if(wantLot) return isLotComp(comp) && lotCount(comp) === lotQty;
+  return !isLotComp(comp);
+}
+// The number the model already produced: per unit, or per unit × lot size,
+// or the lot median a bit under (same 5% / 10% the lot pricer uses).
+function modelEstimate(opts){
+  opts = opts || {};
+  var lotQty = parseInt(opts.lotQty, 10) || 1;
+  var wantLot = !!opts.isLot && lotQty > 1;
+  var unit = roundMoney(opts.unitMedian);
+  var lotComp = roundMoney(opts.lotCompMedian);
+  var ai = roundMoney(opts.aiPrice);
+  if(wantLot && lotComp > 0) return roundMoney(lotComp * (1 - LOT_UNDER));
+  if(wantLot && unit > 0) return roundMoney(unit * lotQty * (1 - LOT_DISCOUNT));
+  if(unit > 0) return unit;
+  return ai;
+}
+function askGroundedListing(listing){
+  listing = listing || {};
+  return listing.price_basis === 'no_solds_new_ceiling' || !!listing.price_ask_grounded;
+}
+function reviewActiveList(rows, bucket, opts, estimate){
+  var tokens = (opts && opts.identityTokens) || [];
+  var wantsNew = itemIsNew(opts);
+  var seen = {};
+  var out = [];
+  (rows || []).forEach(function(comp){
+    if(!comp || !compMatchesIdentity(comp, tokens)) return;
+    var total = buyerTotal(comp);
+    var key = bucket + '|' + normAlnum(comp.title) + '|' + total;
+    if(seen[key]) return;
+    seen[key] = 1;
+    var reason = '';
+    if(!(total > 0)) reason = 'price';
+    else if(isAccessoryTitle(comp.title, tokens)) reason = 'accessory';
+    else if(!activeLotOk(comp, opts)) reason = 'lot_size';
+    else if(estimate > 0 && total < estimate * FAR_BELOW) reason = 'far_below';
+    else if(wantsNew && bucket === 'used') reason = 'used_on_new';
+    out.push({ comp: comp, bucket: bucket, total: total, kept: !reason, reason: reason });
+  });
+  return out;
+}
+function shapeAsk(row){
+  var shaped = shapeComp(row.comp);
+  shaped.kept = !!row.kept;
+  shaped.reject = row.reason || '';
+  shaped.bucket = row.bucket;
+  return shaped;
+}
 
 function relevantSolds(solds, opts){
   opts = opts || {};
@@ -151,8 +256,12 @@ function groundPrice(opts){
       price_note: 'Price set by a person.',
       comps_reason: '',
       ceiling: null,
+      model_estimate: 0,
+      no_sold_data: false,
       sold_comps: [],
       new_comps: [],
+      used_comps: [],
+      active_comps: [],
       replaced: false
     };
   }
@@ -188,23 +297,30 @@ function groundPrice(opts){
   var workingTotals = working.map(buyerTotal).filter(function(n){ return n > 0; });
   var lowestWorking = workingTotals.length ? Math.min.apply(null, workingTotals) : 0;
 
-  function activePool(rows, want){
-    return (rows || []).filter(function(comp){
-      if(!compMatchesIdentity(comp, opts.identityTokens || [])) return false;
-      if(opts.isLot) return isLotComp(comp);
-      if(isLotComp(comp)) return false;
-      var f = compFamily(comp);
-      if(want === 'new') return (f === 'new' || f === 'unknown') && buyerTotal(comp) > 0;
-      return (f === 'used' || f === 'unknown') && buyerTotal(comp) > 0;
-    });
+  var estimate = modelEstimate(opts);
+  var reviewed = reviewActiveList(opts.activeNew, 'new', opts, estimate).concat(reviewActiveList(opts.activeUsed, 'used', opts, estimate));
+  var capRows = reviewed.filter(function(r){
+    if(!r.kept || !(r.total > 0)) return false;
+    if(itemIsNew(opts)) return r.bucket === 'new';
+    return r.bucket === 'used';
+  });
+  var lowestStrict = 0;
+  capRows.forEach(function(r){ if(!lowestStrict || r.total < lowestStrict) lowestStrict = r.total; });
+  function askNote(rows){
+    var kept = rows.filter(function(r){ return r.kept && r.total > 0; });
+    var ignored = rows.filter(function(r){ return r.reason === 'accessory' || r.reason === 'lot_size' || r.reason === 'far_below'; }).length;
+    var text = '';
+    if(kept.length){
+      var totals = kept.map(function(r){ return r.total; });
+      var lo = Math.min.apply(null, totals);
+      var hi = Math.max.apply(null, totals);
+      text += 'Comparable active asks run $' + dollars(lo) + (lo === hi ? '' : (' to $' + dollars(hi))) + ' with shipping. ';
+    }
+    if(ignored) text += ignored + ' active listing' + (ignored === 1 ? '' : 's') + ' ignored (accessory, wrong lot size, or far below the model estimate). ';
+    if(rows.some(function(r){ return r.reason === 'used_on_new'; })) text += 'Used asking prices do not cap a new or sealed item. ';
+    if(text) text += 'Those asks did not lower this price. ';
+    return text;
   }
-  var news = activePool(opts.activeNew, 'new');
-  var usedAsks = activePool(opts.activeUsed, 'used');
-  var newShown = news.map(shapeComp).slice(0, 5);
-  var lowestNew = 0;
-  newShown.forEach(function(c){ if(!lowestNew || c.total < lowestNew) lowestNew = c.total; });
-  var lowestUsedAsk = 0;
-  usedAsks.forEach(function(c){ var t = buyerTotal(c); if(t > 0 && (!lowestUsedAsk || t < lowestUsedAsk)) lowestUsedAsk = t; });
 
   var suggested = 0;
   var ceiling = null;
@@ -246,26 +362,15 @@ function groundPrice(opts){
     ceiling = high;
     basis = 'sold_median';
     note = totals.length + ' sold comp' + (totals.length === 1 ? '' : 's') + ' in the last 90 days, same condition, shipping included. Median $' + dollars(mid) + '. Highest was $' + dollars(high) + '. This price is not above that.';
-  } else if(lowestNew > 0 || lowestUsedAsk > 0){
-    var caps = [];
-    if(lowestNew > 0) caps.push(lowestNew);
-    if(lowestUsedAsk > 0) caps.push(partsLike ? floorMoney(lowestUsedAsk - 0.01) : lowestUsedAsk);
-    ceiling = Math.min.apply(null, caps);
-    suggested = ai > 0 ? Math.min(ai, ceiling) : ceiling;
-    if(partsLike && lowestUsedAsk > 0 && suggested >= lowestUsedAsk) suggested = floorMoney(lowestUsedAsk - 0.01);
-    if(suggested > ceiling) suggested = ceiling;
-    confidence = 'low';
-    basis = 'no_solds_new_ceiling';
-    compsReason = gapReason();
-    var askBits = (lowestNew > 0 ? ('Lowest comparable new listing is $' + dollars(lowestNew) + ' with shipping. ') : '') + (lowestUsedAsk > 0 ? ('Lowest current used asking price is $' + dollars(lowestUsedAsk) + ' with shipping. ') : '') + 'Suggested price is not above that current ask. ';
-    note = soldGap(askBits);
   } else {
-    suggested = ai;
-    ceiling = null;
+    suggested = estimate > 0 ? estimate : ai;
+    // A strict ask can only stop a later raise. It never pulls the model estimate down.
+    ceiling = (suggested > 0 && lowestStrict >= suggested) ? lowestStrict : null;
     confidence = 'low';
     basis = 'no_solds';
     compsReason = gapReason();
-    note = soldGap('No comparable current listing either. ');
+    var askBits = askNote(reviewed);
+    note = soldGap(askBits || 'No comparable current listing either. ');
   }
   if(useUnits && suggested > 0 && (basis === 'sold_median' || basis === 'parts_below_working')){
     var unitSuggested = suggested;
@@ -293,18 +398,27 @@ function groundPrice(opts){
     note = 'Lot of ' + lotQty + ': lot solds. ' + note;
   }
   suggested = roundMoney(suggested);
+  var noSold = basis === 'no_solds';
+  function shapedRows(pred){
+    return reviewed.filter(pred).map(shapeAsk).slice(0, 40);
+  }
+  var showAsk = function(r){ return r.reason !== 'accessory' && r.reason !== 'lot_size' && r.reason !== 'far_below' && r.reason !== 'price'; };
   return {
     suggested_price: suggested,
-    avg_sold_price: mid || suggested,
-    price_low: low || suggested,
-    price_high: high || suggested,
+    avg_sold_price: noSold ? 0 : (mid || suggested),
+    price_low: noSold ? 0 : (low || suggested),
+    price_high: noSold ? 0 : (high || suggested),
     price_confidence: confidence,
     price_basis: basis,
     price_note: note,
     comps_reason: compsReason,
     ceiling: ceiling,
+    model_estimate: estimate,
+    no_sold_data: noSold,
     sold_comps: shown,
-    new_comps: confidence === 'low' ? newShown : [],
+    new_comps: shapedRows(function(r){ return r.bucket === 'new' && showAsk(r); }),
+    used_comps: shapedRows(function(r){ return r.bucket === 'used'; }),
+    active_comps: shapedRows(function(){ return true; }),
     replaced: true
   };
 }
@@ -324,12 +438,17 @@ function applyGroundedPrice(record, evidence, now){
     parts = parts || condId === 7000;
     asIs = condition.isAsIsRecord(record);
   } catch(e){}
+  var sealedBlob = [listing.title, listing.condition_box, record.meta && record.meta.notes].filter(Boolean).join(' ');
+  var sealed = /\b(factory sealed|sealed|new old stock|\bnos\b)\b/i.test(sealedBlob) && !/\b(not sealed|unsealed)\b/i.test(sealedBlob);
   var grounded = groundPrice({
     aiPrice: parseFloat(listing.suggested_price) || 0,
+    unitMedian: parseFloat(listing.unit_median_price) || 0,
+    lotCompMedian: parseFloat(listing.lot_comp_median) || 0,
     overridePrice: override,
     conditionId: condId,
     parts: parts,
     asIs: asIs,
+    sealed: sealed,
     isLot: !!(listing.is_lot && parseInt(listing.lot_quantity, 10) > 1),
     lotQty: parseInt(listing.lot_quantity, 10) || 1,
     solds: (evidence && evidence.sold) || [],
@@ -342,23 +461,36 @@ function applyGroundedPrice(record, evidence, now){
   });
   listing.sold_comps = grounded.sold_comps;
   listing.new_comps = grounded.new_comps;
+  listing.used_comps = grounded.used_comps || [];
+  listing.active_comps = grounded.active_comps || [];
   listing.price_confidence = grounded.price_confidence;
   listing.price_basis = grounded.price_basis;
   listing.comps_reason = grounded.comps_reason || '';
   listing.comp_ceiling = grounded.ceiling;
+  listing.no_sold_data = !!grounded.no_sold_data;
+  if(grounded.model_estimate > 0) listing.model_estimate = grounded.model_estimate;
   if(grounded.price_confidence === 'override') return record;
+  if(grounded.no_sold_data){
+    listing.avg_sold_price = null;
+    listing.price_low = null;
+    listing.price_high = null;
+  }
   if(!(grounded.suggested_price > 0)){
     listing.price_note = grounded.price_note;
     return record;
   }
   listing.suggested_price = grounded.suggested_price;
-  listing.avg_sold_price = grounded.avg_sold_price;
-  listing.price_low = grounded.price_low;
-  listing.price_high = grounded.price_high;
+  if(!grounded.no_sold_data){
+    listing.avg_sold_price = grounded.avg_sold_price;
+    listing.price_low = grounded.price_low;
+    listing.price_high = grounded.price_high;
+  }
   listing.price_note = grounded.price_note;
   listing.accept_price = roundMoney(grounded.suggested_price * 0.8);
   listing.decline_price = roundMoney(grounded.suggested_price * 0.6);
-  if(grounded.price_basis === 'sold_median' || grounded.price_basis === 'lot_comps' || grounded.price_basis === 'unit_x_lot' || grounded.price_basis === 'parts_below_working' || grounded.price_basis === 'no_solds_new_ceiling'){
+  // Ask-capped fallbacks are not a real price. Leave price_is_fallback alone
+  // so a $40 placeholder is not stored as the original AI price.
+  if(!grounded.no_sold_data && (grounded.price_basis === 'sold_median' || grounded.price_basis === 'lot_comps' || grounded.price_basis === 'unit_x_lot' || grounded.price_basis === 'parts_below_working')){
     listing.price_is_fallback = false;
   }
   return record;
@@ -561,13 +693,18 @@ function compsHtml(listing){
   } else if(why){
     bits.push('<div style="flex:1 0 100%;font-size:12.5px;color:#333;"><b>Sold comps used</b><div>' + esc(why) + '</div></div>');
   }
-  var news = Array.isArray(listing.new_comps) ? listing.new_comps : [];
-  if(news.length && listing.price_confidence === 'low'){
-    var nrows = news.slice(0, 3).map(function(c){
-      var link = c.url ? ('<a href="' + esc(c.url) + '" target="_blank" rel="noopener">' + esc(c.title || 'New listing') + '</a>') : esc(c.title || 'New listing');
+  function askBlock(list, label){
+    var rows = (Array.isArray(list) ? list : []).filter(function(c){ return c && (c.kept !== false || c.reject === 'used_on_new'); }).slice(0, 3);
+    if(!rows.length || listing.price_confidence !== 'low') return '';
+    var html = rows.map(function(c){
+      var link = c.url ? ('<a href="' + esc(c.url) + '" target="_blank" rel="noopener">' + esc(c.title || label) + '</a>') : esc(c.title || label);
       return '<li>' + link + ' — $' + dollars(c.total) + ' with shipping</li>';
     }).join('');
-    bits.push('<div style="flex:1 0 100%;font-size:12.5px;color:#333;"><b>New listings</b> (ceiling, because there were no solds)<ul style="margin:4px 0 0 18px;padding:0;">' + nrows + '</ul></div>');
+    return '<div style="flex:1 0 100%;font-size:12.5px;color:#333;"><b>' + label + '</b> (asking prices only — they do not set the price)<ul style="margin:4px 0 0 18px;padding:0;">' + html + '</ul></div>';
+  }
+  if(listing.price_confidence === 'low'){
+    bits.push(askBlock(listing.new_comps, 'New listings'));
+    bits.push(askBlock(listing.used_comps, 'Used listings'));
   }
   return bits.join('');
 }
@@ -607,6 +744,9 @@ module.exports = {
   roundMoney: roundMoney,
   buyerTotal: buyerTotal,
   identityTokens: identityTokens,
+  isAccessoryTitle: isAccessoryTitle,
+  modelEstimate: modelEstimate,
+  askGroundedListing: askGroundedListing,
   groundPrice: groundPrice,
   applyGroundedPrice: applyGroundedPrice,
   enforceCeiling: enforceCeiling,
