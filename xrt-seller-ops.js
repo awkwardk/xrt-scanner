@@ -103,6 +103,18 @@ function htmlEscape(s){
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/** The first line of every confirm that can change more than one live eBay listing. N comes from the real list. */
+function liveCountHeader(n){ n = Number(n) || 0; return 'This will change ' + n + ' live eBay listing' + (n === 1 ? '' : 's'); }
+/** Which active listings the auto-accept run would actually send a revise for (not an unsupported category, and a price to work from). */
+function bestOfferPlan(items, settings){
+  settings = normalizeSettings(settings);
+  var unsupported = settings.unsupported_categories || [];
+  return (items || []).filter(function(item){
+    var cat = String(item.categoryId || '');
+    if(cat && unsupported.indexOf(cat) >= 0) return false;
+    return !!acceptPriceFor({ itemId: item.itemId, price: item.price, best_offer_accept_pct: item.best_offer_accept_pct, listing: { suggested_price: item.price } }, settings);
+  });
+}
 function acceptPriceFor(record, settings){
   settings = normalizeSettings(settings);
   record = record || {};
@@ -1287,7 +1299,7 @@ function settingsPageHtml(settings, role, run){
       + '<script>'
       + 'document.getElementById("addTier").onclick=function(){var d=document.createElement("div");d.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;";d.innerHTML="<input name=\\"start\\" style=\\"width:70px;padding:8px;\\"><input name=\\"end\\" placeholder=\\"open\\" style=\\"width:70px;padding:8px;\\"><input name=\\"pct\\" placeholder=\\"decide\\" style=\\"width:80px;padding:8px;\\"><button type=\\"button\\" data-remove=\\"new\\" style=\\"padding:8px 12px;\\">Remove</button>";document.getElementById("tiers").appendChild(d);};'
       + 'document.getElementById("tiers").onclick=function(ev){var btn=ev.target;while(btn&&btn!==this&&(!btn.getAttribute||btn.getAttribute("data-remove")==null))btn=btn.parentNode;if(!btn||btn===this)return;var row=btn.parentNode;if(row&&row.parentNode)row.parentNode.removeChild(row);};'
-      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,supplies_per_order:f.supplies_per_order.value,markdown_tiers:tiers,item_overrides:overs};fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){var m=document.getElementById("settingsMsg");m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?"Saved. Active listings are being updated.":(d.error||"Could not save");}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
+      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,supplies_per_order:f.supplies_per_order.value,markdown_tiers:tiers,item_overrides:overs};var m0=document.getElementById("settingsMsg");m0.style.color="#555";m0.textContent="Counting the live listings this changes...";fetch("/api/best-offer/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(pv){var m=document.getElementById("settingsMsg");if(!pv.success){m.style.color="#c62828";m.textContent=pv.error||"Could not count the live listings. Nothing was saved or sent.";return;}if(!confirm(pv.header+"\\n\\nAuto-accept is set to "+body.best_offer_accept_pct+"% of each current price. Save the settings and update these listings on eBay?"))return;body.confirmed=true;fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?"Saved. Active listings are being updated.":(d.error||"Could not save");});}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
       + '</script>';
   var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Supplies estimate: $' + moneyText(s.supplies_per_order) + ' per order</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
@@ -1328,7 +1340,7 @@ function markdownPageHtml(state, role, note){
     return '<li style="margin-bottom:12px;"><strong>' + pct + '% off</strong> · ' + n + ' items · ' + live + button + '</li>';
   }).join('');
   var build = role === 'admin' ? '<p><button type="button" onclick="buildDrafts()" style="padding:12px 16px;font-weight:bold;">Build this week\'s drafts</button> <span id="buildMsg"></span></p>' : '';
-  var script = '<script>function buildDrafts(){fetch("/api/markdown/build",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(d.success){location.reload();}else{document.getElementById("buildMsg").textContent=d.error||"Could not build";}});}function approveMarkdown(id){var pin=(document.getElementById("pin_"+id)||{}).value||"";var m=document.getElementById("msg_"+id);fetch("/api/markdown/preview?id="+encodeURIComponent(id)).then(function(r){return r.json();}).then(function(pv){if(!pv.success){if(m)m.textContent=pv.error||"Could not read the draft";return;}if(!confirm(pv.lines.join("\\n")+"\\n\\nMake this sale live and change these prices on eBay?"))return;fetch("/api/markdown/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,pin:pin,confirmed:true})}).then(function(r){return r.json();}).then(function(d){if(d.success){location.reload();}else{if(m)m.textContent=d.error||"Not approved";}});});}</script>';
+  var script = '<script>function buildDrafts(){fetch("/api/markdown/build",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(d.success){location.reload();}else{document.getElementById("buildMsg").textContent=d.error||"Could not build";}});}function approveMarkdown(id){var pin=(document.getElementById("pin_"+id)||{}).value||"";var m=document.getElementById("msg_"+id);fetch("/api/markdown/preview?id="+encodeURIComponent(id)).then(function(r){return r.json();}).then(function(pv){if(!pv.success){if(m)m.textContent=pv.error||"Could not read the draft";return;}if(!confirm((pv.header||"")+"\\n\\n"+pv.lines.join("\\n")+"\\n\\nMake this sale live and change these prices on eBay?"))return;fetch("/api/markdown/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,pin:pin,confirmed:true})}).then(function(r){return r.json();}).then(function(d){if(d.success){location.reload();}else{if(m)m.textContent=d.error||"Not approved";}});});}</script>';
   return pageShell('Markdowns', role, '<h1>Markdowns</h1>' + noteBox(note)
     + '<p>Each weekly sale is saved as a draft. It does not go on eBay until Kendall enters his PIN. Items in the “decide list” tier are left out. Watcher offers are not sent from here.</p>'
     + build + '<ul>' + (drafts || '<li>No draft yet.</li>') + '</ul>' + script);
@@ -1530,6 +1542,8 @@ module.exports = {
   parseActiveXml: parseActiveXml,
   pullActiveListings: pullActiveListings,
   runBestOfferSync: runBestOfferSync,
+  liveCountHeader: liveCountHeader,
+  bestOfferPlan: bestOfferPlan,
   syncAutoAccept: syncAutoAccept,
   createMarkdownDrafts: createMarkdownDrafts,
   approveMarkdown: approveMarkdown,
@@ -2137,6 +2151,7 @@ function photoRepairClientScript(){
     'var msg=document.getElementById("photoCheckMsg");',
     'var btn=document.getElementById("photoRepairBtn");',
     'if(!pin){msg.textContent="Enter Kendall\'s PIN.";return;}',
+    'if(!confirm("This will change "+skus.length+" live eBay listing"+(skus.length===1?"":"s")+"\\n\\nPhotos are put back on each listing. Price and title are not changed. Continue?"))return;',
     'btn.disabled=true;msg.textContent="Putting photos on eBay...";',
     'fetch("/api/photo-repair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,skus:skus,apply:true})}).then(function(r){return r.json();}).then(function(d){',
     'btn.disabled=false;d=d||{};',

@@ -372,7 +372,8 @@ test('reviseItemXml carries only the changed fields, whole specifics list, photo
   assert.ok(!/decline|MinimumBestOffer/i.test(xml));
   const pics = L.reviseItemXml('1', ['photos'], p, { pictureUrls: ['https://i.ebayimg.com/a.jpg', 'https://i.ebayimg.com/b.jpg'] });
   assert.match(pics, /<PictureDetails><PictureURL>https:\/\/i\.ebayimg\.com\/a\.jpg<\/PictureURL><PictureURL>https:\/\/i\.ebayimg\.com\/b\.jpg<\/PictureURL><\/PictureDetails>/);
-  const pk = L.reviseItemXml('1', ['package', 'shipping'], p, {});
+  p.return_profile_id = p.return_profile_id || '55501';
+  const pk = L.reviseItemXml('1', ['package', 'shipping'], p, { paymentPolicyId: '77701' });
   assert.match(pk, /<ShippingPackageDetails><WeightMajor unit="lbs">12<\/WeightMajor>/);
   assert.match(pk, /<ShippingProfileID>272434338015<\/ShippingProfileID>/);
   const off = L.reviseItemXml('1', ['accept'], p, { leaveOfferOff: true });
@@ -430,4 +431,38 @@ test('live issues: the reasons that matter on a listed item, in the review recor
   assert.ok(c);
   assert.equal(items[2].status, 'listed');
   assert.equal(items.filter(function (i) { return i.status === 'listed' && i.live_issues.length; }).length, 2);
+});
+
+// ───────── round 4b: revise safety ─────────
+const pay = function () { const r = F.buildRecord(3185); const p = L.buildPayload(r, { settings: {} }); p.shipping_policy_id = '272434338015'; p.return_profile_id = '55501'; return p; };
+
+test('shipping-change revise carries ALL THREE profiles (shipping, return, payment), so eBay cannot strip two of them', function () {
+  const xml = L.reviseItemXml('110000001001', ['shipping'], pay(), { paymentPolicyId: '77701' });
+  assert.match(xml, /<SellerProfiles><SellerShippingProfile><ShippingProfileID>272434338015<\/ShippingProfileID><\/SellerShippingProfile><SellerReturnProfile><ReturnProfileID>55501<\/ReturnProfileID><\/SellerReturnProfile><SellerPaymentProfile><PaymentProfileID>77701<\/PaymentProfileID><\/SellerPaymentProfile><\/SellerProfiles>/);
+  assert.equal((xml.match(/<SellerProfiles>/g) || []).length, 1);
+  assert.ok(!/<StartPrice|<Title>/.test(xml), 'nothing else is in it');
+});
+
+test('shipping-change revise REFUSES (sends nothing) when the return or payment policy id is missing', function () {
+  const noReturn = pay(); delete noReturn.return_profile_id;
+  assert.throws(function () { L.reviseItemXml('1', ['shipping'], noReturn, { paymentPolicyId: '77701' }); }, /no return policy id/);
+  assert.match(L.reviseRefusal(['shipping'], noReturn, { paymentPolicyId: '77701' }), /^Not sent\./);
+  assert.throws(function () { L.reviseItemXml('1', ['shipping'], pay(), {}); }, /payment policy id is not known/);
+  assert.equal(L.reviseRefusal(['price'], noReturn, {}), null, 'a price-only revise needs neither');
+  assert.doesNotThrow(function () { L.reviseItemXml('1', ['price'], noReturn, {}); });
+});
+
+test('applySentFields: only the fields actually sent move into the baseline; a real difference elsewhere still shows', function () {
+  const rec = listed(F.buildRecord(3185));
+  const base = L.buildPayload(rec, { settings: {} });
+  base.price = 90; base.shipping_policy_id = '272423749015'; base.shipping_policy_name = 'GA';
+  rec.l2 = { sent: { at: '2026-12-01T00:00:00Z', payload: base } };
+  const cur = L.buildPayload(rec, { settings: {} });
+  assert.notEqual(cur.price, 90);
+  const baseObj = L.baselineOf(rec);
+  const merged = L.applySentFields(baseObj, cur, ['price']);
+  assert.equal(merged.price, cur.price);
+  assert.equal(merged.shipping_policy_id, '272423749015', 'shipping was not sent, so the old value stays');
+  rec.l2.sent.payload = merged;
+  assert.deepEqual(L.liveChanges(rec, { settings: {} }).changes.map(function (c) { return c.field; }), cur.shipping_policy_id === '272423749015' ? [] : ['shipping']);
 });

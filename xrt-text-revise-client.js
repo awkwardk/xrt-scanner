@@ -250,7 +250,7 @@
       }
       return o;
     });
-    if(!window.confirm('Send ' + items.length + ' listing' + (items.length === 1 ? '' : 's') + ' to eBay? Only the title, condition description, and description change.')) return;
+    if(!window.confirm('This will change ' + items.length + ' live eBay listing' + (items.length === 1 ? '' : 's') + '\n\n' + 'Send ' + items.length + ' listing' + (items.length === 1 ? '' : 's') + ' to eBay? Only the title, condition description, and description change.')) return;
     $('reviseBtn').disabled = true;
     say('Sending...');
     api('POST', '/api/text-revise/apply', { confirm: $('typed').value.trim().toUpperCase(), name: who, items: items, verify: $('verify').checked, reserve: parseInt($('reserve').value, 10) || 0 }).then(function(d){

@@ -20,3 +20,25 @@ All in branch `claude/listings2-round4`. File and line numbers are as of this br
 | 9a | The whole workflow, in one test | e2e "THE WHOLE WORKFLOW on a new item..." | `test/listings2-round4-e2e.test.js` |
 
 Existing tests changed on purpose (their old expectations were the removed behavior): see the pull request description.
+
+## Round 4b fixes (same PR)
+
+1. **Shipping revise keeps all three profiles.** `reviseItemXml` for a shipping change sends `SellerShippingProfile`, `SellerReturnProfile` (`return_profile_id`) and `SellerPaymentProfile` (payment policy id from `readEbayPolicies`, fetched once if the file is missing; passed in `opts.paymentPolicyId` from `l2LiveUpdate`). If the return or payment id is missing it refuses with a plain "Not sent." message and sends nothing (`reviseRefusal`, checked before the daily call gate).
+2. **Protected SKUs (3099-B1, 3100-B1)** are refused on the /listings2 edit route (including `photo_delete`) with the same check Update on eBay uses (`l2Protected` -> `packageRevisePolicy.isProtectedSku`, passed to the module as `ctx.isProtected`).
+3. **After Update on eBay only the fields actually sent** move into the baseline (`applySentFields`). Everything else keeps what the app knew about eBay, so a later real difference still shows. A snapshot baseline is updated in place; a sent-copy baseline is merged.
+4. **"This will change N live eBay listings"** is the first line of every confirm that can change more than one live listing. N is counted from the real list. See the bulk-path list below.
+
+### Bulk paths (anything that can change more than one live eBay listing)
+
+| Path | Confirm | N comes from |
+|---|---|---|
+| Markdown Approve (`/api/markdown/approve`) | browser confirm, header first; server needs `confirmed:true` | items in the draft |
+| Settings Save (`/api/settings`) | preview (`/api/best-offer/preview`) then confirm; server refuses without `confirmed:true`, saves nothing | live active list read from eBay (read only), minus unsupported categories / no price |
+| Auto-accept apply-to-all (`/api/best-offer/apply`) | server refuses without `confirmed:true` (409 carries the header) | same live list |
+| Fix sealed listings, Approve all (`/api/condition-fix/apply`) | header added to the confirm box | ready list on the page |
+| Revise listing text (`/api/text-revise/apply`) | header added; typed REVISE already required | selected items |
+| Revise package (`/api/package-revise/apply`) | header added; typed REVISE already required | selected items |
+| Put photos back on eBay (photo page and old listings page `/api/repair-photos`) | header added; old page now does a dry run first to count | listings with an item id and photos on disk |
+| **Not changed:** the 6-hourly automatic auto-accept sync (`weeklySellerOps`) | none (automatic, no person to ask) | n/a, reported |
+| Single-listing: `/api/admin/set-return-policy` (one SKU, dry run by default), Update on eBay, Send price | old -> new sheet | n/a |
+| Creates new listings, not changes: List selected, relist poster | n/a | n/a |

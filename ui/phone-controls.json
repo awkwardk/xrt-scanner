@@ -17,7 +17,9 @@
     {
       "id": "settings-save",
       "page": "/settings",
-      "selector": "#settingsForm button[type='submit']",
+      "prepare": { "routes": [{ "url": "**/api/best-offer/preview", "method": "POST", "json": { "success": true, "count": 5, "header": "This will change 5 live eBay listings" } }] },
+      "acceptConfirm": "This will change 5 live eBay listings",
+            "selector": "#settingsForm button[type='submit']",
       "name": "Save settings",
       "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } }
     },
@@ -31,7 +33,9 @@
     {
       "id": "settings-remove-tier",
       "page": "/settings",
-      "name": "Remove",
+      "prepare": { "routes": [{ "url": "**/api/best-offer/preview", "method": "POST", "json": { "success": true, "count": 5, "header": "This will change 5 live eBay listings" } }] },
+      "acceptConfirm": "This will change 5 live eBay listings",
+            "name": "Remove",
       "shot": "settings-remove-after",
       "shotScroll": "Markdown tiers",
       "steps": [
@@ -63,6 +67,7 @@
       "name": "Put photos back on eBay",
       "section": "Missing listing photos",
       "shot": "settings-put-photos-back",
+      "acceptConfirm": "This will change 1 live eBay listing",
       "prepare": {
         "route": {
           "url": "**/api/photo-check",
@@ -111,6 +116,7 @@
       "id": "photo-check-put-photos-back",
       "page": "/photo-check",
       "name": "Put photos back on eBay",
+      "acceptConfirm": "This will change 1 live eBay listing",
       "prepare": {
         "route": {
           "url": "**/api/photo-check",

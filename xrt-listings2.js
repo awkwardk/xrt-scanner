@@ -1032,6 +1032,28 @@ function liveChanges(record, ctx) {
   if (b.shipping_policy_id && cur.shipping_policy_id && String(b.shipping_policy_id) !== String(cur.shipping_policy_id)) add('shipping', 'Shipping policy', b.shipping_policy_name || b.shipping_policy_id, cur.shipping_policy_name || cur.shipping_policy_id);
   return { baseline: base.kind, baseline_at: base.at, changes: ch };
 }
+/**
+ * After Update on eBay: the new baseline is the OLD baseline with only the fields that revise actually sent replaced by their
+ * sent values. Everything else keeps what we knew about eBay, so a real difference in an unsent field is never hidden.
+ * `sentView` is the payload as sent (Best Offer left off when eBay refused it).
+ */
+function applySentFields(base, sentView, fields) {
+  var b = JSON.parse(JSON.stringify(base.p)), c = JSON.parse(JSON.stringify(sentView));
+  var snap = base.kind === 'snapshot';
+  var has = function (f) { return fields.indexOf(f) >= 0; };
+  if (has('title')) b.title = c.title;
+  if (has('price')) b.price = c.price;
+  if (has('accept')) b.best_offer = c.best_offer;
+  if (has('quantity')) b.quantity = c.quantity;
+  if (has('condition')) b.condition_id = c.condition_id;
+  if (has('condition') || has('condition_text')) b.condition_text = c.condition_text;
+  if (has('description')) { if (snap) { b.description_hash = hashText(c.description_html); } else { b.description_html = c.description_html; delete b.description_hash; } }
+  if (has('specifics')) b.specifics = c.specifics;
+  if (has('photos')) { if (snap) b.photos_count = (c.photos || []).length; else b.photos = c.photos; }
+  if (has('package')) { b.package = c.package ? Object.assign({}, c.package, { packed_oz: num(c.package.weight_lbs) * 16 + num(c.package.weight_oz) }) : c.package; }
+  if (has('shipping')) { b.shipping_policy_id = c.shipping_policy_id; b.shipping_policy_name = c.shipping_policy_name; b.return_profile_id = c.return_profile_id; }
+  return b;
+}
 /** The confirmation lines, worded exactly as the sheet shows them. */
 function updateLines(record, changes) {
   var out = [];
@@ -1042,6 +1064,15 @@ function updateLines(record, changes) {
  * ONE ReviseFixedPriceItem body for exactly the changed fields (field keys from liveChanges). Nothing else is in it.
  * Never an auto-decline. Specifics are sent as the whole list, because eBay replaces the list. Photos need pictureUrls.
  */
+/** A plain refusal (or null) for a revise that cannot be built safely. A shipping change needs shipping, return and payment ids. */
+function reviseRefusal(fields, p, opts) {
+  opts = opts || {};
+  if (fields.indexOf('shipping') < 0) return null;
+  if (!p.shipping_policy_id) return 'Not sent. This listing has no shipping policy id, and a shipping change needs it.';
+  if (!p.return_profile_id) return 'Not sent. This listing has no return policy id, and changing shipping without it could remove the return policy on eBay.';
+  if (!opts.paymentPolicyId) return 'Not sent. The payment policy id is not known, and changing shipping without it could remove the payment policy on eBay.';
+  return null;
+}
 function reviseItemXml(itemId, fields, p, opts) {
   opts = opts || {};
   var has = function (f) { return fields.indexOf(f) >= 0; };
@@ -1068,7 +1099,14 @@ function reviseItemXml(itemId, fields, p, opts) {
       + (pk.length && pk.width && pk.height ? '<PackageDepth unit="inches">' + pk.height + '</PackageDepth><PackageLength unit="inches">' + pk.length + '</PackageLength><PackageWidth unit="inches">' + pk.width + '</PackageWidth>' : '')
       + '<ShippingIrregular>false</ShippingIrregular></ShippingPackageDetails>';
   }
-  if (has('shipping') && p.shipping_policy_id) x += '<SellerProfiles><SellerShippingProfile><ShippingProfileID>' + xmlEsc(p.shipping_policy_id) + '</ShippingProfileID></SellerShippingProfile></SellerProfiles>';
+  if (has('shipping')) {
+    var refuse = reviseRefusal(fields, p, opts);
+    if (refuse) throw new Error(refuse);
+    // eBay replaces the whole SellerProfiles block, so all three go together (same as AddItem and the package revise).
+    x += '<SellerProfiles><SellerShippingProfile><ShippingProfileID>' + xmlEsc(p.shipping_policy_id) + '</ShippingProfileID></SellerShippingProfile>'
+      + '<SellerReturnProfile><ReturnProfileID>' + xmlEsc(p.return_profile_id) + '</ReturnProfileID></SellerReturnProfile>'
+      + '<SellerPaymentProfile><PaymentProfileID>' + xmlEsc(opts.paymentPolicyId) + '</PaymentProfileID></SellerPaymentProfile></SellerProfiles>';
+  }
   return '<?xml version="1.0" encoding="utf-8"?><ReviseFixedPriceItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><Item><ItemID>' + xmlEsc(itemId) + '</ItemID>' + x + '</Item></ReviseFixedPriceItemRequest>';
 }
 /** A read-only snapshot from a GetItem answer, in the same shape as a sent payload where eBay lets us see it. */
@@ -1729,8 +1767,11 @@ function handleRequest(req, res, ctx) {
           var at = new Date().toISOString();
           fresh.l2 = fresh.l2 || {};
           var sentU = info && info.offerLeftOff ? withOfferLeftOff(payloadU) : payloadU;
-          fresh.l2.sent = { at: at, by: who(role), payload: sentU, ebay_item_id: fresh.ebay_item_id };
-          delete fresh.l2.ebay_snapshot;                   // the copy we just sent is the newest word on what eBay has
+          // Only the fields this revise sent move into the baseline. Everything else keeps what we knew, so a later real difference shows.
+          var baseU = baselineOf(fresh) || baselineOf(recU);
+          var mergedU = applySentFields(baseU, sentU, fieldsU);
+          if (baseU.kind === 'snapshot') { mergedU.at = at; mergedU.source = 'GetItem+update'; fresh.l2.ebay_snapshot = mergedU; }
+          else { fresh.l2.sent = { at: at, by: who(role), payload: mergedU, ebay_item_id: fresh.ebay_item_id }; if (fresh.l2.ebay_snapshot) delete fresh.l2.ebay_snapshot; }
           if (fieldsU.indexOf('price') >= 0) fresh.published_price = round2(num(payloadU.price));
           fresh.l2.history = (fresh.l2.history || []).concat([{ at: at, field: 'updated on eBay', from: '', to: lines.map(function (l) { return l.replace(/^This will change the live eBay listing for SKU \S+: /, ''); }).join('; ').slice(0, 300), by: who(role) }]);
           writeRecord(dataDir, fresh);
@@ -1761,6 +1802,8 @@ function handleRequest(req, res, ctx) {
         // A listed item is Kendall's alone. Reese cannot change it at all; Kendall's edits change the app record only
         // until he taps Update on eBay (which names every field and asks first).
         if (record.ebay_item_id && role !== 'admin') { send(res, 403, { success: false, error: 'This item is listed on eBay. Only Kendall changes a listed item.' }); return; }
+        // The same protected-SKU check Update on eBay uses (ctx.isProtected is the server's l2Protected). Nothing is changed.
+        if (typeof ctx.isProtected === 'function' && ctx.isProtected(sku)) { send(res, 403, { success: false, error: 'SKU ' + sku + ' is protected and is never changed from this page.' }); return; }
         if (kind === 'edit') {
           var fields = body.fields && typeof body.fields === 'object' ? body.fields : (body.field ? (function () { var o = {}; o[body.field] = body.value; return o; })() : null);
           if (!fields) { send(res, 400, { success: false, error: 'Nothing to change.' }); return; }
@@ -1801,7 +1844,7 @@ module.exports = {
   CLOSING_LINE: CLOSING_LINE, POLICY: POLICY, STOCK_BOXES: STOCK_BOXES, STATUS: STATUS, STAGES: STAGES, CONDITIONS: CONDITIONS,
   packedWeight: packedWeight, bandForPackedOz: bandForPackedOz, pickBox: pickBox, effectivePackage: effectivePackage, parseBox: parseBox,
   makeSiblingIndex: makeSiblingIndex, fillSpecificsFromFacts: fillSpecificsFromFacts, aspectList: aspectList, checkSpecifics: checkSpecifics,
-  PRICE_CODES: PRICE_CODES, normalizeListItem: normalizeListItem, normalizeList: normalizeList, descriptionWithIncluded: descriptionWithIncluded, specificsRows: specificsRows, lotSizeSpecific: lotSizeSpecific, validateSpecificsEdit: validateSpecificsEdit, liveChanges: liveChanges, updateLines: updateLines, reviseItemXml: reviseItemXml, snapshotFromGetItemXml: snapshotFromGetItemXml, hashText: hashText, shortText: shortText, trustedSiblings: trustedSiblings, countMismatch: countMismatch, auditIsCurrent: auditIsCurrent,
+  PRICE_CODES: PRICE_CODES, normalizeListItem: normalizeListItem, normalizeList: normalizeList, descriptionWithIncluded: descriptionWithIncluded, specificsRows: specificsRows, lotSizeSpecific: lotSizeSpecific, validateSpecificsEdit: validateSpecificsEdit, liveChanges: liveChanges, applySentFields: applySentFields, baselineOf: baselineOf, updateLines: updateLines, reviseItemXml: reviseItemXml, reviseRefusal: reviseRefusal, snapshotFromGetItemXml: snapshotFromGetItemXml, hashText: hashText, shortText: shortText, trustedSiblings: trustedSiblings, countMismatch: countMismatch, auditIsCurrent: auditIsCurrent,
   PLACEHOLDER_RE: PLACEHOLDER_RE, autoAcceptFor: autoAcceptFor, draftPrice: draftPrice, isAccessoryComp: isAccessoryComp, priceInfo: priceInfo,
   lintDescription: lintDescription, includedLists: includedLists, specificsReport: specificsReport, specificsForPayload: specificsForPayload,
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,

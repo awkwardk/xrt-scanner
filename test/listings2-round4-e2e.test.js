@@ -529,3 +529,82 @@ test('the scripts on the old listings page, the markdown page and /listings2 all
     scripts.forEach(function (sc) { assert.doesNotThrow(function () { new Function(sc); }, url + ' has a script that does not parse'); });
   }
 });
+
+test('protected SKUs: /listings2 edit and photo_delete are refused and change nothing', async function (t) {
+  const srv = await startServer({ policies: true, seed: function (d) {
+    F.seedDataDir(d, [3185]);
+    const prot = F.buildRecord(3185); prot.sku = '3100-B1';
+    fs.mkdirSync(path.join(d, 'items', '3100-B1'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'items', '3100-B1', 'listing.json'), JSON.stringify(prot));
+  } });
+  t.after(function () { srv.stop(); });
+  const before = JSON.stringify(srv.record('3100-B1'));
+  const e = await srv.kendall('POST', '/api/listings2/3100-B1/edit', { fields: { title: 'Changed' } });
+  assert.equal(e.__status, 403); assert.match(e.error, /protected/);
+  const d = await srv.kendall('POST', '/api/listings2/3100-B1/edit', { fields: { photo_delete: 'photo_1' } });
+  assert.equal(d.__status, 403); assert.match(d.error, /protected/);
+  assert.equal(JSON.stringify(srv.record('3100-B1')), before);
+  assert.equal((await srv.kendall('POST', '/api/listings2/3185/edit', { fields: { title: 'Fine to change' } })).success, true);
+});
+
+test('Update on eBay records only the fields it sent as the new baseline', async function (t) {
+  const srv = await startServer({ policies: true, seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  await srv.liveOn();
+  const rec = srv.record(3185);
+  rec.ebay_item_id = rec.ebay_item_id || '110000001185';
+  const sent = L.buildPayload(rec, { settings: {} });
+  sent.price = 50; sent.category_id = 'OLDCAT';
+  rec.l2 = { sent: { at: '2026-12-01T00:00:00Z', payload: sent } };
+  fs.writeFileSync(path.join(srv.dataDir, 'items', '3185', 'listing.json'), JSON.stringify(rec));
+  const q = await srv.kendall('POST', '/api/listings2/3185/update', { confirm: false });
+  assert.equal(q.success, true, JSON.stringify(q));
+  const fields = q.changes.map(function (c) { return c.field; });
+  const yes = await srv.kendall('POST', '/api/listings2/3185/update', { confirm: true, fields: fields });
+  assert.equal(yes.success, true, JSON.stringify(yes));
+  const after = srv.record(3185).l2.sent.payload;
+  assert.equal(after.category_id, 'OLDCAT', 'a field that was not in the revise keeps its old baseline value');
+  assert.equal(after.price, L.buildPayload(srv.record(3185), { settings: {} }).price);
+});
+
+// ───────── round 4b: every bulk path shows "This will change N live eBay listings" before anything is sent ─────────
+test('bulk paths: settings Save and best-offer apply send NOTHING without the Yes; the pages show the N header first', async function (t) {
+  const srv = await startServer({ policies: true, seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const settingsBefore = fs.existsSync(path.join(srv.dataDir, 'seller-settings.json')) ? fs.readFileSync(path.join(srv.dataDir, 'seller-settings.json'), 'utf8') : '';
+  const save = await srv.kendall('POST', '/api/settings', { best_offer_accept_pct: 77 });
+  assert.equal(save.__status, 409); assert.equal(save.needs_confirm, true);
+  const apply = await srv.kendall('POST', '/api/best-offer/apply', {});
+  assert.equal(apply.__status, 409); assert.equal(apply.needs_confirm, true);
+  assert.equal((await srv.reese('POST', '/api/best-offer/preview', {})).__status, 403, 'Reese cannot even preview it');
+  assert.equal(srv.calls().filter(function (c) { return /^Revise/.test(c.call || ''); }).length, 0, 'nothing went to eBay');
+  const settingsAfter = fs.existsSync(path.join(srv.dataDir, 'seller-settings.json')) ? fs.readFileSync(path.join(srv.dataDir, 'seller-settings.json'), 'utf8') : '';
+  assert.equal(settingsAfter, settingsBefore, 'nothing was saved without the Yes');
+  const pages = [
+    ['/settings', /\/api\/best-offer\/preview[\s\S]*pv\.header/],
+    ['/markdown', /\(pv\.header\|\|""\)/],
+    ['/revise-text', /This will change ' \+ items\.length \+ ' live eBay listing/],
+    ['/revise-package', /This will change ' \+ items\.length \+ ' live eBay listing/],
+    ['/condition-fix', /This will change "\+readyCount\+" live eBay listing/],
+    ['/photo-check', /This will change "\+skus\.length\+" live eBay listing/]
+  ];
+  for (const [url, re] of pages) {
+    const r = await fetch(srv.base + url, { headers: { Cookie: srv.adminCookie } });
+    const html = await r.text();
+    assert.equal(r.status, 200, url);
+    if (url === '/revise-text' || url === '/revise-package') {
+      const js = await (await fetch(srv.base + (url === '/revise-text' ? '/xrt-text-revise-client.js' : '/xrt-package-revise-client.js'), { headers: { Cookie: srv.adminCookie } })).text();
+      assert.match(js + html, re, url);
+    } else assert.match(html, re, url);
+  }
+});
+
+test('liveCountHeader and bestOfferPlan: N is counted from the real list', function () {
+  const ops = require('../xrt-seller-ops');
+  assert.equal(ops.liveCountHeader(0), 'This will change 0 live eBay listings');
+  assert.equal(ops.liveCountHeader(1), 'This will change 1 live eBay listing');
+  assert.equal(ops.liveCountHeader(12), 'This will change 12 live eBay listings');
+  const items = [{ itemId: '1', price: 50, categoryId: '10' }, { itemId: '2', price: 40, categoryId: '99' }, { itemId: '3', price: 0, categoryId: '10' }];
+  const plan = ops.bestOfferPlan(items, { unsupported_categories: ['99'] });
+  assert.deepEqual(plan.map(function (i) { return i.itemId; }), ['1'], 'unsupported category and no-price items are not counted');
+});
