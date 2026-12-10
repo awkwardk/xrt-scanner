@@ -2837,6 +2837,34 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
   sellerPhrase.meta.voice_transcript = sellerPhrase.meta.notes;
   cond.applyRecord(sellerPhrase, sellerPhrase.meta.notes);
   test('3191 drops an internal per seller notes phrase', !/per seller notes/i.test(sellerPhrase.listing.condition_box + sellerPhrase.listing.description_html) && /An X is written on the box/.test(sellerPhrase.listing.condition_box));
+  var note3192 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12';
+  var rec3192 = {
+    sku: '3192',
+    listing: {
+      title: 'Lot of 5 Dell WD19S Docking Station Sealed',
+      description_html: '<h3>Overview</h3><p>Lot of 3 Dell WD19S docking stations. 3x Power supplies included.</p>',
+      condition_box: 'Factory sealed. New old stock.',
+      is_lot: true,
+      lot_quantity: 5,
+      suggested_price: 427.5,
+      item_specifics: { Brand: 'Dell', Model: 'WD19S' }
+    },
+    meta: { notes: note3192 },
+    shipping_tier: { rawLbs: 11, rawOz: 0 }
+  };
+  var sib3191 = {
+    sku: '3191',
+    listing: { title: 'Lot of 5 Dell WD19S Docking Station Sealed', is_lot: true, lot_quantity: 5, suggested_price: 859.7, item_specifics: { Model: 'WD19S' } },
+    shipping_tier: { rawLbs: 18, rawOz: 0 }
+  };
+  var flag3192 = cond.lotCountMismatch(rec3192, [sib3191]);
+  test('3192 lot count flag names the note, the description, and the weight', flag3192 && flag3192.text === 'Note says 5, photos/description say 3, weight fits ~3' && flag3192.choices.join(',') === '3,5' && rec3192.listing.lot_quantity === 5 && rec3192.listing.suggested_price === 427.5);
+  var picked3192 = cond.acceptLotCount(rec3192, 3, flag3192);
+  test('picking 3 updates the lot size and leaves the price and description alone', picked3192.ok === true && rec3192.listing.lot_quantity === 3 && rec3192.listing.is_lot === true && /Lot of 3/.test(rec3192.listing.title) && rec3192.listing.suggested_price === 427.5 && /Lot of 3 Dell WD19S/.test(rec3192.listing.description_html) && /3x Power supplies/.test(rec3192.listing.description_html) && cond.lotCountMismatch(rec3192, [sib3191]) === null);
+  test('a count that is not on the flag is refused', cond.acceptLotCount(rec3192, 4, flag3192).ok === false && rec3192.listing.lot_quantity === 3);
+  var agreed = { sku: '1', listing: { title: 'Lot of 2 Widgets', description_html: '<p>Lot of 2 widgets.</p>', is_lot: true, lot_quantity: 2, item_specifics: { Model: 'ZZ9' } }, meta: { notes: 'lot of two' }, shipping_tier: { rawLbs: 4, rawOz: 0 } };
+  var agreedSib = { sku: '2', listing: { title: 'Widget ZZ9', is_lot: false, lot_quantity: 1, item_specifics: { Model: 'ZZ9' } }, shipping_tier: { rawLbs: 2, rawOz: 0 } };
+  test('matching note, description, and weight do not raise a flag', cond.lotCountMismatch(agreed, [agreedSib]) === null);
   test('plain new without packaging is New other', cond.resolveCondition({ notes: 'unused, no box' }).id === 1500 && cond.resolveCondition({ notes: 'brand new' }).id === 1500);
   var crowded = cond.ensureSealedTitle('HP LaserJet Extra Words The Item With Photos And More Filler Text That Makes This Title Much Too Long For eBay', { nos: true, sealed: true });
   test('a long sealed title drops other words before Sealed', crowded.length <= 80 && /\bSealed\b/.test(crowded) && crowded.indexOf('Sealed') > crowded.length - 12);
@@ -4782,6 +4810,7 @@ section('BUYER COPY RULES');
     var note3191 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12 per seller notes';
     var rewritten = box.finish('<p>' + note3191 + '. ' + note3191 + '</p>', note3191);
     test('3191 dictation is not pasted into buyer copy, and the closing line is added once', rewritten.indexOf(closer) > 0 && (rewritten.match(/Please see pictures/g) || []).length === 1 && !/Lot of five Dell wd19s/i.test(rewritten) && !/\b18\s*lb\b/i.test(rewritten) && !/12x12x12/.test(rewritten) && !/per seller notes/i.test(rewritten) && /An X is written on the box/.test(rewritten) && (rewritten.match(/cosmetic damage/gi) || []).length === 1);
+  test('a lot-count mismatch is on the card and blocks list and schedule', has('function lotCountFlagHtml(') && has('function pickLotCount(') && has('id="lotcount_') && has('data-list-block') && exFn('createEbayListing').indexOf('lotCountMismatch') > 0 && exFn('createEbayListing').indexOf('Pick the count on the listing card before listing') > 0);
   } catch(e){
     test('buyer copy finisher', false);
     console.log('    ERROR:', e.message);

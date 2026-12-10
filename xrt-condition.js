@@ -1118,6 +1118,199 @@ function publishBlockReasons(record){
   }).filter(Boolean);
 }
 
+var LOT_COUNT_WORDS = { one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10, eleven:11, twelve:12 };
+function expandLotCountWords(text){
+  var s = String(text || '').toLowerCase();
+  Object.keys(LOT_COUNT_WORDS).forEach(function(w){
+    s = s.replace(new RegExp('\\b' + w + '\\b', 'g'), String(LOT_COUNT_WORDS[w]));
+  });
+  return s;
+}
+function stripLotMeasureNoise(text){
+  return String(text || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|oz|ounces?)\b/gi, ' ')
+    .replace(/\b\d+\s*x\s*\d+\s*x\s*\d+\b/gi, ' ')
+    .replace(/\bpart\s+numbers?\s+[a-z0-9-]+\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function lotCountsIn(text, kind){
+  var s = expandLotCountWords(stripLotMeasureNoise(text));
+  var found = [];
+  var re = kind === 'x'
+    ? /\b(\d+)\s*x\b/g
+    : /(?:lot|bundle|set|pack)s?\s+of\s+(\d+)/g;
+  var m;
+  while((m = re.exec(s))){
+    var n = parseInt(m[1], 10);
+    if(n > 0 && n < 100) found.push(n);
+  }
+  return found;
+}
+function oneCount(nums){
+  var uniq = [];
+  (nums || []).forEach(function(n){ if(uniq.indexOf(n) < 0) uniq.push(n); });
+  if(uniq.length === 1) return uniq[0];
+  return 0;
+}
+function noteLotCount(record){
+  record = record || {};
+  var meta = record.meta || {};
+  var listing = record.listing || {};
+  var text = [meta.notes, meta.test_notes, meta.voice_transcript].filter(Boolean).join('\n');
+  var fromNote = oneCount(lotCountsIn(text, 'lot'));
+  var stored = (listing.is_lot && parseInt(listing.lot_quantity, 10) > 1) ? parseInt(listing.lot_quantity, 10) : 0;
+  if(fromNote > 1) return fromNote;
+  return stored > 1 ? stored : 0;
+}
+function describedLotCount(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var text = [listing.description_html, listing.condition_box].filter(Boolean).join('\n');
+  var fromLot = oneCount(lotCountsIn(text, 'lot'));
+  if(fromLot > 1) return fromLot;
+  var fromX = oneCount(lotCountsIn(text, 'x').filter(function(n){ return n > 1; }));
+  return fromX > 1 ? fromX : 0;
+}
+function recordWeightLbs(record){
+  record = record || {};
+  var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || null;
+  if(tier && ((Number(tier.rawLbs) > 0) || (Number(tier.rawOz) > 0))){
+    return (Number(tier.rawLbs) || 0) + (Number(tier.rawOz) || 0) / 16;
+  }
+  var mp = record.manual_package;
+  if(mp && ((Number(mp.lbs) > 0) || (Number(mp.oz) > 0))){
+    return (Number(mp.lbs) || 0) + (Number(mp.oz) || 0) / 16;
+  }
+  var meta = record.meta || {};
+  if((Number(meta.scale_lbs) > 0) || (Number(meta.scale_oz) > 0)){
+    return (Number(meta.scale_lbs) || 0) + (Number(meta.scale_oz) || 0) / 16;
+  }
+  return 0;
+}
+function modelTokensOf(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var spec = listing.item_specifics || {};
+  var blob = [spec.Model, spec.MPN, record.visionData && record.visionData.model, listing.title].filter(Boolean).join(' ');
+  var parts = blob.match(/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g) || [];
+  var out = {};
+  parts.forEach(function(p){
+    var clean = p.replace(/-/g, '').toLowerCase();
+    if(clean.length >= 4 && /\d/.test(clean) && /[a-z]/.test(clean)) out[clean] = 1;
+  });
+  return Object.keys(out);
+}
+function sameModelRecord(a, b){
+  var as = modelTokensOf(a);
+  var bs = modelTokensOf(b);
+  for(var i = 0; i < as.length; i++){
+    if(bs.indexOf(as[i]) >= 0) return true;
+  }
+  return false;
+}
+function unitWeightLbs(record, siblings){
+  record = record || {};
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var direct = Number(listing.unit_weight_lbs || meta.unit_weight_lbs);
+  if(direct > 0.2) return direct;
+  var best = 0;
+  var bestN = 0;
+  (siblings || []).forEach(function(sib){
+    if(!sib || String(sib.sku) === String(record.sku)) return;
+    if(!sameModelRecord(record, sib)) return;
+    var w = recordWeightLbs(sib);
+    var sibListing = sib.listing || {};
+    var n = (sibListing.is_lot && parseInt(sibListing.lot_quantity, 10) > 1) ? parseInt(sibListing.lot_quantity, 10) : 1;
+    if(!(w > 0) || !(n > 0)) return;
+    if(n >= bestN){ bestN = n; best = w / n; }
+  });
+  return best;
+}
+function weightFitCount(record, siblings){
+  var mine = recordWeightLbs(record);
+  var unit = unitWeightLbs(record, siblings);
+  if(!(mine > 0) || !(unit > 0.2)) return 0;
+  var guess = mine / unit;
+  var rounded = Math.round(guess);
+  if(rounded < 1 || rounded > 48) return 0;
+  if(Math.abs(guess - rounded) > 0.4) return 0;
+  return rounded;
+}
+function lotCountFlagText(src){
+  var bits = [];
+  if(src.note) bits.push('Note says ' + src.note);
+  if(src.described) bits.push('photos/description say ' + src.described);
+  if(src.weight) bits.push('weight fits ~' + src.weight);
+  return bits.join(', ');
+}
+function lotCountMismatch(record, siblings){
+  record = record || {};
+  var src = {
+    note: noteLotCount(record),
+    described: describedLotCount(record),
+    weight: weightFitCount(record, siblings)
+  };
+  var values = [];
+  ['note', 'described', 'weight'].forEach(function(k){
+    if(src[k] > 0 && values.indexOf(src[k]) < 0) values.push(src[k]);
+  });
+  if(values.length < 2) return null;
+  var choice = record.listing && record.listing.lot_count_choice;
+  if(choice && Number(choice.count) > 0
+      && Number(choice.note) === src.note
+      && Number(choice.described) === src.described
+      && Number(choice.weight) === src.weight){
+    return null;
+  }
+  values.sort(function(a, b){ return a - b; });
+  return {
+    note: src.note || 0,
+    described: src.described || 0,
+    weight: src.weight || 0,
+    choices: values,
+    text: lotCountFlagText(src)
+  };
+}
+function retitleForLotCount(title, count){
+  var t = String(title || '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/\blot of\s+\d+\b/ig, ' ').replace(/\s+/g, ' ').trim();
+  var n = parseInt(count, 10);
+  if(n > 1) t = ('Lot of ' + n + ' ' + t).replace(/\s+/g, ' ').trim();
+  if(t.length > 80) t = t.slice(0, 80).trim();
+  return t;
+}
+function acceptLotCount(record, count, flag){
+  record = record || {};
+  record.listing = record.listing || {};
+  record.meta = record.meta || {};
+  var n = parseInt(count, 10);
+  flag = flag || null;
+  if(!flag || !flag.choices || flag.choices.indexOf(n) < 0){
+    return { ok: false, error: 'Pick one of the counts on the card.' };
+  }
+  var listing = record.listing;
+  var price = listing.suggested_price;
+  var description = listing.description_html;
+  listing.is_lot = n > 1;
+  listing.lot_quantity = n > 1 ? n : 1;
+  record.meta.is_lot = listing.is_lot;
+  record.meta.lot_quantity = listing.lot_quantity;
+  if(listing.title) listing.title = retitleForLotCount(listing.title, n);
+  listing.description_html = description;
+  listing.suggested_price = price;
+  listing.lot_count_choice = {
+    count: n,
+    note: flag.note || 0,
+    described: flag.described || 0,
+    weight: flag.weight || 0,
+    at: new Date().toISOString()
+  };
+  return { ok: true, count: n };
+}
+
 // Grade-derived conditions still go through the category's allowed list.
 // Keyword conditions are sent even when that list is missing or does not include them.
 function publishConditionId(decision, validIds, grade, partsRepair, pickValid){
@@ -1380,6 +1573,9 @@ module.exports = {
   genericCategoryBlock: genericCategoryBlock,
   categoryNotice: categoryNotice,
   publishBlockReasons: publishBlockReasons,
+  lotCountMismatch: lotCountMismatch,
+  acceptLotCount: acceptLotCount,
+  recordWeightLbs: recordWeightLbs,
   publishConditionId: publishConditionId,
   getItemReadXml: getItemReadXml,
   summarizeGetItem: summarizeGetItem,
