@@ -48,6 +48,8 @@ function seedDataDir(dataDir, skus) {
     const dir = path.join(dataDir, 'items', String(sku));
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(rec, null, 2));
+    // six stand-in photo files (not real pictures), so the real photo-upload code has something to read
+    rec.outputPhotos.forEach(function (stem, i) { fs.writeFileSync(path.join(dir, stem + '.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, i, 0xff, 0xd9])); });
   });
 }
 

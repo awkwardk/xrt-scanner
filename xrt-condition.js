@@ -1543,6 +1543,9 @@ function runReadOnlyLookup(queries, options, callback){
 }
 
 module.exports = {
+  modelTokensOf: modelTokensOf,
+  noteLotCount: noteLotCount,
+  describedLotCount: describedLotCount,
   XRT_EBAY_ACCOUNT: XRT_EBAY_ACCOUNT,
   LOOKUP_MAX: LOOKUP_MAX,
   RETURN_PROFILE_NO_RETURNS: RETURN_PROFILE_NO_RETURNS,

@@ -85,12 +85,13 @@ test('Settings percent and the per-item percent drive the amount; per-item saves
   assert.equal(L.autoAcceptFor(rec, {}).amount, 79.99);                // 133 -> 99.99 recomputes, not 106.40
   const r = L.applyEdit(rec, 'accept_pct', 90, 'admin');
   assert.ok(r.ok);
-  assert.equal(rec.l2.accept_pct, 90);
+  assert.equal(rec.best_offer_accept_pct, 90);                          // the same field the old page saves
   assert.equal(L.autoAcceptFor(rec, {}).amount, 89.99);
   rec.listing.suggested_price = 200;
   assert.equal(L.autoAcceptFor(rec, {}).amount, 180);                  // still follows later price edits
   assert.equal(JSON.stringify(rec).includes('"accept_amount"'), false);
   assert.equal(L.applyEdit(rec, 'accept_pct', 150, 'admin').ok, false);
+  assert.equal(L.applyEdit(rec, 'accept_pct', 100, 'admin').ok, false, 'the old page also stops at 99');
 });
 test('3185 and 3190: the stale saved accept no longer shows', function () {
   assert.equal(review(F.buildRecord(3185)).auto_accept.amount, 59.99); // old page showed 13.67
@@ -111,8 +112,8 @@ test('sold data is a check, not a cap; lots use lot sales or unit x count', func
   assert.equal(p.price, 100);                                          // not lowered
   assert.match(p.check, /Estimate is \$100\.00, sold sales suggest \$61\.00\./);
   assert.match(p.label, /Checked against 2 sold sales/);
-  assert.equal(L.draftPrice({ aiEstimate: 20, isLot: true, lotQuantity: 9, lotCompMedian: 250 }).price, 250);
-  assert.equal(L.draftPrice({ aiEstimate: 20, isLot: true, lotQuantity: 5, unitMedian: 30, bundleDiscount: 0.9 }).price, 135);
+  assert.equal(L.draftPrice({ aiEstimate: 20, isLot: true, lotQuantity: 9, lotCompMedian: 250 }).price, 237.5);   // 5% under lot sales, as priceForLot does today
+  assert.equal(L.draftPrice({ aiEstimate: 20, isLot: true, lotQuantity: 5, unitMedian: 30 }).price, 135);       // 30 x 5 less the 10% bundle discount
 });
 test('your price always wins and is labeled; an app price is labeled estimate', function () {
   assert.equal(review(F.buildRecord(3185)).price.set_by, 'Kendall');
@@ -221,8 +222,7 @@ test('specifics: placeholders are never sent; missing ones show as "Couldn\'t fi
   Object.keys(p.specifics).forEach(function (k) { assert.ok(!/^(not specified|see description|unbranded|none)$/i.test(p.specifics[k]), k); });
   const rv = review(rec);
   assert.match(rv.attention.filter(function (a) { return a.code === 'spec_missing'; })[0].text, /^Couldn't find: /);
-  rec.l2 = { allowed_values: { Type: ['Docking Station', 'Hub'] } };
-  const r3 = F.buildRecord(3183); r3.l2 = { allowed_values: { Type: ['docking station'] } };
+  const r3 = F.buildRecord(3183); r3.l2 = { aspects: { fetched_at: 'now', items: [{ name: 'Type', recommended: true, values: ['docking station'] }] } };
   assert.equal(L.buildPayload(r3, {}).specifics.Type, 'docking station');   // matched to eBay's allowed wording
 });
 
@@ -288,4 +288,98 @@ test('a rule that wants a change shows before/after and saves nothing until "Use
   rec.listing.title = longTitle;
   assert.ok(review(rec).attention.some(function (a) { return a.code === 'title_len' && a.blocking; }));
   assert.equal(L.buildPayload(rec, {}).title, longTitle);
+});
+
+// ───────── 9. round 2 ─────────
+test('count mismatch: a weight-only guess is a reason that never blocks; note vs description blocks only in the 3192 case', function () {
+  // 3192-style: note says 5, description says 3 -> blocks until the operator picks
+  const r92 = review(F.buildRecord(3192)).attention.filter(function (a) { return a.code === 'lot_count'; })[0];
+  assert.equal(r92.blocking, true);
+  // weight-only: note and description agree on 5, the weight says 9 units -> a reason, not a block
+  const rec = F.buildRecord(3191);
+  const heavy = F.buildRecord(3193);
+  heavy.listing.title = 'Dell WD19S docking station'; heavy.shipping_tier = { rawLbs: 2, rawOz: 0 };      // one dock weighs 2 lb
+  rec.shipping_tier = { rawLbs: 18, rawOz: 0 };                                                       // 18 lb / 2 lb = 9, but the note and description say 5
+  const sibs = [rec, heavy];
+  const rv = L.reviewRecord(rec, { siblings: sibs, settings: {} });
+  const w = rv.attention.filter(function (a) { return a.code === 'lot_count'; })[0];
+  assert.ok(w, 'the weight disagreement is shown');
+  assert.equal(w.blocking, false, 'and does not block');
+  assert.equal(L.canList(rec, 'admin', {}, { siblings: sibs, settings: {} }).ok, true);
+  // picking a count clears it
+  assert.ok(L.applyEdit(rec, 'lot_size', 5, 'admin').ok);
+  assert.ok(!L.reviewRecord(rec, { siblings: sibs, settings: {} }).attention.some(function (a) { return a.code === 'lot_count'; }));
+});
+test('the sibling index gives the same answers as scanning every sibling, and 1000 cards stay fast', function () {
+  // a deterministic mixed set: many models, some lots, some twins
+  const recs = [];
+  const models = ['WD19S', 'WS-C2960CX', 'UMA150T', 'S500', 'SD700'];
+  for (let i = 0; i < 1000; i++) {
+    const base = F.buildRecord(3181 + (i % 13));
+    base.sku = 100000 + i;
+    base.listing = JSON.parse(JSON.stringify(base.listing));
+    const model = models[i % models.length] + (i % 7 === 0 ? '' : String(1000 + (i % 250)));
+    base.listing.title = (i % 5 === 0 ? 'Lot of ' + (2 + i % 6) + ' ' : '') + 'Brand ' + model + ' unit number ' + i;
+    base.listing.item_specifics = { Model: model };
+    base.listing.is_lot = i % 5 === 0; base.listing.lot_quantity = i % 5 === 0 ? 2 + (i % 6) : 1;
+    base.shipping_tier = { rawLbs: 1 + (i % 9), rawOz: i % 16 };
+    recs.push(base);
+  }
+  const idx = L.makeSiblingIndex(recs);
+  const trusted = L.trustedSiblings(recs);
+  let same = 0;
+  recs.forEach(function (r) {
+    const a = L.countMismatch(r, idx.forRecord(r));
+    const b = L.countMismatch(r, trusted);
+    assert.deepEqual(a && [a.note, a.described, a.weight, a.blocking], b && [b.note, b.described, b.weight, b.blocking], 'record ' + r.sku);
+    same++;
+  });
+  assert.equal(same, 1000);
+  const t0 = process.hrtime.bigint();
+  recs.forEach(function (r) { L.reviewRecord(r, { siblingIndex: idx, settings: {} }); });
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 4000, '1000 cards took ' + ms.toFixed(0) + ' ms');
+  // the same 1000 where EVERY record is the same model (the worst case for a sibling scan)
+  const twins = recs.map(function (r, i) { const c = JSON.parse(JSON.stringify(r)); c.listing.item_specifics = { Model: 'WD19S1234' }; c.listing.title = 'Dell WD19S1234 dock ' + i; return c; });
+  const tIdx = L.makeSiblingIndex(twins);
+  const t1 = process.hrtime.bigint();
+  twins.forEach(function (r) { L.reviewRecord(r, { siblingIndex: tIdx, settings: {} }); });
+  const ms2 = Number(process.hrtime.bigint() - t1) / 1e6;
+  assert.ok(ms2 < 4000, '1000 same-model cards took ' + ms2.toFixed(0) + ' ms');
+  console.log('# 1000 cards: ' + ms.toFixed(0) + ' ms mixed, ' + ms2.toFixed(0) + ' ms all one model');
+});
+test('one shared weight rule: the Revise package page and /listings2 judge the same packed weights the same way', function () {
+  const pkg = require('../xrt-package-revise');
+  const rule = require('../xrt-weight-rule');
+  [[0, 'GA'], [96, 'GA'], [97, 'FEDEX'], [240, 'FEDEX'], [320, 'FEDEX'], [321, 'HEAVY'], [400, 'HEAVY']].forEach(function (c) {
+    const row = pkg.planRow({ itemId: '1', sku: 'x', listingStatus: 'Active', weightLb: c[0] / 16, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID });
+    if (c[0] === 0) return;
+    assert.equal(row.after.policyId, L.POLICY[c[1]].id, c[0] + ' oz');
+    assert.equal(row.after.policyId, rule.bandForPackedOz(c[0]).id);
+    assert.equal(row.after.policyId, L.bandForPackedOz(c[0]).id);
+  });
+  // 15.1 lb is FedEx now (Heavy is over 20 lb), and a 6 lb scale weight (packed 7 lb) agrees with the 7 lb on eBay
+  assert.equal(pkg.planRow({ itemId: '2', sku: 'y', listingStatus: 'Active', weightLb: 15.1, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID }).after.policyId, pkg.FEDEX_ID);
+  assert.equal(rule.packedWeight(96).packedOz, 112);
+});
+test('the revise request carries price and auto-accept only, and never a decline', function () {
+  const xml = L.revisePriceXml('110000001001', 400, 360);
+  assert.match(xml, /<ReviseFixedPriceItemRequest/);
+  assert.match(xml, /<StartPrice currencyID="USD">400\.00<\/StartPrice>/);
+  assert.match(xml, /<BestOfferAutoAcceptPrice currencyID="USD">360\.00<\/BestOfferAutoAcceptPrice>/);
+  assert.ok(!/decline|MinimumBestOffer|<Title>|<Description>|ShippingProfile/i.test(xml));
+});
+test('draftPrice uses the same lot constants the app uses today', function () {
+  assert.equal(L.draftPrice({ aiEstimate: 20, isLot: true, lotQuantity: 5, unitMedian: 30 }).price, 135);
+  assert.equal(L.draftPrice({ aiEstimate: 20, isLot: true, lotQuantity: 5, lotCompMedian: 200 }).price, 190);
+});
+test('specifics over 65 characters are split on their commas, as the old publish does; one part over 65 blocks', function () {
+  const rec = F.buildRecord(3183);                                                                  // Ports is 67 characters
+  assert.ok(rec.listing.item_specifics.Ports.length > 65);
+  const rv = review(rec);
+  assert.ok(!codes(rv).includes('spec_long'));
+  const xml = L.payloadToAddItemXml(L.buildPayload(rec, {}), {}, {});
+  assert.match(xml, /<Name>Ports<\/Name><Value>DisplayPort<\/Value><Value>Ethernet \(RJ-45\)<\/Value>/);
+  rec.listing.item_specifics.Ports = 'x'.repeat(70);
+  assert.ok(review(rec).attention.some(function (a) { return a.code === 'spec_long' && a.blocking; }));
 });

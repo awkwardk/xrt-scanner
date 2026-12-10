@@ -6,11 +6,12 @@
     "condition_text": "Used condition with minor scuffs and wear. Tested and working properly. Includes attached power cord.",
     "packed_weight": "none",
     "band": "none",
-    "status": "Needs attention (3)",
+    "status": "Needs attention (4)",
     "reasons": [
       "weight",
       "box",
-      "price_estimate"
+      "price_estimate",
+      "desc_lint"
     ]
   },
   "3182": {
@@ -20,9 +21,10 @@
     "condition_text": "Used condition with scuffs and wear on the metal chassis and faceplate. Power tested and confirmed to power on. Includes processor unit only.",
     "packed_weight": "5 lb 0 oz",
     "band": "GA 6lbs or less",
-    "status": "Needs attention (1)",
+    "status": "Needs attention (2)",
     "reasons": [
-      "price_estimate"
+      "price_estimate",
+      "desc_lint"
     ]
   },
   "3183": {
@@ -32,8 +34,10 @@
     "condition_text": "Used condition. Tested and working. Features normal cosmetic scuffs from prior office use. Includes five docking stations with attached Thunderbolt cables; AC power adapters are not included. I have 2 lots available currently.",
     "packed_weight": "12 lb 0 oz",
     "band": "FedEx 6lbs or more",
-    "status": "Ready",
-    "reasons": []
+    "status": "Needs attention (1)",
+    "reasons": [
+      "desc_lint"
+    ]
   },
   "3184": {
     "title": "AMEK Power Supply PSU Vintage Pro Audio Console PSU Unit Rackmount",
@@ -120,10 +124,11 @@
     "condition_text": "Factory sealed. New old stock. Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12. Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12.",
     "packed_weight": "24 lb 0 oz",
     "band": "Heavy Calculated",
-    "status": "Needs attention (2)",
+    "status": "Needs attention (3)",
     "reasons": [
       "cond_ship_words",
-      "cond_doubled"
+      "cond_doubled",
+      "desc_lint"
     ]
   },
   "3192": {
@@ -133,11 +138,12 @@
     "condition_text": "Factory sealed. New old stock. Lot of five Dell WD19S docking station sealed New Old stock, boxes have damage, part number 07gfhn with power supply, has x written on box 11lbs 12x12x8. Lot of five Dell WD19S docking station sealed New Old stock, boxes have damage, part number 07gfhn with power supply, has x written on box 11lbs 12x12x8.",
     "packed_weight": "15 lb 0 oz",
     "band": "FedEx 6lbs or more",
-    "status": "Needs attention (3)",
+    "status": "Needs attention (4)",
     "reasons": [
       "lot_count",
       "cond_ship_words",
-      "cond_doubled"
+      "cond_doubled",
+      "desc_lint"
     ]
   },
   "3193": {

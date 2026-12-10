@@ -124,11 +124,18 @@ var CLIENT = String(function () {
     var li = shown.map(function (x) {
       var btn = '';
       if (x.button && x.button.kind === 'lot_choices') btn = (x.button.choices || []).map(function (n) { return '<button data-act="lot" data-sku="' + it.sku + '" data-n="' + n + '">Use ' + n + '</button>'; }).join('');
+      if (x.button && x.button.kind === 'add_closing') btn = '<button data-act="add_closing" data-sku="' + it.sku + '">Add the closing line</button>';
       if (x.button && x.button.kind === 'pending_change') btn = '<button data-act="use_change" data-sku="' + it.sku + '">Use the change</button><button data-act="keep_mine" data-sku="' + it.sku + '">Keep mine</button>';
       return '<li>' + esc(x.text) + btn + '</li>';
     }).join('');
     var more = r.length > 3 && !state.open[it.sku + ':more'] ? '<button data-act="more" data-sku="' + it.sku + '">+' + (r.length - 3) + ' more</button>' : '';
     return '<div class="reasons"><ul>' + li + '</ul>' + more + '</div>';
+  }
+
+  function sendErrorHtml(it) {
+    var e = it.last_send_error;
+    if (!e) return '';
+    return '<div class="reasons" id="senderr_' + it.sku + '"><b>' + (e.kind === 'price' ? 'eBay did not take the new price' : 'eBay did not list it') + '</b><div>eBay said: ' + esc(e.message) + '</div><div class="small">Nothing on this listing was changed.</div></div>';
   }
 
   function statusHtml(it) {
@@ -156,7 +163,7 @@ var CLIENT = String(function () {
       } else if (s === 'ready_for_kendall') {
         a = '<button class="main" data-act="list" data-sku="' + it.sku + '" disabled>Waiting for Kendall\'s approval</button>' + a;
       } else {
-        a = '<button class="main" data-act="rfk" data-sku="' + it.sku + '"' + (s === 'needs_attention' ? ' disabled' : '') + '>Ready for Kendall</button>' + a;
+        a = '<button class="main" data-act="rfk" data-sku="' + it.sku + '"' + (it.can_send_for_approval ? '' : ' disabled') + '>Ready for Kendall</button>' + a;
       }
     }
     a += '<button data-act="details" data-sku="' + it.sku + '">Details</button><button data-act="photos" data-sku="' + it.sku + '">Photos</button><button data-act="dots" data-sku="' + it.sku + '" aria-label="More">...</button>';
@@ -186,7 +193,8 @@ var CLIENT = String(function () {
       ['Shelf', esc(it.shelf)],
       ['Category', esc(it.category_id)]
     ]);
-    if (it.specifics.length) h += '<h4>Item specifics</h4>' + rows(it.specifics.map(function (s) { return [s.name, esc(s.value) + (s.confirmed ? '' : ' (unconfirmed)')]; }));
+    h += '<h4>Item specifics</h4><p class="small">' + (it.specifics_checked ? 'Checked with eBay. ' : 'Not checked with eBay yet. ') + (it.specifics_missing.length ? esc("Couldn't find: " + it.specifics_missing.join(', ')) : '') + '</p>' + (it.status === 'listed' ? '' : '<button data-act="specifics" data-sku="' + it.sku + '">Check item specifics with eBay</button>');
+    if (it.specifics.length) h += '' + rows(it.specifics.map(function (s) { return [s.name, esc(s.value) + (s.confirmed ? '' : ' (unconfirmed)')]; }));
     h += '<h4>Description</h4><div class="desc">' + (it.description_html || '') + '</div>';
     if (it.description_problems && it.description_problems.length) h += '<p class="small">' + it.description_problems.map(esc).join(' ') + '</p>';
     h += '<h4>Condition text</h4><p class="small">' + esc(it.condition.text) + '</p>';
@@ -223,7 +231,7 @@ var CLIENT = String(function () {
       + '<div class="sec"><div class="row"><div class="grow"><div class="lab">WHAT\'S OFFERED</div><div>Condition: ' + cond + '</div><div class="small">' + esc(it.condition.text) + '</div>'
       + '<div class="small">Included: ' + inc + '</div><div class="small">Not included: ' + notInc + '</div>'
       + '<div class="small">Lot size: ' + it.lot.lot_size + (it.lot.quantity > 1 ? ', quantity ' + it.lot.quantity : '') + '</div></div><div>' + E('offered') + '</div></div></div>'
-      + statusHtml(it) + reasonsHtml(it) + buttonsHtml(it)
+      + statusHtml(it) + sendErrorHtml(it) + reasonsHtml(it) + buttonsHtml(it)
       + '<div class="photos' + (state.photos[it.sku] ? ' open' : '') + '" id="ph_' + it.sku + '">' + (it.photos || []).map(function (p, i) {
         return '<div class="thumb"><img alt="" loading="lazy" src="/api/photo/' + esc(it.sku) + '/' + esc(p) + '"><div><button data-act="pleft" data-sku="' + it.sku + '" data-i="' + i + '" aria-label="Move earlier">&lt;</button><button data-act="pright" data-sku="' + it.sku + '" data-i="' + i + '" aria-label="Move later">&gt;</button></div></div>';
       }).join('') + '</div>'
@@ -240,6 +248,7 @@ var CLIENT = String(function () {
     $('#bar').classList.toggle('on', n > 0);
     $('#barbtn').textContent = 'List selected (' + n + ')';
     var rs = document.getElementById('reesestate'); if (rs) rs.textContent = state.settings.reese_can_list ? 'On' : 'Off';
+    var ls = document.getElementById('livestate'); if (ls) ls.textContent = state.settings.live_send ? 'On' : 'Off';
   }
 
   // ───── sheets (one small window for each edit, preview, confirm) ─────
@@ -351,6 +360,8 @@ var CLIENT = String(function () {
     else if (act === 'more') { state.open[sku + ':more'] = true; render(); }
     else if (act === 'preview') preview(sku);
     else if (act === 'lot') api('POST', '/api/listings2/' + sku + '/edit', { fields: { lot_size: t.dataset.n } }).then(function (d) { if (!d.success) alert(d.error); load(); });
+    else if (act === 'add_closing') api('POST', '/api/listings2/' + sku + '/action', { action: 'add_closing_line' }).then(function (d) { if (!d.success) alert(d.error); load(); });
+    else if (act === 'specifics') { t.textContent = 'Checking...'; api('POST', '/api/listings2/' + sku + '/specifics', {}).then(function (d) { if (!d.success) alert(d.error); load(); }); }
     else if (act === 'rfk') api('POST', '/api/listings2/' + sku + '/action', { action: 'ready_for_kendall' }).then(function (d) { if (!d.success) alert(d.error); load(); });
     else if (act === 'approve' || act === 'use_change' || act === 'keep_mine') api('POST', '/api/listings2/' + sku + '/action', { action: act }).then(function (d) { if (!d.success) alert(d.error); load(); });
     else if (act === 'sendback') {
@@ -394,6 +405,14 @@ var CLIENT = String(function () {
   };
   $('#veil').addEventListener('click', function (e) { if (e.target.id === 'veil') closeSheet(); });
   if (ROLE === 'admin') {
+    var lsw = document.getElementById('livesw');
+    if (lsw) lsw.onclick = function () {
+      $('#toolsbox').classList.remove('open');
+      var turningOn = !state.settings.live_send;
+      var go = function () { api('POST', '/api/listings2/settings', { live_send: turningOn }).then(function (d) { if (d.success) load(); }); };
+      if (!turningOn) { go(); return; }
+      confirmSheet('Turn on live sending?', 'List on eBay will put real listings on eBay from this page. Turn it off again any time.', 'Turn on', go);
+    };
     var sw = document.getElementById('reesesw');
     if (sw) sw.onclick = function () { api('POST', '/api/listings2/settings', { reese_can_list: !state.settings.reese_can_list }).then(function (d) { if (d.success) { $('#toolsbox').classList.remove('open'); load(); } }); };
   }
@@ -405,7 +424,7 @@ function tools(role) {
   if (role === 'admin') L = L.concat([['/package-audit', 'Package audit'], ['/condition-fix', 'Fix sealed listings'], ['/revise-text', 'Revise listing text'], ['/revise-package', 'Revise package'], ['/settings', 'Settings']]);
   L.push(['/api/listings', 'Old listings page']);
   var h = L.map(function (l) { return '<a href="' + l[0] + '">' + l[1] + '</a>'; }).join('');
-  if (role === 'admin') h += '<button id="reesesw" type="button">Reese can list his own Ready items: <span id="reesestate"></span></button><button id="clearpage" type="button">Clear page</button>';
+  if (role === 'admin') h += '<button id="livesw" type="button">Live sending to eBay: <span id="livestate"></span></button><button id="reesesw" type="button">Reese can list his own Ready items: <span id="reesestate"></span></button><button id="clearpage" type="button">Clear page</button>';
   return h;
 }
 

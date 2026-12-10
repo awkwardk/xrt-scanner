@@ -12,6 +12,8 @@ const blockLog = path.join(dataDir, 'outbound-blocked.log');
 if (!process.env.TEST_WORKER_INDEX && process.env.XRT_L2_SEEDED !== '1') {
   fs.rmSync(dataDir, { recursive: true, force: true });
   F.seedDataDir(dataDir);
+  fs.writeFileSync(path.join(dataDir, 'ebay-tokens.json'), JSON.stringify({ access_token: 'fake-access-token-not-real', refresh_token: 'fake-refresh-token-not-real', expires_at: Date.now() + 86400000, scope: 'test' }));
+  fs.writeFileSync(path.join(dataDir, 'listings2-settings.json'), JSON.stringify({ reese_can_list: false, live_send: true }));
   process.env.XRT_L2_SEEDED = '1';
 }
 process.env.XRT_L2_DATA_DIR = dataDir;
@@ -36,8 +38,8 @@ module.exports = {
     timeout: 30000,
     env: Object.assign({}, process.env, blank, {
       PORT: String(port), DATA_DIR: dataDir, XRT_ADMIN_PIN: '1111', XRT_STAFF_PIN: '2222', XRT_BACKUP_TOKEN: 'test-only-token',
-      XRT_LISTINGS2_STUB_EBAY: '1', XRT_UI_BLOCK_LOG: blockLog,
-      NODE_OPTIONS: '--require ' + path.join(__dirname, 'ui', 'block-external.js')
+      XRT_UI_BLOCK_LOG: blockLog, FAKE_EBAY_LOG: path.join(dataDir, 'fake-ebay-calls.jsonl'), FAKE_EBAY_CONTROL: path.join(dataDir, 'fake-ebay-control.json'),
+      NODE_OPTIONS: '--require ' + path.join(__dirname, 'test', 'fake-ebay.js')
     })
   }
 };

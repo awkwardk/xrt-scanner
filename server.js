@@ -15,6 +15,7 @@ const packageRevisePolicy = require('./xrt-package-revise');
 const returnPolicy = require('./xrt-return-policy');
 const tradingUsage = require('./xrt-trading-usage');
 const listings2 = require('./xrt-listings2');
+const weightRule = require('./xrt-weight-rule');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || '/data/xrt-data'; // Render persistent disk mounts at /data
@@ -508,7 +509,33 @@ function parseBoxSpec(text){
 // The one package (box + weight) the card, the audit, and AddItem all use.
 // Actual-package weight and dimensions win. Otherwise the stored tier box wins
 // over the intake label, because a box edit is written onto the tier.
-function effectivePackage(record){
+// The one packed-weight rule (xrt-weight-rule.js), shared with /listings2 and the Revise package page.
+// Used by the old publish and the old card, so what the card shows is what publish sends and what
+// /listings2 shows. The relist poster does not pass packedRule, so it is unchanged.
+function packedRulePackage(record, manual, mpLbs, mpOz, tier, listing){
+  var packedOz = null, why = '';
+  if(manual){
+    packedOz = Math.round((mpLbs * 16) + mpOz);
+    why = 'actual package weight ' + weightRule.weightText(packedOz);
+  } else if(tier && ((parseFloat(tier.rawLbs) || 0) > 0 || (parseFloat(tier.rawOz) || 0) > 0)){
+    var rawOz = (parseFloat(tier.rawLbs) || 0) * 16 + (parseFloat(tier.rawOz) || 0);
+    var pw = weightRule.packedWeight(rawOz);
+    packedOz = pw.packedOz;
+    why = 'scale ' + weightRule.weightText(rawOz) + ' + padding (' + pw.rule + ')';
+  } else if(tier && typeof tier.finalLbs === 'number'){
+    packedOz = (tier.finalLbs * 16) + (parseFloat(tier.finalOz) || 0);
+    why = 'listed package weight ' + weightRule.weightText(packedOz);
+  } else {
+    var u = String((listing && listing.listed_weight_unit) || 'oz').toLowerCase();
+    var lw = parseFloat(listing && listing.listed_weight) || 0;
+    if(lw > 0){ packedOz = Math.round(u.indexOf('lb') >= 0 ? lw * 16 : lw); why = 'listed package weight ' + weightRule.weightText(packedOz); }
+  }
+  if(packedOz == null) return null;
+  var band = weightRule.bandForPackedOz(packedOz);
+  var w = weightRule.lbOz(packedOz);
+  return { lbs: w.lbs, oz: w.oz, policyId: band.id, policyName: band.name, policyOz: packedOz, policyReason: why + ' is ' + band.band + ' packed, so ' + band.name + ' (' + band.id + ')' };
+}
+function effectivePackage(record, packedOpts){
   record = record || {};
   var listing = record.listing || {};
   var meta = record.meta || {};
@@ -586,6 +613,10 @@ function effectivePackage(record){
     policyOz = listedBand.oz;
     policyReason = listedBand.reason + (legacyOz > 0 ? '' : '. No weight was saved, so this is Ground Advantage, not the account default');
   }
+  if(packedOpts && packedOpts.packedRule && typeof packedRulePackage === 'function'){
+    var pr = packedRulePackage(record, manual, mpLbs, mpOz, tier, listing);
+    if(pr){ lbs = pr.lbs; oz = pr.oz; policyId = pr.policyId; policyName = pr.policyName; policyOz = pr.policyOz; policyReason = pr.policyReason; }
+  }
   return {
     manual: manual,
     boxManual: !!box.boxManual,
@@ -601,7 +632,7 @@ function effectivePackage(record){
   };
 }
 function effectiveShipping(record){
-  var pkg = effectivePackage(record);
+  var pkg = effectivePackage(record, { packedRule: true });
   return {
     manual: pkg.manual,
     policyId: pkg.policyId,
@@ -6501,18 +6532,16 @@ const server = http.createServer(function(req, res) {
   if(handleSellerOps(req, res)) return;
 
   // /listings2 (rebuilt listing page, docs/LISTING_PAGE_SPEC.md). Beside the old /api/listings page, which is unchanged.
-  // Live sending to eBay is NOT wired here: sender stays empty unless the test stub is switched on.
+  // Live sending is off until Kendall switches it on in /listings2 Tools (admin-only, saved in listings2-settings.json).
   if(reqPath === '/listings2' || reqPath === '/listings2/' || reqPath.indexOf('/api/listings2') === 0){
-    var l2Stub = process.env.XRT_LISTINGS2_STUB_EBAY === '1';
-    var l2Sender = l2Stub ? function(payload, record, cb){
-      // test stub: records exactly what would be sent, sends nothing
-      try { fs.appendFileSync(path.join(DATA_DIR, 'listings2-stub-sent.log'), JSON.stringify({ at: new Date().toISOString(), sku: record.sku, payload: payload, xml: listings2.payloadToAddItemXml(payload, {}) }) + '\n'); } catch(e){}
-      if(process.env.XRT_LISTINGS2_STUB_REJECT === '1'){ cb(new Error('eBay stub: condition 1500 is not valid for this category')); return; }
-      cb(null, { itemId: '9' + String(record.sku).replace(/\D/g, '').padStart(11, '0'), status: 'ACTIVE' });
-    } : null;
-    var l2PriceSender = l2Stub ? function(payload, record, cb){ cb(null); } : null;
     try {
-      if(listings2.handleRequest(req, res, { dataDir: DATA_DIR, role: req.xrtRole, readSettings: readSellerSettings, sender: l2Sender, priceSender: l2PriceSender })) return;
+      if(listings2.handleRequest(req, res, {
+        dataDir: DATA_DIR, role: req.xrtRole, readSettings: readSellerSettings,
+        sender: l2LiveSend, priceSender: l2LivePriceSend, fetchAspects: l2FetchAspects,
+        lock: lockListingSend, withLock: withListingLock,
+        onListed: function(){ try { recomputePricingRules(); } catch(e){ console.log('[PRICE] rules rebuild failed: ' + e.message); } },
+        answerKey: appendAnswerKeyRow
+      })) return;
     } catch(l2Err){
       // a /listings2 fault must never take the app down or touch the old page
       console.log('[LISTINGS2] error: ' + (l2Err && l2Err.message));
@@ -11792,7 +11821,7 @@ function buildAddItemXml(record, opts){
   // Weight and box are the same numbers the listing card shows (effectivePackage).
   // A saved actual package wins. Otherwise the stored tier box wins. Box text is
   // parsed so 20X16X11 and "20x16x11 (from 20x16x15)" are not dropped.
-  var pkg = effectivePackage(record);
+  var pkg = effectivePackage(record, { packedRule: !!opts.packedRule });
   var wLbs = pkg.lbs == null ? 0 : pkg.lbs;
   var wOz = pkg.oz == null ? 0 : pkg.oz;
   var dimXml = '';
@@ -12330,6 +12359,140 @@ function resolvePublishCondition(record, validIds){
   return conditionPolicy.publishConditionId(decision, validIds, meta.grade, listing.parts_repair, pickValidCondition);
 }
 // Required + recommended item-specific names for a category (GetCategorySpecifics)
+// ── /listings2 live sending. Built from the helpers the old publish uses (token refresh, ebayTradingCall, photo upload
+// to eBay hosting, business policies, the daily call limit). The request body is the saved listing as-is
+// (listings2.payloadToAddItemXml): no text rewrite, no title cut, no condition fallback, no invented specifics.
+// If eBay rejects it, eBay's own reason comes back and nothing else is tried.
+function l2Protected(sku){
+  try { return packageRevisePolicy.isProtectedSku(sku); } catch(e){ return false; }
+}
+function l2TradingGate(need, cb){
+  ensureRoom(need, function(_roomErr, gate){
+    if(gate && gate.ok === false){
+      var e = new Error(gate.usageLimit ? tradingUsage.LIMIT_TEXT : gate.error);
+      e.stopped = true;
+      cb(e);
+      return;
+    }
+    cb(null);
+  });
+}
+function l2ReadFresh(sku){
+  try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'items', String(sku), 'listing.json'), 'utf8')); } catch(e){ return null; }
+}
+function l2LiveSend(payload, record, callback){
+  var sku = record && record.sku;
+  if(l2Protected(sku)){ callback(new Error('SKU ' + sku + ' is protected and is never listed from this page.')); return; }
+  var fresh = l2ReadFresh(sku);
+  if(!fresh){ callback(new Error('Listing not found for SKU ' + sku)); return; }
+  // the last look, against disk, right before anything goes to eBay
+  if(fresh.ebay_item_id){ callback(new Error('Already listed on eBay (Item ' + fresh.ebay_item_id + ')')); return; }
+  if(!payload || !payload.title || !payload.category_id || !payload.shipping_policy_id || !payload.package){ callback(new Error('The saved listing is missing its title, category, weight or box.')); return; }
+  getEbayToken(function(tErr, token){
+    if(tErr){ callback(tErr); return; }
+    l2TradingGate({ aggregate: 4, add: 1 }, function(gateErr){
+      if(gateErr){ callback(gateErr); return; }
+      uploadAllPhotos(fresh, sku, token, function(upErr, urls){
+        if(upErr){ callback(upErr); return; }
+        if(!urls || !urls.length){ callback(new Error('No photos on disk for SKU ' + sku + '. Not published.')); return; }
+        var policies = readEbayPolicies();
+        var refreshed = false, triedPolicies = false;
+        function attempt(){
+          var xml = listings2.payloadToAddItemXml(payload, policies || {}, { pictureUrls: urls });
+          ebayTradingCall('AddItem', xml, token, function(e, sc, body){
+            if(e){ callback(e); return; }
+            if(sc === 401 && !refreshed){
+              refreshed = true;
+              refreshEbayToken(function(rErr, nt){ if(!rErr && nt) token = nt; attempt(); });
+              return;
+            }
+            var ack = parseXmlTag(body, 'Ack') || '';
+            var itemId = parseXmlTag(body, 'ItemID');
+            console.log('[LISTINGS2] AddItem SKU', sku, '| http', sc, '| Ack', ack, '| ItemID', itemId);
+            if((ack === 'Success' || ack === 'Warning') && itemId){ callback(null, { itemId: itemId, status: 'ACTIVE' }); return; }
+            var msgs = parseEbayErrors(body);
+            var blob = (msgs.join(' ') + ' ' + ebayErrorCodes(body).join(' ')).toLowerCase();
+            if(/business polic|opted in|seller profile|21919456/.test(blob) && !triedPolicies){
+              triedPolicies = true;
+              fetchEbayPolicies(function(pe, pol){ if(!pe && pol) policies = pol; attempt(); });
+              return;
+            }
+            callback(new Error('eBay AddItem failed: ' + (msgs.join(' | ') || ('HTTP ' + sc))));
+          });
+        }
+        if(policies && policies.payment_id) attempt();
+        else fetchEbayPolicies(function(pe, pol){ if(!pe && pol) policies = pol; attempt(); });
+      });
+    });
+  });
+}
+// "Send new price and offers to eBay?" The price and the auto-accept, nothing else. Never an auto-decline.
+// ReviseFixedPriceItem carries both. The repo notes that it can acknowledge a call and leave Best Offer untouched,
+// so the auto-accept is also confirmed with ReviseItem (the call the app's own auto-accept sync uses).
+function l2LivePriceSend(payload, record, callback){
+  var sku = record && record.sku;
+  if(l2Protected(sku)){ callback(new Error('SKU ' + sku + ' is protected and is never changed from this page.')); return; }
+  var fresh = l2ReadFresh(sku);
+  var itemId = String((fresh && fresh.ebay_item_id) || '').replace(/\D/g, '');
+  if(!itemId){ callback(new Error('That listing is not live on eBay.')); return; }
+  getEbayToken(function(tErr, token){
+    if(tErr){ callback(tErr); return; }
+    l2TradingGate({ aggregate: 2, revise: 2 }, function(gateErr){
+      if(gateErr){ callback(gateErr); return; }
+      var refreshed = false;
+      function call(name, xml, done){
+        ebayTradingCall(name, xml, token, function(e, sc, body){
+          if(e){ done(e); return; }
+          if(sc === 401 && !refreshed){ refreshed = true; refreshEbayToken(function(rErr, nt){ if(!rErr && nt) token = nt; call(name, xml, done); }); return; }
+          var ack = parseXmlTag(body, 'Ack') || '';
+          if(ack === 'Success' || ack === 'Warning'){ done(null); return; }
+          done(new Error('eBay ' + name + ' failed: ' + (parseEbayErrors(body).join(' | ') || ('HTTP ' + sc))));
+        });
+      }
+      var accept = payload.best_offer && payload.best_offer.auto_accept_price;
+      call('ReviseFixedPriceItem', listings2.revisePriceXml(itemId, payload.price, accept), function(err){
+        if(err){ callback(err); return; }
+        if(!(accept > 0)){ callback(null, {}); return; }
+        call('ReviseItem', ops.reviseAutoAcceptXml(itemId, accept), function(err2){
+          callback(null, err2 ? { warning: 'The price was sent. eBay did not confirm the auto-accept: ' + err2.message } : {});
+        });
+      });
+    });
+  });
+}
+// Required and recommended item specifics for a category, with eBay's allowed values (Taxonomy API).
+// Unlike getItemAspectsForCategory, a failure is reported, not hidden.
+function l2FetchAspects(categoryId, callback){
+  getEbayToken(function(tErr, token){
+    if(tErr){ callback(tErr); return; }
+    var options = { hostname: EBAY_BASE.replace('https://', ''),
+      path: '/commerce/taxonomy/v1/category_tree/0/get_item_aspects_for_category?category_id=' + encodeURIComponent(categoryId), method: 'GET',
+      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US' } };
+    var req = https.request(options, function(resp){
+      var d = ''; resp.on('data', function(c){ d += c; });
+      resp.on('end', function(){
+        var j = null; try { j = JSON.parse(d); } catch(e){ j = null; }
+        if(!(resp.statusCode >= 200 && resp.statusCode < 300) || !j || !Array.isArray(j.aspects)){
+          callback(new Error('eBay did not return specifics for category ' + categoryId + ' (HTTP ' + resp.statusCode + ').'));
+          return;
+        }
+        callback(null, j.aspects.map(function(a){
+          var c = a.aspectConstraint || {};
+          return {
+            name: a.localizedAspectName || a.name,
+            required: c.aspectRequired === true,
+            recommended: String(c.aspectUsage || '').toUpperCase() === 'RECOMMENDED',
+            selectionOnly: String(c.aspectMode || '').toUpperCase() === 'SELECTION_ONLY',
+            values: (Array.isArray(a.aspectValues) ? a.aspectValues : []).map(function(v){ return v && v.localizedValue; }).filter(Boolean).slice(0, 400)
+          };
+        }).filter(function(a){ return a.name; }));
+      });
+    });
+    req.on('error', function(e){ callback(e); });
+    req.end();
+  });
+}
+
 function getCategorySpecifics(categoryId, token, callback){
   var xml = '<?xml version="1.0" encoding="utf-8"?>'
     + '<GetCategorySpecificsRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
@@ -12500,7 +12663,25 @@ function filterEbayPolicyWords(text){
   words.forEach(function(w){ if(s.indexOf(w) >= 0 && found.indexOf(w) < 0) found.push(w); });
   return found;
 }
+// One send per SKU at a time. The old page's publish and /listings2 both take this lock, so a double tap, a bulk run
+// and a /listings2 List can never put the same SKU on eBay twice. The "already listed" check inside still runs
+// against the record on disk once the lock is held.
+var LISTING_INFLIGHT = {};
+function lockListingSend(sku){
+  var key = String(sku);
+  var held = LISTING_INFLIGHT[key];
+  // a lock older than ten minutes is a crashed send, not a live one
+  if(held && (Date.now() - held) < 600000) return null;
+  LISTING_INFLIGHT[key] = Date.now();
+  var stamp = LISTING_INFLIGHT[key];
+  var released = false;
+  return function(){ if(released) return; released = true; if(LISTING_INFLIGHT[key] === stamp) delete LISTING_INFLIGHT[key]; };
+}
 function createEbayListing(sku, callback, scheduleTime){
+  var releaseSend = lockListingSend(sku);
+  if(!releaseSend){ callback(new Error('SKU ' + sku + ' is being listed right now. Wait for it to finish.')); return; }
+  var callbackInner = callback;
+  callback = function(){ releaseSend(); return callbackInner.apply(null, arguments); };
   // Feature: Schedule Listing — scheduleTime is an optional ISO-8601 UTC string from the operator's
   // datetime-local picker. Only accept it if it actually parses and is in the future; otherwise list
   // immediately rather than silently failing the whole AddItem call on a bad client-side value.
@@ -12643,7 +12824,8 @@ function createEbayListing(sku, callback, scheduleTime){
           policies: policies,
           reviseItemId: reviseId,
           scheduleTime: validScheduleTime,
-          bestOfferAcceptPrice: offerQuote ? offerQuote.amount : 0
+          bestOfferAcceptPrice: offerQuote ? offerQuote.amount : 0,
+          packedRule: true
         };
         var xml = buildAddItemXml(record, opts);
         var callName = reviseId ? 'ReviseFixedPriceItem' : 'AddItem';

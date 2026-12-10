@@ -18,14 +18,11 @@ const fs = require('fs');
 const path = require('path');
 const cond = require('./xrt-condition');
 const ops = require('./xrt-seller-ops');
+const access = require('./xrt-access');
 const page = require('./xrt-listings2-page');
 
 const CLOSING_LINE = "Please see pictures for condition and what's included. Only the items shown are included.";
-const POLICY = {
-  GA: { id: '272423749015', name: 'GA 6lbs or less' },
-  FEDEX: { id: '272434338015', name: 'FedEx 6lbs or more' },
-  HEAVY: { id: '272360974015', name: 'Heavy Calculated' }
-};
+const POLICY = require('./xrt-weight-rule').POLICY;
 // Inside dimensions, inches. Same stock list the app already uses (server.js STOCK_BOXES).
 const STOCK_BOXES = [
   [12, 8, 8], [12, 10, 8], [15, 12, 10], [16, 12, 12], [17, 11, 12], [16, 16, 16], [18, 18, 16],
@@ -47,41 +44,14 @@ function money(n) { return '$' + round2(num(n)).toFixed(2); }
 function esc(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
-function lbOz(totalOz) {
-  var t = Math.round(num(totalOz) * 10) / 10;
-  var lb = Math.floor(t / 16 + 1e-9);
-  var oz = Math.round((t - lb * 16) * 10) / 10;
-  return { lbs: lb, oz: oz };
-}
-function weightText(totalOz) {
-  var w = lbOz(totalOz);
-  return w.lbs + ' lb ' + w.oz + ' oz';
-}
+const lbOz = require('./xrt-weight-rule').lbOz;
+const weightText = require('./xrt-weight-rule').weightText;
 
 // ───────────────────────── weight and box (spec 4.6) ─────────────────────────
 
-/** Packed weight from a scale weight (ounces). One rule, no second copy anywhere. */
-function packedWeight(scaleOz) {
-  scaleOz = num(scaleOz);
-  var padOz, rule, packedOz, poly = false;
-  if (scaleOz <= 10) {
-    padOz = 4; rule = '10 oz or less (poly mailer): +4 oz'; packedOz = scaleOz + 4; poly = true;
-  } else {
-    if (scaleOz <= 96) { padOz = 16; rule = 'over 10 oz to 6 lb: +1 lb'; }
-    else if (scaleOz <= 320) { padOz = 32; rule = 'over 6 lb to 20 lb: +2 lb'; }
-    else { padOz = 48; rule = 'over 20 lb: +3 lb'; }
-    packedOz = Math.ceil((scaleOz + padOz) / 16 - 1e-9) * 16;
-  }
-  return { scaleOz: scaleOz, paddingOz: padOz, packedOz: packedOz, rule: rule, polymailer: poly };
-}
-
-/** The shipping band comes from the FINAL packed weight, never from the scale weight. */
-function bandForPackedOz(packedOz) {
-  packedOz = num(packedOz);
-  var p = packedOz > 320 ? POLICY.HEAVY : (packedOz > 96 ? POLICY.FEDEX : POLICY.GA);
-  var why = packedOz > 320 ? 'over 20 lb' : (packedOz > 96 ? 'over 6 lb through 20 lb' : '6 lb or less');
-  return { id: p.id, name: p.name, reason: 'Packed ' + weightText(packedOz) + ' is ' + why + ', so ' + p.name };
-}
+const rule = require('./xrt-weight-rule');
+const packedWeight = rule.packedWeight;
+const bandForPackedOz = rule.bandForPackedOz;
 
 /** Box: L x W x H, height last. Only the height of a stock box is cut. +4 in each way (+2 under 6 lb). */
 function pickBox(dims, scaleOz) {
@@ -185,16 +155,17 @@ function handBoxTooBig(pkg) {
 
 // ───────────────────────── offers (spec 4.4) ─────────────────────────
 
-/** The one offer number. Always current price x percent. Never read from a saved accept_price. */
+/**
+ * The one offer number. Always current price x percent. Never read from a saved accept_price.
+ * The per-item percent is the same record.best_offer_accept_pct the old page uses, so the two pages agree.
+ */
 function autoAcceptFor(record, settings) {
   record = record || {};
   var price = num((record.listing || {}).suggested_price);
+  var q = ops.acceptPriceFor(record, settings || {});
   var s = ops.normalizeSettings(settings || {});
-  var itemPct = record.l2 && record.l2.accept_pct != null && record.l2.accept_pct !== '' ? num(record.l2.accept_pct) : null;
-  var pct = itemPct != null && itemPct > 0 && itemPct <= 100 ? itemPct : s.best_offer_accept_pct;
-  var source = itemPct != null && itemPct > 0 && itemPct <= 100 ? 'item' : 'settings';
-  if (!(price > 0) || !(pct > 0)) return { amount: null, pct: pct, source: source, price: price };
-  return { amount: round2(price * pct / 100), pct: pct, source: source, price: price };
+  if (!q) return { amount: null, pct: s.best_offer_accept_pct, source: 'settings', price: price };
+  return { amount: round2(q.amount), pct: q.pct, source: q.source === 'item' ? 'item' : 'settings', price: price };
 }
 
 // ───────────────────────── pricing (spec 4.3) ─────────────────────────
@@ -225,9 +196,10 @@ function draftPrice(input) {
   var n = Math.max(1, parseInt(input.lotQuantity, 10) || 1);
   var res = { price: null, label: '', check: null, ignoredComps: 0 };
   if (input.isLot && n > 1) {
-    if (num(input.lotCompMedian) > 0) { res.price = round2(num(input.lotCompMedian)); res.label = 'Estimate from real lot sales'; }
+    // the same constants the app uses today (server.js priceForLot): 5% under real lot sales, 10% bundle discount
+    if (num(input.lotCompMedian) > 0) { res.price = round2(num(input.lotCompMedian) * 0.95); res.label = 'Estimate from real lot sales'; }
     else if (num(input.unitMedian) > 0) {
-      var disc = input.bundleDiscount != null ? num(input.bundleDiscount) : 0.85;
+      var disc = input.bundleDiscount != null ? num(input.bundleDiscount) : 0.9;
       res.price = round2(num(input.unitMedian) * n * disc); res.label = 'Estimate: one unit x ' + n + ', with bundle discount';
     }
   }
@@ -353,14 +325,37 @@ function lotSizeOf(record) {
  * for fields eBay accepts it for.
  */
 var PLACEHOLDER_RE = /^(not specified|see description|unbranded|none|n\/a|unknown|tbd)$/i;
+
+/** The category's specifics: required names come from the record's own ebay_required_specifics (what the old
+ *  publish already saves), recommended names and allowed values from the last "check with eBay" (l2.aspects). */
+function aspectList(record) {
+  var l2 = record.l2 || {};
+  var byName = {}, order = [];
+  function put(name, patch) {
+    var k = String(name).toLowerCase();
+    if (!byName[k]) { byName[k] = { name: String(name), required: false, recommended: false, values: [], selectionOnly: false }; order.push(k); }
+    Object.keys(patch).forEach(function (f) { if (f === 'values') { if (patch.values && patch.values.length) byName[k].values = patch.values; } else if (patch[f]) byName[k][f] = patch[f]; });
+  }
+  (Array.isArray(record.ebay_required_specifics) ? record.ebay_required_specifics : []).forEach(function (n) { put(n, { required: true }); });
+  var fetched = l2.aspects && Array.isArray(l2.aspects.items) ? l2.aspects.items : [];
+  fetched.forEach(function (a) { put(a.name, { required: !!a.required, recommended: !!a.recommended, values: a.values || [], selectionOnly: !!a.selectionOnly }); });
+  return order.map(function (k) { return byName[k]; });
+}
+function allowedFor(record, name) {
+  var hit = aspectList(record).filter(function (a) { return a.name.toLowerCase() === String(name).toLowerCase(); })[0];
+  return hit && hit.values && hit.values.length ? hit.values : null;
+}
+function hasValue(spec, name) {
+  var key = Object.keys(spec).filter(function (k) { return k.toLowerCase() === String(name).toLowerCase(); })[0];
+  var v = key == null ? '' : String(spec[key] == null ? '' : spec[key]).trim();
+  return !!v && !PLACEHOLDER_RE.test(v);
+}
 function specificsReport(record) {
   var listing = record.listing || {};
   var l2 = record.l2 || {};
   var spec = listing.item_specifics || {};
   var sources = l2.specific_sources || {};
-  var required = Array.isArray(l2.required_specifics) ? l2.required_specifics : [];
-  var recommended = Array.isArray(l2.recommended_specifics) ? l2.recommended_specifics : [];
-  var items = [], missing = [], unconfirmed = [], placeholders = [];
+  var items = [], missing = [], missingRequired = [], unconfirmed = [], placeholders = [];
   Object.keys(spec).forEach(function (k) {
     var v = String(spec[k] == null ? '' : spec[k]).trim();
     if (!v) return;
@@ -369,28 +364,79 @@ function specificsReport(record) {
     items.push({ name: k, value: v, from: src.from || 'saved', confirmed: src.confirmed !== false });
     if (src.confirmed === false) unconfirmed.push(k);
   });
-  required.concat(recommended).forEach(function (k) {
-    var v = String(spec[k] == null ? '' : spec[k]).trim();
-    if (!v || PLACEHOLDER_RE.test(v)) { if (missing.indexOf(k) < 0) missing.push(k); }
+  aspectList(record).forEach(function (a) {
+    if ((a.required || a.recommended) && !hasValue(spec, a.name)) {
+      if (missing.indexOf(a.name) < 0) missing.push(a.name);
+      if (a.required) missingRequired.push(a.name);
+    }
   });
-  return { items: items, missing: missing, unconfirmed: unconfirmed, placeholders: placeholders };
+  placeholders.forEach(function (k) { if (aspectList(record).some(function (a) { return a.name.toLowerCase() === k.toLowerCase() && a.required; }) && missingRequired.indexOf(k) < 0) missingRequired.push(k); });
+  return { items: items, missing: missing, missingRequired: missingRequired, unconfirmed: unconfirmed, placeholders: placeholders, checked: !!(l2.aspects && l2.aspects.fetched_at), aspects: aspectList(record) };
+}
+function matchAllowed(value, list) {
+  if (!Array.isArray(list) || !list.length) return value;
+  var hit = list.filter(function (a) { return String(a).toLowerCase() === String(value).toLowerCase(); })[0];
+  return hit || value;
+}
+/** eBay takes a value of up to 65 characters; a longer list is sent as several values, split on its commas (as the old publish does). */
+function specValueParts(v) {
+  v = String(v == null ? '' : v).trim();
+  if (v.length <= 65) return [v];
+  return v.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
 }
 /** Clean specifics for the payload: only real values, matched to eBay's allowed list when it has one. */
 function specificsForPayload(record) {
   var spec = (record.listing || {}).item_specifics || {};
-  var allowed = (record.l2 && record.l2.allowed_values) || {};
   var out = {};
   Object.keys(spec).forEach(function (k) {
     var v = String(spec[k] == null ? '' : spec[k]).trim();
     if (!v || PLACEHOLDER_RE.test(v)) return;
-    var list = allowed[k];
-    if (Array.isArray(list) && list.length) {
-      var hit = list.filter(function (a) { return String(a).toLowerCase() === v.toLowerCase(); })[0];
-      if (hit) v = hit;
-    }
-    out[k] = v;
+    out[k] = matchAllowed(v, allowedFor(record, k));
   });
   return out;
+}
+/**
+ * Fill empty specifics from FACTS already on the record, never from a guess:
+ *  (a) a "Name: value" line in the description's Specifications list,
+ *  (b) the identified item (meta.identified_item) the intake saved,
+ *  (c) an allowed value that appears word-for-word in the title.
+ * Only blanks are filled. Anything typed by you or Reese is never overwritten. Returns what was filled.
+ */
+function fillSpecificsFromFacts(record) {
+  var listing = record.listing = record.listing || {};
+  var spec = listing.item_specifics = listing.item_specifics || {};
+  record.l2 = record.l2 || {};
+  var sources = record.l2.specific_sources = record.l2.specific_sources || {};
+  var filled = [];
+  var desc = String(listing.description_html || '');
+  var specLines = {};
+  desc.replace(/<li>\s*([^:<]{2,40}):\s*([^<]+?)\s*<\/li>/gi, function (_m, k, v) { specLines[k.trim().toLowerCase()] = v.replace(/\.$/, '').trim(); return ''; });
+  var ident = (record.meta && record.meta.identified_item) || {};
+  var identMap = { brand: ident.brand, model: ident.model, mpn: ident.mpn || ident.part_number, type: ident.type };
+  var title = ' ' + String(listing.title || '').toLowerCase() + ' ';
+  aspectList(record).forEach(function (a) {
+    if (!(a.required || a.recommended) || hasValue(spec, a.name)) return;
+    var key = a.name.toLowerCase();
+    var val = '', from = '';
+    var real = function (v) { return v && !PLACEHOLDER_RE.test(String(v).trim()); };
+    if (real(specLines[key])) { val = specLines[key]; from = 'description'; }
+    else if (real(identMap[key])) { val = String(identMap[key]).trim(); from = 'identified item'; }
+    else if (a.values && a.values.length) {
+      var inTitle = a.values.filter(function (v) { return v && new RegExp('(^|[^a-z0-9])' + String(v).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(title); });
+      if (inTitle.length === 1) { val = inTitle[0]; from = 'title'; }
+    }
+    if (!val || PLACEHOLDER_RE.test(val)) return;
+    if (a.values && a.values.length) {
+      var m = a.values.filter(function (v) { return String(v).toLowerCase() === val.toLowerCase(); })[0];
+      if (m) val = m; else if (a.selectionOnly) return;   // eBay only takes its own list here, and this fact is not on it
+    }
+    if (String(val).length > 65) return;
+    // remove an empty or placeholder entry that had a different spelling of the same name
+    Object.keys(spec).forEach(function (k) { if (k.toLowerCase() === key) delete spec[k]; });
+    spec[a.name] = val; sources[a.name] = { from: from, confirmed: true, at: new Date().toISOString() };
+    filled.push(a.name);
+  });
+  return filled;
 }
 
 // ───────────────────────── status and attention reasons (spec 4.2) ─────────────────────────
@@ -405,20 +451,66 @@ function trustedSiblings(list) {
     try { return !cond.lotCountMismatch(s, []); } catch (e) { return true; }
   });
 }
+function siblingWeightLbs(r) {
+  var tier = r.shipping_tier || (r.meta && r.meta.shipping_tier) || null;
+  if (tier && (num(tier.rawLbs) > 0 || num(tier.rawOz) > 0)) return num(tier.rawLbs) + num(tier.rawOz) / 16;
+  var mp = r.manual_package;
+  if (mp && (num(mp.lbs) > 0 || num(mp.oz) > 0)) return num(mp.lbs) + num(mp.oz) / 16;
+  var m = r.meta || {};
+  return num(m.scale_lbs) + num(m.scale_oz) / 16;
+}
 /**
- * The count-mismatch check, as a reason only. It flags when the note and the description disagree.
- * A weight guess alone does not flag a count that the note and the description agree on, unless it is
- * far off (a one-count rounding wobble in "weight fits about N" is not a real disagreement).
+ * One pass over every record, so 1000 cards do not each rescan 1000 siblings. The unit-weight reference for a
+ * record is the same-model sibling with the biggest lot (ties: the later one), so only the top two of each
+ * model group can ever matter (the second covers the record being its own group's top). Same answers as
+ * scanning every sibling, with work that stays linear in the number of records.
  */
-function countMismatch(record, siblings) {
+function makeSiblingIndex(all) {
+  var trusted = trustedSiblings(all);
+  var groups = {};
+  trusted.forEach(function (rec, i) {
+    if (!(siblingWeightLbs(rec) > 0)) return;
+    var l = rec.listing || {};
+    var n = l.is_lot && parseInt(l.lot_quantity, 10) > 1 ? parseInt(l.lot_quantity, 10) : 1;
+    cond.modelTokensOf(rec).forEach(function (t) { (groups[t] = groups[t] || []).push({ rec: rec, n: n, i: i }); });
+  });
+  Object.keys(groups).forEach(function (t) {
+    groups[t].sort(function (x, y) { return y.n - x.n || y.i - x.i; });
+    groups[t] = groups[t].slice(0, 2);
+  });
+  return {
+    size: trusted.length,
+    forRecord: function (rec) {
+      var seen = {}, out = [];
+      cond.modelTokensOf(rec).forEach(function (t) {
+        (groups[t] || []).forEach(function (g) { if (!seen[g.i]) { seen[g.i] = 1; out.push(g); } });
+      });
+      return out.sort(function (x, y) { return x.i - y.i; }).map(function (g) { return g.rec; });
+    }
+  };
+}
+function siblingsFor(record, ctx) {
+  ctx = ctx || {};
+  if (ctx.siblingIndex) return ctx.siblingIndex.forRecord(record);
+  return trustedSiblings(ctx.siblings);
+}
+/**
+ * The count-mismatch check, as a reason. It never blocks listing, with one exception (spec 6b, SKU 3192):
+ * when your note and the description name two different counts, the listing waits for your pick, because
+ * one of the two texts is wrong and a buyer would read it. A weight-only disagreement ("weight fits about N")
+ * is only a reason. A weight guess alone does not flag a count that the note and the description agree on,
+ * unless it is far off.
+ */
+function countMismatch(record, trustedSibs) {
   var raw = null;
-  try { raw = cond.lotCountMismatch(record, trustedSiblings(siblings)); } catch (e) { raw = null; }
+  try { raw = cond.lotCountMismatch(record, trustedSibs || []); } catch (e) { raw = null; }
   if (!raw) return null;
   var choice = (record.listing || {}).lot_count_choice;
   if (choice && Number(choice.count) > 0 && Number(choice.note || 0) === Number(raw.note || 0) && Number(choice.described || 0) === Number(raw.described || 0)) return null;
   if (raw.note > 0 && raw.described > 0 && raw.note === raw.described && raw.weight > 0) {
     if (Math.abs(raw.weight - raw.note) / raw.note <= 0.35) return null;
   }
+  raw.blocking = raw.note > 0 && raw.described > 0 && raw.note !== raw.described;
   return raw;
 }
 /** Same fingerprint the old audit used. An audit of an older version of the listing is not shown. */
@@ -457,6 +549,7 @@ function attentionReasons(record, ctx) {
   if (cond.conditionNeedsChoice(record)) add('condition', 'Pick an eBay condition. It was not chosen yet.', true);
   if (pkg.packedOz == null) add('weight', 'No weight is saved. Enter the scale weight or save the actual package weight.', true);
   if (!pkg.box) add('box', 'No box size is saved. Set the box.', true);
+  if (!String(record.ebay_category_id || listing.category_id || '').trim()) add('category', 'No eBay category is saved. Set the category before listing.', true);
   if (record.scale_warning || (record.meta && (record.meta.scale_warning || record.meta.weight_guessed))) {
     add('weight_guess', 'The scale reading may be a guess or wrong. Enter the weight again, or save the actual package weight.', true);
   }
@@ -466,10 +559,10 @@ function attentionReasons(record, ctx) {
   else if (!(num(listing.suggested_price) > 0)) add('price_zero', 'Set a price greater than 0.', true);
 
   // lot count
-  var flag = null;
-  flag = countMismatch(record, ctx.siblings);
+  var flag = countMismatch(record, ctx.sibs || siblingsFor(record, ctx));
   if (flag) {
-    add('lot_count', flag.text + '. Which is right?', true, { kind: 'lot_choices', choices: flag.choices });
+    // blocks only when your note and the description name two different counts (3192); a weight-only guess just asks
+    add('lot_count', flag.text + '. Which is right?', flag.blocking, { kind: 'lot_choices', choices: flag.choices });
   }
   var tl = titleLotCount(listing.title);
   var ls = lotSizeOf(record);
@@ -497,10 +590,18 @@ function attentionReasons(record, ctx) {
   if (String(listing.title || '').length > 80) add('title_len', 'The title is ' + String(listing.title).length + ' characters. eBay allows 80. Shorten it.', true);
   if (textHasShippingWords(listing.condition_box)) add('cond_ship_words', 'The condition text mentions a weight, box size or shipping. Take it out.', false);
   if (conditionTextDoubled(listing.condition_box)) add('cond_doubled', 'The condition text repeats itself.', false);
+  var lint = lintDescription(listing.description_html);
+  if (lint.length) {
+    var onlyClosing = lint.length === 1 && /closing line/.test(lint[0]) && !/more than once|not last/.test(lint[0]);
+    add('desc_lint', lint.join(' '), false, onlyClosing ? { kind: 'add_closing' } : null);
+  }
   if (l2.pending_change) add('pending_change', 'A rule wants to change the ' + l2.pending_change.field + '. Yours: "' + plainSentences(l2.pending_change.before).slice(0, 160) + '". Change: "' + plainSentences(l2.pending_change.after).slice(0, 160) + '".', true, { kind: 'pending_change' });
 
   // specifics
   var sr = specificsReport(record);
+  var payloadSpecs = specificsForPayload(record);
+  var longSpecs = Object.keys(payloadSpecs).filter(function (k) { return k.length > 65 || specValueParts(payloadSpecs[k]).some(function (v) { return v.length > 65; }); });
+  if (longSpecs.length) add('spec_long', 'These specifics are over 65 characters, which eBay refuses: ' + longSpecs.join(', ') + '.', true);
   if (sr.missing.length) add('spec_missing', "Couldn't find: " + sr.missing.join(', ') + '.', false);
   if (sr.unconfirmed.length) add('spec_unconfirmed', 'Unconfirmed: ' + sr.unconfirmed.join(', ') + '.', false);
 
@@ -511,12 +612,17 @@ function attentionReasons(record, ctx) {
   return reasons;
 }
 
+// Reasons only Kendall can clear, because only Kendall sets prices. They do not stop Reese sending an item for
+// approval, and they do not stop Kendall approving it (she sees the reason on the card and decides).
+var PRICE_CODES = ['price_estimate', 'audit', 'sold_check', 'lot_price'];
+function nonPriceReasons(reasons) { return reasons.filter(function (r) { return PRICE_CODES.indexOf(r.code) < 0; }); }
 function effectiveStatus(record, reasons) {
   if (record.ebay_item_id) return STATUS.LISTED;
-  if (reasons.length) return STATUS.ATTENTION;
   var st = record.l2 && record.l2.stage;
+  if (nonPriceReasons(reasons).length) return STATUS.ATTENTION;
   if (st === STAGES.RFK) return STATUS.RFK;
-  return STATUS.READY;
+  if (st === STAGES.APPROVED) return STATUS.READY;
+  return reasons.length ? STATUS.ATTENTION : STATUS.READY;
 }
 var STATUS_LABEL = {
   needs_attention: 'Needs attention', ready_for_kendall: 'Ready for Kendall', ready: 'Ready', listed: 'Listed'
@@ -536,15 +642,15 @@ function reviewRecord(record, ctx) {
   var l2 = record.l2 || {};
   var settings = ops.normalizeSettings(ctx.settings || {});
   var pkg = effectivePackage(record);
-  var reasons = attentionReasons(record, { pkg: pkg, siblings: ctx.siblings });
+  var sibs = siblingsFor(record, ctx);
+  var reasons = attentionReasons(record, { pkg: pkg, sibs: sibs, siblings: ctx.siblings });
   var status = effectiveStatus(record, reasons);
   var accept = autoAcceptFor(record, ctx.settings);
   var pi = priceInfo(record);
   var inc = includedLists(record);
   var condId = cond.savedConditionId(record) || num(listing.condition_id) || 3000;
   var tl = titleLotCount(listing.title);
-  var flag = null;
-  flag = countMismatch(record, ctx.siblings);
+  var flag = countMismatch(record, sibs);
   var sr = specificsReport(record);
   var mp = record.manual_package || null;
   var attn = reasons.filter(function (r) { return r.code !== 'price_estimate' || true; });
@@ -565,7 +671,9 @@ function reviewRecord(record, ctx) {
     condition: { id: condId, label: conditionLabel(condId), text: listing.condition_box || '', chosen: !cond.conditionNeedsChoice(record) },
     description_html: listing.description_html || '',
     included: inc.included, not_included: inc.notIncluded,
-    specifics: sr.items, specifics_missing: sr.missing,
+    specifics: sr.items, specifics_missing: sr.missing, specifics_missing_required: sr.missingRequired,
+    specifics_checked: sr.checked, specifics_aspects: sr.aspects.map(function (a) { return { name: a.name, required: a.required, recommended: a.recommended, allowed_values: a.values.length }; }),
+    last_send_error: (ctx.lastErrors && ctx.lastErrors[String(record.sku)]) || null,
     photos: photoStems(record), photo_count: cond.listingPhotoCount(record),
     weight: {
       scale_oz: pkg.scaleOz, scale_text: pkg.scaleOz != null ? weightText(pkg.scaleOz) : '',
@@ -585,6 +693,7 @@ function reviewRecord(record, ctx) {
       count_mismatch: flag ? { note: flag.note, described: flag.described, weight: flag.weight, choices: flag.choices, text: flag.text } : null
     },
     status: status, status_label: STATUS_LABEL[status], stage: l2.stage || null,
+    can_send_for_approval: !record.ebay_item_id && nonPriceReasons(reasons).length === 0 && l2.stage !== STAGES.RFK,
     attention: reasons,
     approval: { stage: l2.stage || null, sent_by: l2.sent_by || null, sent_at: l2.sent_at || null, approved_by: l2.approved_by || null, approved_at: l2.approved_at || null,
       sent_back: l2.sent_back || null },
@@ -638,7 +747,7 @@ function payloadToAddItemXml(p, policies, opts) {
   opts = opts || {};
   policies = policies || {};
   var specXml = Object.keys(p.specifics || {}).map(function (k) {
-    return '<NameValueList><Name>' + xmlEsc(k) + '</Name><Value>' + xmlEsc(p.specifics[k]) + '</Value></NameValueList>';
+    return '<NameValueList><Name>' + xmlEsc(k) + '</Name>' + specValueParts(p.specifics[k]).map(function (v) { return '<Value>' + xmlEsc(v) + '</Value>'; }).join('') + '</NameValueList>';
   }).join('');
   var picXml = (opts.pictureUrls && opts.pictureUrls.length)
     ? '<PictureDetails>' + opts.pictureUrls.map(function (u) { return '<PictureURL>' + xmlEsc(u) + '</PictureURL>'; }).join('') + '</PictureDetails>' : '';
@@ -697,15 +806,32 @@ function readAll(dataDir) {
   return out;
 }
 function l2SettingsPath(dataDir) { return path.join(dataDir, 'listings2-settings.json'); }
+/** Two switches, both off by default and both Kendall-only: Reese listing his own Ready items, and live sending to eBay. */
 function readL2Settings(dataDir) {
   var s = {};
   try { s = JSON.parse(fs.readFileSync(l2SettingsPath(dataDir), 'utf8')); } catch (e) { s = {}; }
-  return { reese_can_list: s.reese_can_list === true };
+  return { reese_can_list: s.reese_can_list === true, live_send: s.live_send === true };
 }
 function writeL2Settings(dataDir, s) {
-  var clean = { reese_can_list: s.reese_can_list === true };
+  var clean = { reese_can_list: s.reese_can_list === true, live_send: s.live_send === true };
   fs.writeFileSync(l2SettingsPath(dataDir), JSON.stringify(clean, null, 2));
   return clean;
+}
+// eBay's last rejection per SKU lives beside the listing, never inside it, so a failed send changes nothing on the record.
+function errorsPath(dataDir) { return path.join(dataDir, 'listings2-send-errors.json'); }
+function readErrors(dataDir) {
+  try { return JSON.parse(fs.readFileSync(errorsPath(dataDir), 'utf8')) || {}; } catch (e) { return {}; }
+}
+function setError(dataDir, sku, message, kind) {
+  var all = readErrors(dataDir);
+  all[String(sku)] = { at: new Date().toISOString(), message: String(message || '').slice(0, 1500), kind: kind || 'list' };
+  try { fs.writeFileSync(errorsPath(dataDir), JSON.stringify(all, null, 2)); } catch (e) { /* ignore */ }
+}
+function clearError(dataDir, sku) {
+  var all = readErrors(dataDir);
+  if (!all[String(sku)]) return;
+  delete all[String(sku)];
+  try { fs.writeFileSync(errorsPath(dataDir), JSON.stringify(all, null, 2)); } catch (e) { /* ignore */ }
 }
 
 // ───────────────────────── edits (who may change what) ─────────────────────────
@@ -735,7 +861,7 @@ function reopen(record, role) {
  * (plus the older fields the old page reads, so the two pages never disagree). It never reprices,
  * rewrites text, or touches accept_price / decline_price.
  */
-function applyEdit(record, field, value, role) {
+function applyEdit(record, field, value, role, ctx) {
   record.l2 = record.l2 || {};
   record.listing = record.listing || {};
   record.meta = record.meta || {};
@@ -772,28 +898,38 @@ function applyEdit(record, field, value, role) {
       if (!(p > 0)) return { ok: false, status: 400, error: 'Type a price greater than 0.' };
       p = round2(p);
       from = listing.suggested_price;
+      var reason = String((ctx && ctx.reason) || '').trim().slice(0, 200);
+      var at = new Date().toISOString();
       listing.suggested_price = p; listing.price_is_fallback = false; listing.price_confidence = 'override';
-      listing.price_history = (Array.isArray(listing.price_history) ? listing.price_history : []).concat([{ at: new Date().toISOString(), from: from, to: p, by: 'kendall' }]);
+      // the same three writes the old page makes on a price edit: price history, price_override, answer-key row
+      if (num(from, NaN) !== p) {
+        listing.price_history = (Array.isArray(listing.price_history) ? listing.price_history : []).concat([{ at: at, from: from == null ? null : num(from), to: p, by: who(role).toLowerCase() }]);
+        if (reason) listing.price_history[listing.price_history.length - 1].reason = reason;
+        if (ctx && typeof ctx.answerKey === 'function') {
+          try { ctx.answerKey(access.answerKeyRow(record, { final_price: p, who: who(role).toLowerCase(), reason: reason, when: at })); } catch (e) { /* the answer key must never block an edit */ }
+        }
+      }
+      listing.price_override = { price: p, reason: reason, at: at };
       logEdit(record, 'suggested_price', from, p, role);
       // NOTE: accept_price / decline_price are not touched. Nothing reads them on /listings2.
       break;
     }
     case 'accept_pct': {
-      if (value === '' || value == null) { delete record.l2.accept_pct; logEdit(record, 'accept_pct', record.l2.accept_pct, '(Settings)', role); break; }
+      // the same record.best_offer_accept_pct the old page saves, so both pages show the same offer
+      if (value === '' || value == null) { from = record.best_offer_accept_pct; delete record.best_offer_accept_pct; logEdit(record, 'accept_pct', from, '(Settings)', role); break; }
       var pc = num(value, NaN);
-      if (!(pc > 0 && pc <= 100)) return { ok: false, status: 400, error: 'Auto-accept percent must be between 1 and 100.' };
-      from = record.l2.accept_pct; record.l2.accept_pct = pc; logEdit(record, 'accept_pct', from, pc, role); break;
+      if (!(pc >= 1 && pc <= 99)) return { ok: false, status: 400, error: 'Auto-accept percent must be from 1 to 99.' };
+      from = record.best_offer_accept_pct; record.best_offer_accept_pct = pc; logEdit(record, 'accept_pct', from, pc, role); break;
     }
     case 'lot_size': {
       var n = parseInt(value, 10);
       if (!(n >= 1 && n <= 999)) return { ok: false, status: 400, error: 'Lot size must be a whole number, 1 or more.' };
       var before = lotSizeOf(record);
-      var flag = null; try { flag = cond.lotCountMismatch(record, []); } catch (e) { flag = null; }
       listing.is_lot = n >= 2; listing.lot_quantity = n >= 2 ? n : 1;
       record.meta.is_lot = listing.is_lot; record.meta.lot_quantity = listing.lot_quantity;
-      // recording the pick is what clears a count-mismatch reason. The title is NOT rewritten.
-      var src = flag || { note: 0, described: 0, weight: 0 };
-      listing.lot_count_choice = { count: n, note: src.note || 0, described: src.described || 0, weight: src.weight || 0, at: new Date().toISOString(), by: who(role) };
+      // recording the pick (with the note and description counts it was made against) is what clears a count reason.
+      // The title is NOT rewritten.
+      listing.lot_count_choice = { count: n, note: cond.noteLotCount(record) || 0, described: cond.describedLotCount(record) || 0, weight: 0, at: new Date().toISOString(), by: who(role) };
       logEdit(record, 'lot_size', before, n, role); break;
     }
     case 'quantity': {
@@ -872,7 +1008,8 @@ function applyAction(record, action, body, role, ctx) {
   var rv = reviewRecord(record, ctx);
   if (action === 'ready_for_kendall') {
     if (record.ebay_item_id) return { ok: false, status: 409, error: 'This item is already listed.' };
-    if (rv.attention.length) return { ok: false, status: 409, error: 'Fix the items under Needs attention first.' };
+    // Reese cannot set prices, so an estimate-price reason does not stop him sending it. Anything else does.
+    if (nonPriceReasons(rv.attention).length) return { ok: false, status: 409, error: 'Fix the items under Needs attention first.' };
     record.l2.stage = STAGES.RFK; record.l2.sent_by = who(role); record.l2.sent_at = now;
     delete record.l2.reopened; delete record.l2.sent_back;
     record.l2.history = (record.l2.history || []).concat([{ at: now, field: 'stage', from: '', to: 'ready for Kendall', by: who(role) }]);
@@ -881,7 +1018,7 @@ function applyAction(record, action, body, role, ctx) {
   if (action === 'approve') {
     if (role !== 'admin') return { ok: false, status: 403, error: 'Only Kendall can approve.' };
     if (record.l2.stage !== STAGES.RFK) return { ok: false, status: 409, error: 'This item has not been sent for approval.' };
-    if (rv.attention.length) return { ok: false, status: 409, error: 'This item needs attention first.' };
+    if (nonPriceReasons(rv.attention).length) return { ok: false, status: 409, error: 'This item needs attention first.' };
     record.l2.stage = STAGES.APPROVED; record.l2.approved_by = 'Kendall'; record.l2.approved_at = now; delete record.l2.reopened;
     record.l2.history = (record.l2.history || []).concat([{ at: now, field: 'stage', from: 'ready for Kendall', to: 'ready', by: 'Kendall' }]);
     return { ok: true };
@@ -892,6 +1029,15 @@ function applyAction(record, action, body, role, ctx) {
     if (!note) return { ok: false, status: 400, error: 'Add a short note so Reese knows what to fix.' };
     record.l2.stage = null; record.l2.sent_back = { note: note, by: 'Kendall', at: now };
     record.l2.history = (record.l2.history || []).concat([{ at: now, field: 'stage', from: 'ready for Kendall', to: 'sent back: ' + note, by: 'Kendall' }]);
+    return { ok: true };
+  }
+  if (action === 'add_closing_line') {
+    // the tap is the operator's yes: the standard closing line goes on the end, once, and nothing else changes
+    var d = String((record.listing || {}).description_html || '');
+    if (d.indexOf(CLOSING_LINE) >= 0) return { ok: false, status: 409, error: 'The closing line is already there.' };
+    record.listing.description_html = d.replace(/\s+$/, '') + '<p>' + CLOSING_LINE + '</p>';
+    logEdit(record, 'description_html', '(no closing line)', '(closing line added)', role);
+    reopen(record, role);
     return { ok: true };
   }
   if (action === 'use_change' || action === 'keep_mine') {
@@ -932,9 +1078,14 @@ function canList(record, role, l2settings, ctx) {
   return { ok: false, error: "Waiting for Kendall's approval." };
 }
 
+function moneyText2(n) { return round2(num(n)).toFixed(2); }
+
 /**
  * Publish: check, build one package from saved data, send (or dry run), save a copy of what was sent.
- * The saved listing is NOT changed by publishing, except the eBay item number and the copy of what was sent.
+ * Sending needs, in order: the live switch on, nobody else sending this SKU, and the SKU still not listed
+ * when we are about to send (re-read from disk). On success it writes the same fields the old publish writes
+ * (ebay_item_id, ebay_listing_url, listed_at, published_at, published_price) plus the saved copy of what was sent.
+ * On failure it saves eBay's reason beside the listing and changes nothing on the listing itself.
  */
 function publish(dataDir, sku, role, opts, ctx, done) {
   opts = opts || {};
@@ -945,20 +1096,57 @@ function publish(dataDir, sku, role, opts, ctx, done) {
   if (!gate.ok) return done({ ok: false, status: role === 'admin' ? 409 : 403, error: gate.error, blocks: gate.blocks || [] });
   var payload = buildPayload(record, ctx);
   if (opts.dryRun) return done({ ok: true, dry_run: true, payload: payload });
-  if (typeof ctx.sender !== 'function') {
-    return done({ ok: false, status: 503, error: 'Live sending to eBay is switched off for /listings2. Preview works. Ask Buddy to turn it on after the checklist passes.', payload: payload });
+  if (!l2s.live_send) {
+    return done({ ok: false, status: 403, error: 'Live sending to eBay is switched off for /listings2. Preview works. Kendall turns it on in Tools.', payload: payload });
   }
-  ctx.sender(payload, record, function (err, result) {
-    if (err) return done({ ok: false, status: 502, error: String(err.message || err), ebay_reason: String(err.message || err), payload: payload });
+  if (typeof ctx.sender !== 'function') return done({ ok: false, status: 503, error: 'No eBay sender is connected.', payload: payload });
+  var release = typeof ctx.lock === 'function' ? ctx.lock(sku) : function () {};
+  if (!release) return done({ ok: false, status: 409, error: 'SKU ' + sku + ' is being listed right now. Wait for it to finish.', payload: payload });
+  var finished = false;
+  function finish(out) { if (finished) return; finished = true; release(); done(out); }
+  try {
+    // the last look before sending: the record on disk, not the copy from the start of the request
     var fresh = readRecord(dataDir, sku) || record;
-    fresh.ebay_item_id = result.itemId;
-    fresh.ebay_offer_status = result.status || 'ACTIVE';
-    fresh.l2 = fresh.l2 || {};
-    fresh.l2.sent = { at: new Date().toISOString(), by: who(role), payload: payload, ebay_item_id: result.itemId };
-    fresh.l2.history = (fresh.l2.history || []).concat([{ at: fresh.l2.sent.at, field: 'listed', from: '', to: 'item ' + result.itemId, by: who(role) }]);
-    writeRecord(dataDir, fresh);
-    done({ ok: true, item_id: result.itemId, payload: payload });
-  });
+    if (fresh.ebay_item_id) return finish({ ok: false, status: 409, error: 'Already listed on eBay (item ' + fresh.ebay_item_id + ').', payload: payload });
+    payload = buildPayload(fresh, ctx);
+    ctx.sender(payload, fresh, function (err, result) {
+      try {
+        if (err || !result || !result.itemId) {
+          var why = String((err && err.message) || err || 'eBay did not return an item number.');
+          setError(dataDir, sku, why, 'list');
+          return finish({ ok: false, status: 502, error: why, ebay_reason: why, payload: payload });
+        }
+        var rec = readRecord(dataDir, sku) || fresh;
+        var at = new Date().toISOString();
+        rec.ebay_item_id = result.itemId;
+        rec.ebay_listing_url = 'https://www.ebay.com/itm/' + result.itemId;
+        rec.ebay_offer_status = result.status || 'ACTIVE';
+        rec.listed_at = at;
+        rec.published_at = at;
+        rec.published_price = round2(num(payload.price));
+        rec.l2 = rec.l2 || {};
+        rec.l2.sent = { at: at, by: who(role), payload: payload, ebay_item_id: result.itemId };
+        rec.l2.history = (rec.l2.history || []).concat([{ at: at, field: 'listed', from: '', to: 'item ' + result.itemId, by: who(role) }]);
+        writeRecord(dataDir, rec);
+        clearError(dataDir, sku);
+        if (typeof ctx.onListed === 'function') { try { ctx.onListed(rec); } catch (e) { /* learning rebuild must never undo a listing */ } }
+        finish({ ok: true, item_id: result.itemId, payload: payload });
+      } catch (e) { finish({ ok: false, status: 500, error: 'Listed on eBay (item ' + (result && result.itemId) + ') but saving failed: ' + e.message }); }
+    });
+  } catch (e) { finish({ ok: false, status: 500, error: String(e.message || e) }); }
+}
+
+/**
+ * ReviseFixedPriceItem body for "Send new price and offers to eBay?": the price and the auto-accept only.
+ * Never an auto-decline (no MinimumBestOfferPrice, no BestOfferDeclinePrice).
+ */
+function revisePriceXml(itemId, price, autoAccept) {
+  return '<?xml version="1.0" encoding="utf-8"?><ReviseFixedPriceItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><Item>'
+    + '<ItemID>' + xmlEsc(itemId) + '</ItemID>'
+    + '<StartPrice currencyID="USD">' + moneyText2(price) + '</StartPrice>'
+    + '<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>'
+    + (num(autoAccept) > 0 ? '<ListingDetails><BestOfferAutoAcceptPrice currencyID="USD">' + moneyText2(autoAccept) + '</BestOfferAutoAcceptPrice></ListingDetails>' : '')
+    + '</Item></ReviseFixedPriceItemRequest>';
 }
 
 // ───────────────────────── HTTP ─────────────────────────
@@ -978,16 +1166,36 @@ function counts(items) {
   return c;
 }
 
+/** The categories' specifics from eBay, saved on the record (l2.aspects), then blanks filled from facts only. */
+function checkSpecifics(record, items, role) {
+  record.l2 = record.l2 || {};
+  var catId = String(record.ebay_category_id || (record.listing || {}).category_id || '');
+  record.l2.aspects = { fetched_at: new Date().toISOString(), category_id: catId, items: items };
+  var reqNames = items.filter(function (a) { return a.required; }).map(function (a) { return a.name; });
+  if (reqNames.length) record.ebay_required_specifics = reqNames;      // the same field the old publish saves
+  var before = JSON.stringify((record.listing || {}).item_specifics || {});
+  var filled = fillSpecificsFromFacts(record);
+  if (filled.length) { logEdit(record, 'specifics', before === '{}' ? '' : '(some)', filled.join(', '), role); reopen(record, role); }
+  return filled;
+}
+
 /**
  * Handles /listings2 and /api/listings2*. Returns true when it answered the request.
- * ctx: { dataDir, role, readSettings(), sender?, page() }
+ * ctx: { dataDir, role, readSettings(), sender(payload, record, cb), priceSender(payload, record, cb),
+ *        lock(sku) -> release|null, withLock(sku, res, fn), onListed(record), answerKey(row),
+ *        fetchAspects(categoryId, cb(err, items)) }
  */
 function handleRequest(req, res, ctx) {
   var u = String(req.url || '').split('?')[0];
   var m;
   var dataDir = ctx.dataDir;
   var role = ctx.role === 'admin' ? 'admin' : 'staff';
-  function c2() { return { settings: ctx.readSettings ? ctx.readSettings() : {}, siblings: readAll(dataDir), sender: ctx.sender }; }
+  function c2(all) {
+    all = all || readAll(dataDir);
+    return { settings: ctx.readSettings ? ctx.readSettings() : {}, siblings: all, siblingIndex: makeSiblingIndex(all), lastErrors: readErrors(dataDir),
+      sender: ctx.sender, lock: ctx.lock, onListed: ctx.onListed };
+  }
+  function locked(sku, fn) { if (typeof ctx.withLock === 'function') ctx.withLock(sku, res, fn); else fn(); }
 
   if (req.method === 'GET' && (u === '/listings2' || u === '/listings2/')) {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -995,11 +1203,12 @@ function handleRequest(req, res, ctx) {
     return true;
   }
   if (req.method === 'GET' && u === '/api/listings2') {
-    var c = c2();
-    var items = readAll(dataDir).map(function (r) { return reviewRecord(r, c); });
+    var all = readAll(dataDir);
+    var c = c2(all);
+    var items = all.map(function (r) { return reviewRecord(r, c); });
     var l2s = readL2Settings(dataDir);
     var settings = ops.normalizeSettings(c.settings);
-    send(res, 200, { success: true, role: role, who: who(role), settings: { accept_pct: settings.best_offer_accept_pct, reese_can_list: l2s.reese_can_list }, counts: counts(items), items: items });
+    send(res, 200, { success: true, role: role, who: who(role), settings: { accept_pct: settings.best_offer_accept_pct, reese_can_list: l2s.reese_can_list, live_send: l2s.live_send }, counts: counts(items), items: items });
     return true;
   }
   if (req.method === 'GET' && (m = u.match(/^\/api\/listings2\/review\/([0-9A-Za-z_-]+)$/))) {
@@ -1014,24 +1223,56 @@ function handleRequest(req, res, ctx) {
       if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
       var cur = readL2Settings(dataDir);
       if (body.reese_can_list !== undefined) cur.reese_can_list = body.reese_can_list === true;
+      if (body.live_send !== undefined) cur.live_send = body.live_send === true;
       send(res, 200, { success: true, settings: writeL2Settings(dataDir, cur) });
     });
     return true;
   }
   if (req.method === 'POST' && (m = u.match(/^\/api\/listings2\/([0-9A-Za-z_-]+)\/send-price$/))) {
-    // spec 4.4 rule 6: a price edit on a live listing reaches eBay only when Kendall taps this
+    // spec 4.4 rule 6: a price edit on a live listing reaches eBay only when Kendall taps this. It is the only trigger.
+    var spSku = m[1];
     if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall can send price changes to eBay.' }); return true; }
-    var spRec = readRecord(dataDir, m[1]);
+    var spRec = readRecord(dataDir, spSku);
     if (!spRec || !spRec.ebay_item_id) { send(res, 404, { success: false, error: 'That listing is not live on eBay.' }); return true; }
-    if (typeof ctx.priceSender !== 'function') { send(res, 503, { success: false, error: 'Live sending to eBay is switched off for /listings2.' }); return true; }
+    if (!readL2Settings(dataDir).live_send) { send(res, 403, { success: false, error: 'Live sending to eBay is switched off for /listings2. Kendall turns it on in Tools.' }); return true; }
+    if (typeof ctx.priceSender !== 'function') { send(res, 503, { success: false, error: 'No eBay sender is connected.' }); return true; }
+    var spRelease = typeof ctx.lock === 'function' ? ctx.lock(spSku) : function () {};
+    if (!spRelease) { send(res, 409, { success: false, error: 'SKU ' + spSku + ' is being sent right now. Wait for it to finish.' }); return true; }
     var spPayload = buildPayload(spRec, c2());
-    ctx.priceSender(spPayload, spRec, function (err) {
-      if (err) { send(res, 502, { success: false, error: String(err.message || err) }); return; }
-      var fresh = readRecord(dataDir, m[1]);
-      fresh.l2 = fresh.l2 || {};
-      fresh.l2.sent = { at: new Date().toISOString(), by: who(role), payload: spPayload, ebay_item_id: fresh.ebay_item_id };
-      writeRecord(dataDir, fresh);
-      send(res, 200, { success: true });
+    try {
+      ctx.priceSender(spPayload, spRec, function (err, info) {
+        spRelease();
+        if (err) { setError(dataDir, spSku, String(err.message || err), 'price'); send(res, 502, { success: false, error: String(err.message || err), ebay_reason: String(err.message || err) }); return; }
+        var fresh = readRecord(dataDir, spSku) || spRec;
+        var at = new Date().toISOString();
+        fresh.l2 = fresh.l2 || {};
+        fresh.l2.sent = { at: at, by: who(role), payload: spPayload, ebay_item_id: fresh.ebay_item_id };
+        fresh.published_price = round2(num(spPayload.price));
+        fresh.l2.history = (fresh.l2.history || []).concat([{ at: at, field: 'sent price and offers', from: '', to: moneyText2(spPayload.price) + ' / auto-accept ' + moneyText2(spPayload.best_offer.auto_accept_price), by: who(role) }]);
+        writeRecord(dataDir, fresh);
+        clearError(dataDir, spSku);
+        send(res, 200, { success: true, warning: (info && info.warning) || '', review: reviewRecord(fresh, c2()) });
+      });
+    } catch (e) { spRelease(); send(res, 500, { success: false, error: String(e.message || e) }); }
+    return true;
+  }
+  if (req.method === 'POST' && (m = u.match(/^\/api\/listings2\/([0-9A-Za-z_-]+)\/specifics$/))) {
+    // "Check item specifics with eBay": fetch required + recommended names and allowed values for the category,
+    // then fill blanks from facts on the record only. Nothing is guessed.
+    var skuS = m[1];
+    locked(skuS, function () {
+      var recS = readRecord(dataDir, skuS);
+      if (!recS) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + skuS }); return; }
+      if (recS.ebay_item_id) { send(res, 409, { success: false, error: 'This item is already listed.' }); return; }
+      if (typeof ctx.fetchAspects !== 'function') { send(res, 503, { success: false, error: 'No eBay connection to read specifics from.' }); return; }
+      var catId = recS.ebay_category_id || (recS.listing && recS.listing.category_id);
+      if (!catId) { send(res, 409, { success: false, error: 'This item has no category yet.' }); return; }
+      ctx.fetchAspects(catId, function (err, items) {
+        if (err || !Array.isArray(items)) { send(res, 502, { success: false, error: String((err && err.message) || 'eBay did not return the specifics for this category.') }); return; }
+        var filled = checkSpecifics(recS, items, role);
+        writeRecord(dataDir, recS);
+        send(res, 200, { success: true, filled: filled, review: reviewRecord(recS, c2()) });
+      });
     });
     return true;
   }
@@ -1039,38 +1280,40 @@ function handleRequest(req, res, ctx) {
     var sku = m[1], kind = m[2];
     readBody(req, function (err, body) {
       if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
-      var ctxNow = c2();
       if (kind === 'preview' || kind === 'publish') {
         // Preview and Publish go through the same function. Preview sends nothing.
-        publish(dataDir, sku, role, { dryRun: kind === 'preview' || body.dry_run === true }, ctxNow, function (out) {
+        publish(dataDir, sku, role, { dryRun: kind === 'preview' || body.dry_run === true }, c2(), function (out) {
           if (!out.ok) { send(res, out.status || 400, { success: false, error: out.error, blocks: out.blocks, ebay_reason: out.ebay_reason, payload: out.payload }); return; }
           send(res, 200, { success: true, dry_run: !!out.dry_run, item_id: out.item_id, payload: out.payload });
         });
         return;
       }
-      var record = readRecord(dataDir, sku);
-      if (!record) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + sku }); return; }
-      var result;
-      if (kind === 'edit') {
-        var fields = body.fields && typeof body.fields === 'object' ? body.fields : (body.field ? (function () { var o = {}; o[body.field] = body.value; return o; })() : null);
-        if (!fields) { send(res, 400, { success: false, error: 'Nothing to change.' }); return; }
-        var keys = Object.keys(fields);
-        // check every field first so a refused edit changes nothing at all
-        for (var i = 0; i < keys.length; i++) {
-          if (ADMIN_ONLY_FIELDS.indexOf(keys[i]) >= 0 && role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall can change ' + (keys[i] === 'price' ? 'prices' : keys[i] === 'accept_pct' ? 'offers' : 'the actual package') + '.' }); return; }
+      locked(sku, function () {
+        var ctxNow = c2();
+        var record = readRecord(dataDir, sku);
+        if (!record) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + sku }); return; }
+        var result;
+        if (kind === 'edit') {
+          var fields = body.fields && typeof body.fields === 'object' ? body.fields : (body.field ? (function () { var o = {}; o[body.field] = body.value; return o; })() : null);
+          if (!fields) { send(res, 400, { success: false, error: 'Nothing to change.' }); return; }
+          var keys = Object.keys(fields);
+          // check every field first so a refused edit changes nothing at all
+          for (var i = 0; i < keys.length; i++) {
+            if (ADMIN_ONLY_FIELDS.indexOf(keys[i]) >= 0 && role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall can change ' + (keys[i] === 'price' ? 'prices' : keys[i] === 'accept_pct' ? 'offers' : 'the actual package') + '.' }); return; }
+          }
+          var working = JSON.parse(JSON.stringify(record));
+          result = { ok: true };
+          for (var j = 0; j < keys.length && result.ok; j++) result = applyEdit(working, keys[j], fields[keys[j]], role, { answerKey: ctx.answerKey, reason: body.reason });
+          if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error }); return; }
+          writeRecord(dataDir, working);
+          send(res, 200, { success: true, review: reviewRecord(working, ctxNow) });
+          return;
         }
-        var working = JSON.parse(JSON.stringify(record));
-        result = { ok: true };
-        for (var j = 0; j < keys.length && result.ok; j++) result = applyEdit(working, keys[j], fields[keys[j]], role);
+        result = applyAction(record, body.action, body, role, ctxNow);
         if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error }); return; }
-        writeRecord(dataDir, working);
-        send(res, 200, { success: true, review: reviewRecord(working, ctxNow) });
-        return;
-      }
-      result = applyAction(record, body.action, body, role, ctxNow);
-      if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error }); return; }
-      writeRecord(dataDir, record);
-      send(res, 200, { success: true, review: reviewRecord(record, ctxNow) });
+        writeRecord(dataDir, record);
+        send(res, 200, { success: true, review: reviewRecord(record, ctxNow) });
+      });
     });
     return true;
   }
@@ -1080,11 +1323,13 @@ function handleRequest(req, res, ctx) {
 module.exports = {
   CLOSING_LINE: CLOSING_LINE, POLICY: POLICY, STOCK_BOXES: STOCK_BOXES, STATUS: STATUS, STAGES: STAGES, CONDITIONS: CONDITIONS,
   packedWeight: packedWeight, bandForPackedOz: bandForPackedOz, pickBox: pickBox, effectivePackage: effectivePackage, parseBox: parseBox,
-  trustedSiblings: trustedSiblings, countMismatch: countMismatch, auditIsCurrent: auditIsCurrent, autoAcceptFor: autoAcceptFor, draftPrice: draftPrice, isAccessoryComp: isAccessoryComp, priceInfo: priceInfo,
+  makeSiblingIndex: makeSiblingIndex, fillSpecificsFromFacts: fillSpecificsFromFacts, aspectList: aspectList, checkSpecifics: checkSpecifics,
+  PRICE_CODES: PRICE_CODES, trustedSiblings: trustedSiblings, countMismatch: countMismatch, auditIsCurrent: auditIsCurrent,
+  autoAcceptFor: autoAcceptFor, draftPrice: draftPrice, isAccessoryComp: isAccessoryComp, priceInfo: priceInfo,
   lintDescription: lintDescription, includedLists: includedLists, specificsReport: specificsReport, specificsForPayload: specificsForPayload,
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,
-  buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml,
+  buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml, revisePriceXml: revisePriceXml,
   applyEdit: applyEdit, applyAction: applyAction, proposeChange: proposeChange, canList: canList, publish: publish,
   readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings,
-  handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
+  readErrors: readErrors, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
 };

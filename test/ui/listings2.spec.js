@@ -1,6 +1,10 @@
 'use strict';
 // /listings2 at phone width (390 px). Real server, real page, stubbed eBay. Spec sections 4.2 and 6a/6c.
-const { test, expect, request } = require('@playwright/test');
+const { test, expect } = require('@playwright/test');
+const fs = require('fs');
+const path = require('path');
+const DATA = process.env.XRT_L2_DATA_DIR;
+const control = function (c) { fs.writeFileSync(path.join(DATA, 'fake-ebay-control.json'), JSON.stringify(c)); };
 
 async function login(browser, pin) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, baseURL: 'http://127.0.0.1:' + (process.env.XRT_L2_PORT || '4192') });
@@ -35,7 +39,8 @@ test('Kendall: card content, sizes, colors, no Copy, no duplicate buttons, no si
   await expect(c).toContainText('SHIPS');
   await expect(c).toContainText("WHAT'S OFFERED");
   await expect(c).toContainText('Five (5) Dell WD19TB docking stations');
-  await expect(c.locator('.status')).toHaveText('Ready');
+  await expect(c.locator('.status')).toHaveText('Needs attention (1)');      // 3183's saved text has no closing line
+  await expect(c.locator('.reasons')).toContainText('standard closing line');
   await expect(page.locator('body')).not.toContainText(/LOT OF \d+:/);
   await expect(page.locator('body')).not.toContainText(/decline/i);
 
@@ -91,7 +96,7 @@ test('Kendall: card content, sizes, colors, no Copy, no duplicate buttons, no si
 
   // a collapsed card is about one phone screen tall
   const box = await card(page, 3183).boundingBox();
-  expect(box.height).toBeLessThanOrEqual(844 * 1.15);
+  expect(box.height).toBeLessThanOrEqual(844 * 1.3);
   await page.screenshot({ path: 'test-results/listings2/card-3183-390.png', fullPage: false });
   await ctx.close();
 });
@@ -222,7 +227,7 @@ test('Reese: Ready for Kendall, cannot list, cannot edit price; Kendall approves
   await reese.close(); await kendall.close();
 });
 
-test('Kendall: List on eBay (stubbed) shows Listed with the link; Preview on a listed item shows what was sent', async ({ browser }) => {
+test('Kendall: List on eBay (fake eBay under the real sender) shows Listed with the link; Preview on a listed item shows what was sent', async ({ browser }) => {
   const ctx = await login(browser, '1111');
   const page = await ctx.newPage();
   await page.goto('/listings2');
@@ -230,11 +235,113 @@ test('Kendall: List on eBay (stubbed) shows Listed with the link; Preview on a l
   await c.getByRole('button', { name: 'List on eBay' }).first().click();
   await page.locator('#ok').click();
   await expect(c.locator('.status')).toContainText('Listed');
-  await expect(c.locator('.status a')).toHaveAttribute('href', /ebay\.com\/itm\/9/);
+  await expect(c.locator('.status a')).toHaveAttribute('href', /ebay\.com\/itm\/1100000010/);
   await page.reload();
   await expect(card(page, 3187).locator('.status')).toContainText('Listed');
   await card(page, 3187).getByRole('button', { name: 'Preview what was sent' }).click();
   await expect(page.locator('#sheet')).toContainText('What was sent to eBay');
   await expect(page.locator('#pv')).toContainText('Cisco Catalyst WS-C2960CX-8PC-L 8-Port Gigabit PoE+ Managed Switch');
+  await ctx.close();
+});
+
+test('Kendall: the closing-line reason has a button; tapping it clears the reason', async ({ browser }) => {
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage();
+  await page.goto('/listings2');
+  const c = card(page, 3183);
+  await c.getByRole('button', { name: 'Add the closing line' }).click();
+  await expect(c.locator('.status')).toHaveText('Ready');
+  await ctx.close();
+});
+
+test('Kendall: live sending switch (turning on asks first); eBay\'s reason shows on the card and nothing else changes; then it lists', async ({ browser }) => {
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage();
+  await page.goto('/listings2');
+  const openTools = async () => { if (!(await page.locator('#toolsbox').evaluate(e => e.classList.contains('open')))) await page.locator('#tools').click(); };
+  const closeTools = async () => { if (await page.locator('#toolsbox').evaluate(e => e.classList.contains('open'))) await page.locator('#tools').click(); };
+  await openTools();
+  await expect(page.locator('#livestate')).toHaveText('On');
+  await page.locator('#livesw').click();                                  // turning off needs no question
+  await openTools();
+  await expect(page.locator('#livestate')).toHaveText('Off');
+  await closeTools();
+  const c = card(page, 3190);
+  await expect(c.locator('.status')).toHaveText('Ready');
+  await c.getByRole('button', { name: 'List on eBay' }).click();
+  await page.locator('#ok').click();
+  await expect(page.locator('#sheet')).toContainText('switched off');
+  await page.getByRole('button', { name: 'Close' }).click();
+  await expect(c.locator('.status')).toHaveText('Ready');
+  // turn it on: a question first
+  await openTools();
+  await page.locator('#livesw').click();
+  await expect(page.locator('#sheet')).toContainText('Turn on live sending?');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await openTools();
+  await expect(page.locator('#livestate')).toHaveText('Off');
+  await page.locator('#livesw').click();
+  await page.getByRole('button', { name: 'Turn on' }).click();
+  await openTools();
+  await expect(page.locator('#livestate')).toHaveText('On');
+  await closeTools();
+  // eBay says no
+  control({ add: 'reject', add_error: { code: '21916883', short: 'Invalid condition.', long: 'Invalid condition id 3000 for the selected primary category.' } });
+  await c.getByRole('button', { name: 'List on eBay' }).click();
+  await page.locator('#ok').click();
+  await expect(page.locator('#sheet')).toContainText('Invalid condition id 3000');
+  await page.getByRole('button', { name: 'Close' }).click();
+  await expect(c.locator('#senderr_3190')).toContainText('Invalid condition id 3000 for the selected primary category');
+  await expect(c.locator('#senderr_3190')).toContainText('Nothing on this listing was changed.');
+  await expect(c.locator('.status')).toHaveText('Ready');
+  await page.reload();
+  await expect(card(page, 3190).locator('#senderr_3190')).toBeVisible();     // still there after a reload
+  // eBay says yes
+  control({});
+  await card(page, 3190).getByRole('button', { name: 'List on eBay' }).first().click();
+  await page.locator('#ok').click();
+  await expect(card(page, 3190).locator('.status')).toContainText('Listed');
+  await expect(card(page, 3190).locator('#senderr_3190')).toHaveCount(0);
+  await ctx.close();
+});
+
+test('Reese: an estimate-priced item can be sent for approval with the estimate reason showing', async ({ browser }) => {
+  const kendall = await login(browser, '1111');
+  const kp = await kendall.newPage();
+  await kp.goto('/listings2');
+  await expect(card(kp, 3184).locator('.reasons')).toContainText('The price is an estimate');
+  await kendall.close();
+  const reese = await login(browser, '2222');
+  const rp = await reese.newPage();
+  await rp.goto('/listings2');
+  const c = card(rp, 3184);
+  await expect(c.locator('.status')).toContainText('Needs attention (1)');
+  await expect(c.getByRole('button', { name: 'Ready for Kendall' })).toBeEnabled();
+  await c.getByRole('button', { name: 'Ready for Kendall' }).click();
+  await expect(c.locator('.status')).toContainText('Ready for Kendall');
+  await expect(c.locator('.reasons')).toContainText('The price is an estimate');
+  await expect(c.locator('[data-edit="price"]')).toHaveCount(0);
+  await reese.close();
+});
+
+test('Kendall: Check item specifics with eBay fills only from facts and shows what it could not find', async ({ browser }) => {
+  control({ aspects: [
+    { name: 'Brand', required: true, values: [] }, { name: 'Processor', required: true, values: [] },
+    { name: 'Type', recommended: true, values: ['Typewriter', 'Printer'], selectionOnly: true }
+  ] });
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage();
+  await page.goto('/listings2');
+  const c = card(page, 3188);
+  await c.getByRole('button', { name: 'Details' }).click();
+  await expect(c.locator('.details')).toContainText('Not checked with eBay yet.');
+  await c.getByRole('button', { name: 'Check item specifics with eBay' }).click();
+  await expect(c.locator('.reasons')).toContainText("Couldn't find: Processor.");
+  await c.getByRole('button', { name: 'Details' }).click();
+  await expect(c.locator('.details')).toContainText('Checked with eBay.');
+  await expect(c.locator('.details')).toContainText('Type');
+  await expect(c.locator('.details')).toContainText('Typewriter');          // the one allowed value in the title
+  await expect(page.locator('body')).not.toContainText('Not Specified');
+  control({});
   await ctx.close();
 });

@@ -1452,7 +1452,7 @@ test('box selection overrides tier weight and box',  has('tier.finalLbs = Math.f
 test('package_length/width/height/selected_box saved to listing.json', has('package_length: boxPick ? boxPick.length : null,') && has('package_width: boxPick ? boxPick.width : null,') && has('package_height: boxPick ? boxPick.height : null,') && has('selected_box: boxPick ? boxPick.box_name : null,'));
 test('package_length/width/height/selected_box saved to meta.json',    (content.match(/package_length: boxPick \? boxPick\.length : null,/g) || []).length === 2 && (content.match(/selected_box: boxPick \? boxPick\.box_name : null/g) || []).length === 2);
 test('shipping_weight and package_dimensions saved to listing.json',   has('shipping_weight: (boxPick && tier) ? ((tier.rawLbs * 16) + tier.rawOz + boxPick.added_weight_oz) : null,') && has("package_dimensions: boxPick ? (boxPick.length + 'x' + boxPick.width + 'x' + boxPick.height) : null,"));
-test('Box badge shows the package publish sends', has('function effectivePackage(record){') && has('var pkg = effectivePackage(record);') && has("(eff.boxSize || '(set)')") && has("(eff.boxSize||'(set)')"));
+test('Box badge shows the package publish sends', has('function effectivePackage(record, packedOpts){') && has('var pkg = effectivePackage(record, { packedRule: !!opts.packedRule });') && has("(eff.boxSize || '(set)')") && has("(eff.boxSize||'(set)')"));
 
 // ── functional: selectBestBox itself, pure — no network, no eBay dependency ──
 (function(){
@@ -4074,7 +4074,7 @@ section('PACKAGE AUDIT AND SAVED BOX');
       meta: {}
     };
     var shown = box.pkg(stale);
-    test('the card box is the tier box publish sends, not the old intake label', shown.boxSize === '15x12x10' && shown.length === 15 && shown.width === 12 && shown.height === 10 && has('var pkg = effectivePackage(record);'));
+    test('the card box is the tier box publish sends, not the old intake label', shown.boxSize === '15x12x10' && shown.length === 15 && shown.width === 12 && shown.height === 10 && has('var pkg = effectivePackage(record, { packedRule: !!opts.packedRule });'));
     var manual = { manual_package: { lbs: 4, oz: 0, length: 12, width: 10, height: 8 }, shipping_tier: stale.shipping_tier, listing: { title: 'Packed', suggested_price: 40, custom_sku: '9', item_specifics: {} }, meta: {} };
     var manualShown = box.pkg(manual);
     test('a saved actual package is the box the card shows', manualShown.boxSize === '12x10x8' && manualShown.manual === true && manualShown.lbs === 4);
@@ -4860,11 +4860,11 @@ section('REVISE PACKAGE');
   var gaOver = pkg.planRow({ itemId: '8002', sku: '2574-C3', listingStatus: 'Active', weightLb: 7, length: 22, width: 13, height: 8, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID });
   test('7 lb on GA becomes FedEx and the weight stays', gaOver.mismatch === true && gaOver.after.policyId === pkg.FEDEX_ID && gaOver.after.weightLb === 7);
   var packedGa = pkg.planRow({ itemId: '8010', sku: '6lb', listingStatus: 'Active', weightLb: 7, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID }, { hasCard: true, scaleLbs: 6, scaleOz: 0, weightLb: 7 });
-  test('a 7 lb Ground Advantage listing notes when the scale weight was still 6 lb', packedGa.mismatch === true && packedGa.after.policyId === pkg.FEDEX_ID && /scale weight was 6 lb 0 oz/.test(packedGa.notes.join(' ')) && /6 lb or less/.test(packedGa.notes.join(' ')));
+  test('a 7 lb Ground Advantage listing is a mismatch, and the packed-weight rule agrees with a 6 lb scale weight (6 lb + 1 lb = 7 lb)', packedGa.mismatch === true && packedGa.after.policyId === pkg.FEDEX_ID && !/scale weight was/.test(packedGa.notes.join(' ')));
   var fifteen = pkg.planRow({ itemId: '8003', sku: '2144-D1', listingStatus: 'Active', weightLb: 15, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID });
-  var just = pkg.planRow({ itemId: '8004', sku: '3181', listingStatus: 'Active', weightLb: 15.1, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID });
+  var just = pkg.planRow({ itemId: '8004', sku: '3181', listingStatus: 'Active', weightLb: 20.1, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID });
   var ok = pkg.planRow({ itemId: '8005', sku: '4001', listingStatus: 'Active', weightLb: 4, policyName: 'GA 6lbs or less', policyId: pkg.GA_ID });
-  test('15 lb on Heavy is a mismatch, just over 15 lb on Heavy is not, and GA at 4 lb matches', fifteen.mismatch === true && fifteen.after.policyId === pkg.FEDEX_ID && just.mismatch === false && just.after.policyId === pkg.HEAVY_ID && ok.mismatch === false && ok.checked === false);
+  test('15 lb and just over 15 lb on Heavy are mismatches (Heavy is over 20 lb packed), just over 20 lb on Heavy is not, and GA at 4 lb matches', fifteen.mismatch === true && fifteen.after.policyId === pkg.FEDEX_ID && just.mismatch === false && just.after.policyId === pkg.HEAVY_ID && ok.mismatch === false && ok.checked === false);
   var blocked = pkg.planRow({ itemId: '8006', sku: '3099-B1', listingStatus: 'Active', weightLb: 2, policyName: 'Heavy Calculated', policyId: pkg.HEAVY_ID });
   var blocked2 = pkg.planRow({ itemId: '8007', sku: '3100-B1', listingStatus: 'Active', weightLb: 2, policyName: 'Heavy Calculated' });
   test('3099-B1 and 3100-B1 are blocked even when the policy is wrong', blocked.blocked === true && blocked.checked === false && blocked.mismatch === false && blocked2.blocked === true && pkg.validateSend(blocked).indexOf('3099-B1') >= 0);
