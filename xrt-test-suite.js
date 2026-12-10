@@ -2533,9 +2533,16 @@ section('SELLER OPS — server timers do not crash');
   };
   var crashed = null;
   var saved = false;
+  var offCalls = -1, onCalls = -1, offLogged = false;
   try {
     var app = require('./server');
-    app.weeklySellerOps();
+    var logged = []; var origLog = console.log; console.log = function(){ logged.push(Array.prototype.join.call(arguments, ' ')); };
+    app.weeklySellerOps();            // switch is OFF by default: not one call
+    console.log = origLog;
+    offCalls = calls.length; offLogged = logged.some(function(l){ return l.indexOf('weekly: skipped, switch off') >= 0; });
+    fs.writeFileSync(path.join(dir, 'seller-settings.json'), JSON.stringify({ auto_sync: true }));
+    app.weeklySellerOps();            // switch ON: it reads eBay
+    onCalls = calls.length;
     app.applyAutoAcceptAll(function(err){ saved = !err; });
   } catch(err){
     crashed = err;
@@ -2543,6 +2550,8 @@ section('SELLER OPS — server timers do not crash');
     https.request = origRequest;
   }
   test('weekly job and Settings save run against fake eBay', !crashed && saved && calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; }) && fs.existsSync(path.join(dir, 'offer-run.json')));
+  test('(round 4c) automatic sync switch OFF: the weekly run makes zero eBay calls and logs "skipped, switch off"', offCalls === 0 && offLogged);
+  test('(round 4c) automatic sync switch ON: the weekly run reads eBay', onCalls > 0);
   if(crashed) console.log('    crash: ' + crashed.message);
 })();
 

@@ -42,3 +42,12 @@ Existing tests changed on purpose (their old expectations were the removed behav
 | **Not changed:** the 6-hourly automatic auto-accept sync (`weeklySellerOps`) | none (automatic, no person to ask) | n/a, reported |
 | Single-listing: `/api/admin/set-return-policy` (one SKU, dry run by default), Update on eBay, Send price | old -> new sheet | n/a |
 | Creates new listings, not changes: List selected, relist poster | n/a | n/a |
+
+## Round 4c (same PR)
+
+- Old listings page `repairPhotos()`: duplicate `.then(r.json())` removed (it always showed "Could not repair photos"). Dry run first, then the "This will change N live eBay listings" confirm. Cancel or an empty dry run says "Nothing was sent." (test runs the page script with a fake fetch).
+- Return/payment profile on a shipping Update: Compare with eBay now reads `return_profile_id` and `payment_profile_id`. If what the revise would send differs from eBay's, the confirm sheet has its own "Return policy A -> B" / "Payment policy A -> B" line. If the return profile on eBay is not known, a shipping Update is refused ("Compare with eBay again").
+- Server-side confirms (409 with the count unless `confirmed:true`): Fix sealed "Approve all", `/api/repair-photos` (apply), `/api/photo-repair` (apply). Dry runs need no confirm.
+- Settings Save only reads eBay and asks for the count when the auto-accept percent, an item override, or the automatic sync switch (turning it on) changed. Other settings save with no eBay call.
+- **Automatic auto-accept sync** (Settings, admin, default OFF). Off: the 6-hourly and startup `weeklySellerOps` and the 15-minute deferred-offer retry make no eBay calls and log "skipped, switch off". Note `weeklySellerOps` also refreshed markdown drafts and the promoted report, so those pause while it is off. Turning it on needs the N confirm. Manual price changes and Update on eBay still send auto-accept as before.
+- Bug hunt fixes: 3099-B1/3100-B1 are now skipped by the auto-accept sync/plan, markdown plan/confirm/approve and `schedulePriceRevise`, and refused by the old publish (`createEbayListing`); unhandled rejections on the Settings, Markdown and /listings2 Update/Compare scripts; Cancel messages on the markdown and photo pages.

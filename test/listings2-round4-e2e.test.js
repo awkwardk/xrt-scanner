@@ -522,11 +522,16 @@ test('1000 listed and unlisted items: the page data stays fast', async function 
 test('the scripts on the old listings page, the markdown page and /listings2 all parse (a stray newline in a page string breaks every button)', async function (t) {
   const srv = await startServer({ policies: true, seed: function (d) { F.seedDataDir(d, [3185]); fs.writeFileSync(path.join(d, 'markdown-drafts.json'), JSON.stringify({ drafts: [{ id: 'md1', live: false, body: {} }] })); } });
   t.after(function () { srv.stop(); });
-  for (const url of ['/api/listings', '/markdown', '/listings2']) {
+  for (const url of ['/api/listings', '/markdown', '/listings2', '/settings', '/photo-check', '/condition-fix', '/revise-text', '/revise-package']) {
     const html = await (await fetch(srv.base + url, { headers: { Cookie: srv.adminCookie } })).text();
     const scripts = (html.match(/<script>[\s\S]*?<\/script>/g) || []).map(function (x) { return x.replace(/^<script>|<\/script>$/g, ''); });
-    assert.ok(scripts.length >= 1, url);
+    assert.ok(scripts.length >= 1 || /revise-/.test(url), url);
     scripts.forEach(function (sc) { assert.doesNotThrow(function () { new Function(sc); }, url + ' has a script that does not parse'); });
+    const srcs = (html.match(/<script src="([^"]+)"/g) || []).map(function (x) { return x.replace(/<script src="|"$/g, ''); });
+    for (const src of srcs) {
+      const js = await (await fetch(srv.base + src, { headers: { Cookie: srv.adminCookie } })).text();
+      assert.doesNotThrow(function () { new Function(js); }, src + ' does not parse');
+    }
   }
 });
 

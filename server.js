@@ -2105,7 +2105,10 @@ function markdownConfirmLines(draft){
   var pct = parseFloat((disc.discountBenefit || {}).percentageOffItem) || 0;
   var cached = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] });
   var settings = readSellerSettings();
-  return ids.map(function(itemId){
+  return ids.filter(function(itemId){
+    var it = (cached.items || []).filter(function(i){ return String(i.itemId) === String(itemId); })[0];
+    return !(it && ops.protectedItemSku(it.sku));
+  }).map(function(itemId){
     var item = (cached.items || []).filter(function(i){ return String(i.itemId) === String(itemId); })[0];
     if(!item) return 'This will change the live eBay listing for item ' + itemId + ': price (the current price is not cached, so the new price cannot be shown)';
     var oldP = Number(item.price) || 0;
@@ -2117,6 +2120,7 @@ function markdownConfirmLines(draft){
 }
 function schedulePriceRevise(record){
   if(!record || !record.ebay_item_id) return;
+  if(ops.protectedItemSku(record.sku) || ops.protectedItemSku(record.listing && record.listing.custom_sku)) return;
   withSellerClient(function(err, client){
     if(err) return;
     var settings = readSellerSettings();
@@ -2166,6 +2170,13 @@ function recordOfferRun(client, result, run, cb){
     var list = body && (body.promotions || []);
     save(ops.storeSaleEnd(list, Date.now()));
   });
+}
+// A settings Save only touches live listings when an auto-accept setting changed or the automatic sync is being turned on.
+function settingsLiveChange(body){
+  var cur = readSellerSettings();
+  var next = Object.assign({}, cur, body || {});
+  delete next.confirmed;
+  return { change: ops.liveSettingsChange(cur, next), next: next };
 }
 function bestOfferPreview(body, cb){
   var want = ops.normalizeSettings(Object.assign({}, readSellerSettings(), body.best_offer_accept_pct != null ? { best_offer_accept_pct: body.best_offer_accept_pct } : {}, body.floor_pct != null ? { floor_pct: body.floor_pct } : {}));
@@ -2249,6 +2260,7 @@ function applyAutoAcceptAll(cb){
   }));
 }
 function retryDeferredOffers(){
+  if(!autoSyncOn()){ return; }   // the same switch: this also sends auto-accept revises on its own
   var run = readJsonFile(OFFER_RUN_FILE, null);
   if(!run || !(run.waiting || []).length) return;
   var due = run.waiting.filter(function(row){ return !row.retryAfter || Date.parse(row.retryAfter) <= Date.now(); });
@@ -2310,7 +2322,10 @@ function safeJob(label, fn){
     catch(err){ console.log(label + ' — ' + (err && err.message ? err.message : err)); }
   };
 }
+function autoSyncOn(){ try { return readSellerSettings().auto_sync === true; } catch(e){ return false; } }
 function weeklySellerOps(){
+  // Admin switch on the Settings page, default OFF. Off means no eBay call at all from this timer or the startup run.
+  if(!autoSyncOn()){ console.log('[OFFER] weekly: skipped, switch off'); return; }
   withSellerClient(safeJob('[OFFER] weekly', function(err, client){
     if(err || !client) return;
     ops.pullActiveListings(client, safeJob('[OFFER] weekly', function(e2, items){
@@ -3733,6 +3748,13 @@ function applyApprovedConditionFixes(body, callback){
       callback(null, { revised: 0, failed: 0, results: [], note: 'Nothing ready to send.' });
       return;
     }
+    if(body.confirmed !== true){
+      conditionFixBusy = false;
+      var needs = new Error(ops.liveCountHeader(chosen.length) + '. Confirm first (send confirmed: true). Nothing was sent.');
+      needs.needsConfirm = true; needs.count = chosen.length;
+      callback(needs);
+      return;
+    }
     getEbayToken(function(tErr, token){
       if(tErr || !token){ conditionFixBusy = false; callback(new Error('eBay is not connected')); return; }
       var results = [];
@@ -4322,7 +4344,16 @@ function handleSellerOps(req, res){
         sendJSON(res, 403, { success:false, error:'Enter Kendall\'s PIN to repair photos.' });
         return;
       }
-      runPhotoRepair(body.apply !== false, function(result){ sendJSON(res, 200, result); });
+      var rpApply = body.apply !== false;
+      if(rpApply && body.confirmed !== true){
+        // dry run is local only; it counts the listings the real run would try
+        runPhotoRepair(false, function(dry){
+          var rpN = ((dry && dry.results) || []).filter(function(row){ return row.itemId && !row.missing; }).length;
+          sendJSON(res, 409, { success: false, needs_confirm: true, count: rpN, header: ops.liveCountHeader(rpN), error: ops.liveCountHeader(rpN) + '. Confirm first (send confirmed: true). Nothing was sent.' });
+        });
+        return;
+      }
+      runPhotoRepair(rpApply, function(result){ sendJSON(res, 200, result); });
     });
     return true;
   }
@@ -4481,6 +4512,12 @@ function handleSellerOps(req, res){
           sendJSON(res, 200, plan || { readOnly: true, wrote: false, dryRun: true, plan: [] });
           return;
         }
+        // Putting photos back changes live listings: needs the Yes that showed "This will change N live eBay listings".
+        if(body.confirmed !== true){
+          var prN = ((plan && plan.plan) || []).filter(function(row){ return row && row.wouldRevisePictures; }).length;
+          sendJSON(res, 409, { success: false, needs_confirm: true, count: prN, header: ops.liveCountHeader(prN), error: ops.liveCountHeader(prN) + '. Confirm first (send confirmed: true). Nothing was sent.' });
+          return;
+        }
         getEbayToken(function(tErr, token){
           if(tErr || !token){ sendJSON(res, 200, { success: false, error: 'eBay is not connected', plan: plan && plan.plan }); return; }
           applyNamedPhotoRepair((plan && plan.plan) || [], token, function(aErr, out){
@@ -4618,6 +4655,7 @@ function handleSellerOps(req, res){
       if(err || !body){ sendJSON(res, 400, { error: 'Bad request' }); return; }
       applyApprovedConditionFixes(body, function(aErr, result){
         if(aErr){
+          if(aErr.needsConfirm){ sendJSON(res, 409, { success: false, needs_confirm: true, count: aErr.count, header: ops.liveCountHeader(aErr.count), error: aErr.message, revised: 0, failed: 0, results: [] }); return; }
           var limited = /already running/.test(aErr.message);
           sendJSON(res, limited ? 429 : 200, { error: aErr.message, revised: 0, failed: 0, results: [] });
           return;
@@ -4674,10 +4712,11 @@ function handleSellerOps(req, res){
       if(err || !body){ sendJSON(res, 400, { success: false, error: 'Bad request' }); return; }
       // Saving settings starts an auto-accept update on every active listing, so it needs the Yes that showed "This will change N live
       // eBay listings" (the count from /api/best-offer/preview). Without it nothing is saved and nothing is sent.
-      if(body.confirmed !== true){ sendJSON(res, 409, { success: false, needs_confirm: true, error: 'Confirm first. Use the Save button on the Settings page, which shows how many live eBay listings this changes.' }); return; }
+      var lc3 = settingsLiveChange(body).change;
+      if((lc3.offer || lc3.syncOn) && body.confirmed !== true){ sendJSON(res, 409, { success: false, needs_confirm: true, error: 'Confirm first. Use the Save button on the Settings page, which shows how many live eBay listings this changes.' }); return; }
       delete body.confirmed;
-      var saved = writeSellerSettings(body);
-      applyAutoAcceptAll(function(){});
+      var saved = writeSellerSettings(Object.assign({}, readSellerSettings(), body));
+      if(lc3.offer) applyAutoAcceptAll(function(){});
       sendJSON(res, 200, { success: true, settings: saved });
     });
     return true;
@@ -4685,7 +4724,18 @@ function handleSellerOps(req, res){
   if(req.method === 'POST' && pathOnly === '/api/best-offer/preview'){
     // READ ONLY: the real active-listing list from eBay, and how many of them the auto-accept run would send a revise for.
     parseBody(req, function(err, body){
-      bestOfferPreview(body || {}, function(pv){ sendJSON(res, 200, pv); });
+      body = body || {};
+      var lc2 = settingsLiveChange(body).change;
+      // unrelated settings: no eBay call at all
+      if(!lc2.offer && !lc2.syncOn){ sendJSON(res, 200, { success: true, needs_confirm: false }); return; }
+      bestOfferPreview(body, function(pv){
+        if(pv.success){
+          pv.needs_confirm = true;
+          pv.why = (lc2.offer ? 'Auto-accept is set to ' + (body.best_offer_accept_pct != null ? body.best_offer_accept_pct : readSellerSettings().best_offer_accept_pct) + '% of each current price and will be sent to these listings.' : '')
+            + (lc2.syncOn ? ' The automatic sync runs every 6 hours and re-sends auto-accept for listings whose price changed.' : '');
+        }
+        sendJSON(res, 200, pv);
+      });
     });
     return true;
   }
@@ -4826,6 +4876,17 @@ function handleSellerOps(req, res){
       if(!draft){ sendJSON(res, 404, { success: false, error: 'That draft is not here.' }); return; }
       // The sale and its price changes only go live after a Yes that has seen every item, old price -> new price, and the auto-accept.
       if(body.confirmed !== true){ var mkL2 = markdownConfirmLines(draft); sendJSON(res, 409, { success: false, needs_confirm: true, count: mkL2.length, header: ops.liveCountHeader(mkL2.length), lines: mkL2, error: 'Confirm the price changes first.' }); return; }
+      // 3099-B1 and 3100-B1 never go into a sale, even from an older draft
+      (function(){
+        var disc0 = (((draft.body || {}).selectedInventoryDiscounts || [])[0]) || {};
+        var crit = disc0.inventoryCriterion || {};
+        var cache0 = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] }).items || [];
+        if(Array.isArray(crit.listingIds)) crit.listingIds = crit.listingIds.filter(function(id){
+          var it = cache0.filter(function(i){ return String(i.itemId) === String(id); })[0];
+          return !(it && ops.protectedItemSku(it.sku));
+        });
+      })();
+      if(!(((((draft.body || {}).selectedInventoryDiscounts || [])[0] || {}).inventoryCriterion || {}).listingIds || [1]).length){ sendJSON(res, 200, { success: false, error: 'Nothing left to put on sale.' }); return; }
       withSellerClient(function(e2, client){
         if(e2){ sendJSON(res, 200, { success: false, error: e2.message }); return; }
         ops.approveMarkdown(client, draft, Date.now(), function(e3, result){
@@ -6590,6 +6651,7 @@ const server = http.createServer(function(req, res) {
         dataDir: DATA_DIR, role: req.xrtRole, readSettings: readSellerSettings,
         sender: l2LiveSend, priceSender: l2LivePriceSend, updateSender: l2LiveUpdate, fetchLiveItem: l2FetchLiveItem, fetchAspects: l2FetchAspects,
         lock: lockListingSend, withLock: withListingLock, isProtected: l2Protected,
+        paymentPolicyId: function(){ var pol = readEbayPolicies(); return pol && pol.payment_id ? pol.payment_id : null; },
         onListed: function(){ try { recomputePricingRules(); } catch(e){ console.log('[PRICE] rules rebuild failed: ' + e.message); } },
         answerKey: appendAnswerKeyRow
       })) return;
@@ -12873,6 +12935,7 @@ function lockListingSend(sku){
   return function(){ if(released) return; released = true; if(LISTING_INFLIGHT[key] === stamp) delete LISTING_INFLIGHT[key]; };
 }
 function createEbayListing(sku, callback, scheduleTime){
+  if(l2Protected(sku)){ callback(new Error('SKU ' + sku + ' is protected and is never listed or changed.')); return; }
   var releaseSend = lockListingSend(sku);
   if(!releaseSend){ callback(new Error('SKU ' + sku + ' is being listed right now. Wait for it to finish.')); return; }
   var callbackInner = callback;
@@ -13830,7 +13893,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
 +'function saveWeight(sku){var lb=document.getElementById("wtlb_"+sku);var oz=document.getElementById("wtoz_"+sku);var msg=document.getElementById("wtmsg_"+sku);var L=lb?parseInt(lb.value,10):0;if(isNaN(L))L=0;var O=oz?parseFloat(oz.value):0;if(isNaN(O))O=0;if(L<0||O<0||(L===0&&O===0)){if(msg){msg.style.color="#c62828";msg.textContent="Enter lb and/or oz";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/set-weight",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:parseInt(sku,10),lbs:L,oz:O})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713 Packed: "+d.final_lbs+"lb "+d.final_oz+"oz | Box: "+d.box_size;}setTimeout(function(){location.reload();},1200);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function applyPkgLabels(sku,d){var sp=document.getElementById("ship_"+sku);if(sp&&d.shipping_policy){sp.textContent=d.shipping_policy;if(d.manual){var mk=document.createElement("span");mk.style.color="#2e7d32";mk.style.fontWeight="bold";mk.textContent=" (actual pkg)";sp.appendChild(mk);}}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions){dm.textContent=d.box_dimensions;}var pk=document.getElementById("mppkg_"+sku);if(pk){if(d.manual){pk.innerHTML="&#128230; Actual Pkg: "+d.pkg_label;pk.style.display="";}else{pk.style.display="none";}}}function rebox(sku){var msg=document.getElementById("reboxmsg_"+sku);if(msg){msg.style.color="#555";msg.textContent="Checking the item size...";}fetch("/api/listings/"+sku+"/recalculate-box",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(!d||d.success!==true){if(msg){msg.style.color=(d&&d.kept==="manual")?"#2e7d32":"#c62828";msg.textContent=(d&&(d.message||d.error))||"Could not recalculate";}return;}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions)dm.textContent=d.box_dimensions;var bp=document.getElementById("boxpath_"+sku);if(bp)bp.textContent="Pick: "+(d.box_pick_label||"");var wt=document.getElementById("wt_"+sku);if(wt&&d.box_dimensions){var tx=wt.textContent||"";var bar=tx.lastIndexOf("|");if(bar>=0)wt.textContent=tx.slice(0,bar+1)+" "+d.box_dimensions;}var ent=document.getElementById("enteredline_"+sku);if(ent&&d.box_dimensions){var et=ent.textContent||"";et=et.replace(/Box used: [^|]*/, "Box used: "+d.box_dimensions+" ");et=et.replace(/\s*\|\s*Pick:.*$/, "");if(d.box_pick_label)et=et.replace(/\s+$/,"")+" | Pick: "+d.box_pick_label;ent.textContent=et;}var warn=document.getElementById("boxwarn_"+sku);if(warn)warn.style.display="none";if(msg){msg.style.color="#2e7d32";msg.textContent="Box updated. Nothing was sent to eBay.";}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}function savePackage(sku){var g=function(id){var e=document.getElementById(id+"_"+sku);return e?e.value:"";};var msg=document.getElementById("mpmsg_"+sku);var body={sku:parseInt(sku,10),lbs:g("mplb"),oz:g("mpoz"),length:g("mpl"),width:g("mpw"),height:g("mph")};var neg=["lbs","oz","length","width","height"].some(function(k){var v=parseFloat(body[k]);return !isNaN(v)&&v<0;});if(neg){if(msg){msg.style.color="#c62828";msg.textContent="Values must be positive";}return;}if(msg){msg.style.color="#555";msg.textContent="Saving...";}enqueuePkg(sku,function(finish){fetch("/api/set-package",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(res){var d=res.d||{};if(res.ok&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent=d.manual_package?"\\u2713 Saved":"Cleared - automatic padding restored";}applyPkgLabels(sku,d);setTimeout(function(){location.reload();},1000);}else{if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"Save failed";}}finish();}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}finish();});});}'
     +'function clearPackage(sku){["mplb","mpoz","mpl","mpw","mph"].forEach(function(p){var e=document.getElementById(p+"_"+sku);if(e)e.value="";});savePackage(sku);}'
-    +'function repairPhotos(){var pin=prompt("Kendall PIN. This uploads stored photos onto recent eBay listings. It does not change price or title.");if(!pin)return;fetch("/api/repair-photos",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,apply:false})}).then(function(r){return r.json();}).then(function(pv){var n=(pv.results||[]).filter(function(row){return row.itemId&&!row.missing;}).length;if(!n){alert(pv.error||"No listings need photos put back. Nothing was sent.");return null;}if(!confirm("This will change "+n+" live eBay listing"+(n===1?"":"s")+"\\n\\nStored photos are uploaded onto each one. Price and title are not changed. Continue?"))return null;return fetch("/api/repair-photos",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,apply:true})});}).then(function(r){return r?r.json():null;}).then(function(r){return r.json();}).then(function(d){var lines=(d.results||[]).map(function(row){return "SKU "+row.sku+": "+(row.photosOnDisk?row.photosOnDisk.length:0)+" on disk, uploaded "+(row.uploaded||0)+", "+(row.revised?"revised":(row.error||row.note||"not revised"));});alert(lines.join("\\n")||d.error||"Done");}).catch(function(){alert("Could not repair photos");});}'
+    +'function repairPhotos(){var pin=prompt("Kendall PIN. This uploads stored photos onto recent eBay listings. It does not change price or title.");if(!pin)return;var post=function(apply){return fetch("/api/repair-photos",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,apply:apply,confirmed:apply})}).then(function(r){return r.json();});};post(false).then(function(pv){if(pv&&pv.success===false){alert(pv.error||"Not allowed. Nothing was sent.");return;}var n=((pv&&pv.results)||[]).filter(function(row){return row.itemId&&!row.missing;}).length;if(!n){alert("No listings need photos put back. Nothing was sent.");return;}if(!confirm("This will change "+n+" live eBay listing"+(n===1?"":"s")+"\\n\\nStored photos are uploaded onto each one. Price and title are not changed. Continue?")){alert("Nothing was sent.");return;}return post(true).then(function(d){var lines=((d&&d.results)||[]).map(function(row){return "SKU "+row.sku+": "+(row.photosOnDisk?row.photosOnDisk.length:0)+" on disk, uploaded "+(row.uploaded||0)+", "+(row.revised?"revised":(row.error||row.note||"not revised"));});alert(lines.join("\\n")||(d&&d.error)||"Done");});}).catch(function(){alert("Could not repair photos");});}'
     +'function saveOfferPct(sku){var el=document.getElementById("bopct_"+sku);if(!el)return;var raw=String(el.value||"").trim();var body={best_offer_pct:raw===""?null:parseFloat(raw)};fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){el.style.borderColor=(d&&d.success)?"#2e7d32":"#c62828";}).catch(function(){el.style.borderColor="#c62828";});}'
     +'function showPriceNote(sku,d){var n=document.getElementById("pricenote_"+sku);if(!n)return;n.style.display="";if(d.on_ebay_price!=null)n.dataset.oldprice=d.on_ebay_price;n.dataset.accept=d.new_accept!=null?d.new_accept:"";}'
     +'function sendPriceToEbay(sku){var n=document.getElementById("pricenote_"+sku);var span=document.getElementById("sug_"+sku);var m=document.getElementById("pricenotemsg_"+sku);if(!n||!span)return;var np=parseFloat(span.textContent)||0;var op=parseFloat(n.dataset.oldprice);var acc=parseFloat(n.dataset.accept);var text="This will change the live eBay listing for SKU "+sku+": Price "+(isNaN(op)?"(unknown)":"$"+op.toFixed(2))+" -> $"+np.toFixed(2)+", auto-accept "+(isNaN(acc)?"left off":"$"+acc.toFixed(2))+".\\n\\nSend it to eBay?";if(!confirm(text))return;if(m)m.textContent="Sending...";fetch("/api/listings/"+sku+"/send-price",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:true})}).then(function(r){return r.json();}).then(function(d){if(d.success){n.style.display="none";if(d.warning)alert(d.warning);}else if(m){m.textContent=d.error||"eBay did not take it";}}).catch(function(){if(m)m.textContent="Network error";});}'

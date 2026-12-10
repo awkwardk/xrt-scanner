@@ -1030,8 +1030,18 @@ function liveChanges(record, ctx) {
     if (pl.length) add('package', 'Weight and box', oldW + ', ' + oldBox, newW + ', ' + newBox, pl);
   }
   if (b.shipping_policy_id && cur.shipping_policy_id && String(b.shipping_policy_id) !== String(cur.shipping_policy_id)) add('shipping', 'Shipping policy', b.shipping_policy_name || b.shipping_policy_id, cur.shipping_policy_name || cur.shipping_policy_id);
+  // A shipping change is sent with the return and payment profiles too (eBay replaces the whole block). If what the revise
+  // would send differs from what the listing has on eBay now, that is its own line, so the Yes covers it.
+  if (ch.some(function (c) { return c.field === 'shipping'; })) {
+    if (b.return_profile_id && cur.return_profile_id && String(b.return_profile_id) !== String(cur.return_profile_id)) add('return_policy', 'Return policy', returnLabel(b.return_profile_id), returnLabel(cur.return_profile_id));
+    var payNow = ctx && ctx.paymentPolicyId;
+    if (b.payment_profile_id && payNow && String(b.payment_profile_id) !== String(payNow)) add('payment_policy', 'Payment policy', String(b.payment_profile_id), String(payNow));
+  }
   return { baseline: base.kind, baseline_at: base.at, changes: ch };
 }
+function returnLabel(id) { id = String(id); return id === cond.RETURN_PROFILE_NO_RETURNS ? 'No returns (As Is)' : id === cond.RETURN_PROFILE_30_DAY ? 'Free 30 day returns' : id; }
+/** The return profile the listing has on eBay must be known before a shipping revise (it is sent with it). */
+function profilesUnknown(base) { return !base || !base.p || !base.p.return_profile_id; }
 /**
  * After Update on eBay: the new baseline is the OLD baseline with only the fields that revise actually sent replaced by their
  * sent values. Everything else keeps what we knew about eBay, so a real difference in an unsent field is never hidden.
@@ -1051,7 +1061,7 @@ function applySentFields(base, sentView, fields) {
   if (has('specifics')) b.specifics = c.specifics;
   if (has('photos')) { if (snap) b.photos_count = (c.photos || []).length; else b.photos = c.photos; }
   if (has('package')) { b.package = c.package ? Object.assign({}, c.package, { packed_oz: num(c.package.weight_lbs) * 16 + num(c.package.weight_oz) }) : c.package; }
-  if (has('shipping')) { b.shipping_policy_id = c.shipping_policy_id; b.shipping_policy_name = c.shipping_policy_name; b.return_profile_id = c.return_profile_id; }
+  if (has('shipping')) { b.shipping_policy_id = c.shipping_policy_id; b.shipping_policy_name = c.shipping_policy_name; b.return_profile_id = c.return_profile_id; if (c.payment_profile_id) b.payment_profile_id = c.payment_profile_id; }
   return b;
 }
 /** The confirmation lines, worded exactly as the sheet shows them. */
@@ -1136,6 +1146,8 @@ function snapshotFromGetItemXml(xml) {
   }
   var prof = tag(item, 'SellerShippingProfile'); var pid = prof ? tag(prof, 'ShippingProfileID') : null;
   if (pid) { snap.shipping_policy_id = pid; snap.shipping_policy_name = pid === POLICY.GA.id ? POLICY.GA.name : pid === POLICY.FEDEX.id ? POLICY.FEDEX.name : pid === POLICY.HEAVY.id ? POLICY.HEAVY.name : pid; }
+  var rprof = tag(item, 'SellerReturnProfile'); var rid = rprof ? tag(rprof, 'ReturnProfileID') : null; if (rid) snap.return_profile_id = rid;
+  var pprof = tag(item, 'SellerPaymentProfile'); var payid = pprof ? tag(pprof, 'PaymentProfileID') : null; if (payid) snap.payment_profile_id = payid;
   var acc = tag(item, 'BestOfferAutoAcceptPrice');
   snap.best_offer = { enabled: tag(item, 'BestOfferEnabled') === 'true', auto_accept_price: acc != null ? round2(num(acc)) : null };
   return snap;
@@ -1626,7 +1638,7 @@ function handleRequest(req, res, ctx) {
   var role = ctx.role === 'admin' ? 'admin' : 'staff';
   function c2(all) {
     all = all || readAll(dataDir);
-    return { settings: ctx.readSettings ? ctx.readSettings() : {}, siblings: all, siblingIndex: makeSiblingIndex(all), lastErrors: readErrors(dataDir),
+    return { paymentPolicyId: typeof ctx.paymentPolicyId === 'function' ? ctx.paymentPolicyId() : null, settings: ctx.readSettings ? ctx.readSettings() : {}, siblings: all, siblingIndex: makeSiblingIndex(all), lastErrors: readErrors(dataDir),
       sender: ctx.sender, lock: ctx.lock, onListed: ctx.onListed };
   }
   function locked(sku, fn) { if (typeof ctx.withLock === 'function') ctx.withLock(sku, res, fn); else fn(); }
@@ -1749,6 +1761,9 @@ function handleRequest(req, res, ctx) {
       if (!lcU.baseline) { send(res, 409, { success: false, error: 'Not compared with eBay yet. Tap Compare with eBay first, so the app knows what is live.' }); return; }
       if (!lcU.changes.length) { send(res, 409, { success: false, error: 'Nothing differs from the eBay listing.' }); return; }
       var lines = updateLines(recU, lcU.changes);
+      if (lcU.changes.some(function (c) { return c.field === 'shipping'; }) && profilesUnknown(baselineOf(recU))) {
+        send(res, 409, { success: false, error: 'Not sent. The return policy this listing has on eBay is not known yet. Tap Compare with eBay again, then try Update on eBay.' }); return;
+      }
       if (body.confirm !== true) { send(res, 200, { success: true, sent: false, lines: lines, changes: lcU.changes }); return; }   // the question, nothing sent
       var wantFields = lcU.changes.map(function (c) { return c.field; }).sort().join(',');
       var gotFields = (Array.isArray(body.fields) ? body.fields.slice() : []).sort().join(',');
@@ -1758,6 +1773,7 @@ function handleRequest(req, res, ctx) {
       var relU = typeof ctx.lock === 'function' ? ctx.lock(skuU) : function () {};
       if (!relU) { send(res, 409, { success: false, error: 'SKU ' + skuU + ' is being sent right now. Wait for it to finish.' }); return; }
       var payloadU = buildPayload(recU, ctxU);
+      if (ctxU.paymentPolicyId) payloadU.payment_profile_id = ctxU.paymentPolicyId;
       var fieldsU = lcU.changes.map(function (c) { return c.field; });
       try {
         ctx.updateSender(payloadU, recU, fieldsU, function (e2, info) {
@@ -1844,7 +1860,7 @@ module.exports = {
   CLOSING_LINE: CLOSING_LINE, POLICY: POLICY, STOCK_BOXES: STOCK_BOXES, STATUS: STATUS, STAGES: STAGES, CONDITIONS: CONDITIONS,
   packedWeight: packedWeight, bandForPackedOz: bandForPackedOz, pickBox: pickBox, effectivePackage: effectivePackage, parseBox: parseBox,
   makeSiblingIndex: makeSiblingIndex, fillSpecificsFromFacts: fillSpecificsFromFacts, aspectList: aspectList, checkSpecifics: checkSpecifics,
-  PRICE_CODES: PRICE_CODES, normalizeListItem: normalizeListItem, normalizeList: normalizeList, descriptionWithIncluded: descriptionWithIncluded, specificsRows: specificsRows, lotSizeSpecific: lotSizeSpecific, validateSpecificsEdit: validateSpecificsEdit, liveChanges: liveChanges, applySentFields: applySentFields, baselineOf: baselineOf, updateLines: updateLines, reviseItemXml: reviseItemXml, reviseRefusal: reviseRefusal, snapshotFromGetItemXml: snapshotFromGetItemXml, hashText: hashText, shortText: shortText, trustedSiblings: trustedSiblings, countMismatch: countMismatch, auditIsCurrent: auditIsCurrent,
+  PRICE_CODES: PRICE_CODES, normalizeListItem: normalizeListItem, normalizeList: normalizeList, descriptionWithIncluded: descriptionWithIncluded, specificsRows: specificsRows, lotSizeSpecific: lotSizeSpecific, validateSpecificsEdit: validateSpecificsEdit, liveChanges: liveChanges, returnLabel: returnLabel, applySentFields: applySentFields, baselineOf: baselineOf, updateLines: updateLines, reviseItemXml: reviseItemXml, reviseRefusal: reviseRefusal, snapshotFromGetItemXml: snapshotFromGetItemXml, hashText: hashText, shortText: shortText, trustedSiblings: trustedSiblings, countMismatch: countMismatch, auditIsCurrent: auditIsCurrent,
   PLACEHOLDER_RE: PLACEHOLDER_RE, autoAcceptFor: autoAcceptFor, draftPrice: draftPrice, isAccessoryComp: isAccessoryComp, priceInfo: priceInfo,
   lintDescription: lintDescription, includedLists: includedLists, specificsReport: specificsReport, specificsForPayload: specificsForPayload,
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,

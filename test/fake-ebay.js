@@ -63,6 +63,8 @@ function parseFields(body) {
   const pk = tagOf(item, 'ShippingPackageDetails');
   if (pk) o.package = { major: tagOf(pk, 'WeightMajor'), minor: tagOf(pk, 'WeightMinor'), length: tagOf(pk, 'PackageLength'), width: tagOf(pk, 'PackageWidth'), depth: tagOf(pk, 'PackageDepth') };
   const sh = tagOf(item, 'SellerShippingProfile'); if (sh) o.shipping_profile = tagOf(sh, 'ShippingProfileID');
+  const rp = tagOf(item, 'SellerReturnProfile'); if (rp) o.return_profile = tagOf(rp, 'ReturnProfileID');
+  const pp = tagOf(item, 'SellerPaymentProfile'); if (pp) o.payment_profile = tagOf(pp, 'PaymentProfileID');
   return o;
 }
 function liveItemXml(id, it) {
@@ -74,7 +76,7 @@ function liveItemXml(id, it) {
     + '<PrimaryCategory><CategoryID>' + (it.category || '') + '</CategoryID></PrimaryCategory>'
     + '<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>' + (it.accept ? '<ListingDetails><BestOfferAutoAcceptPrice currencyID="USD">' + it.accept + '</BestOfferAutoAcceptPrice></ListingDetails>' : '')
     + (specs ? '<ItemSpecifics>' + specs + '</ItemSpecifics>' : '') + '<PictureDetails>' + (it.pictures || []).map(function (u) { return '<PictureURL>' + u + '</PictureURL>'; }).join('') + '</PictureDetails>'
-    + pk + (it.shipping_profile ? '<SellerProfiles><SellerShippingProfile><ShippingProfileID>' + it.shipping_profile + '</ShippingProfileID></SellerShippingProfile></SellerProfiles>' : '') + '</Item>';
+    + pk + (it.shipping_profile ? '<SellerProfiles><SellerShippingProfile><ShippingProfileID>' + it.shipping_profile + '</ShippingProfileID></SellerShippingProfile>' + (it.return_profile ? '<SellerReturnProfile><ReturnProfileID>' + it.return_profile + '</ReturnProfileID></SellerReturnProfile>' : '') + (it.payment_profile ? '<SellerPaymentProfile><PaymentProfileID>' + it.payment_profile + '</PaymentProfileID></SellerPaymentProfile>' : '') + '</SellerProfiles>' : '') + '</Item>';
 }
 
 function reply(opts, body) {

@@ -512,8 +512,12 @@ var CLIENT = String(function () {
           if (!r.success) { sheet('<h3>eBay did not take it</h3><div class="err" id="updmsg">' + esc(r.ebay_reason || r.error) + '</div><div class="small">Nothing else on the listing was changed.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; load(); return; }
           if (r.warning) { sheet('<h3>Sent</h3><div class="err" id="updmsg">' + esc(r.warning) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; } else closeSheet();
           load();
+        }).catch(function () {
+          sheet('<h3>No answer</h3><div class="err" id="updmsg">The app did not get an answer, so it cannot say whether eBay took the change. Tap Compare with eBay to check before trying again.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
         });
       };
+    }).catch(function () {
+      sheet('<h3>Update on eBay</h3><div class="err" id="updmsg">Could not reach the server. Nothing was sent.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
     });
   }
   function compareWithEbay(sku, btn) {
@@ -521,6 +525,8 @@ var CLIENT = String(function () {
     api('POST', '/api/listings2/' + sku + '/compare', {}).then(function (d) {
       if (!d.success) { sheet('<h3>Compare with eBay</h3><div class="err" id="cmpmsg">' + esc(d.ebay_reason || d.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
       load();
+    }).catch(function () {
+      sheet('<h3>Compare with eBay</h3><div class="err" id="cmpmsg">Could not reach the server. Nothing was changed.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
     });
   }
   // On a listed item the one-tap buttons only change the app, but they still say so first.

@@ -17,11 +17,19 @@
     {
       "id": "settings-save",
       "page": "/settings",
-      "prepare": { "routes": [{ "url": "**/api/best-offer/preview", "method": "POST", "json": { "success": true, "count": 5, "header": "This will change 5 live eBay listings" } }] },
-      "acceptConfirm": "This will change 5 live eBay listings",
             "selector": "#settingsForm button[type='submit']",
       "name": "Save settings",
       "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } }
+    },
+    {
+      "id": "settings-save-offer-change",
+      "page": "/settings",
+      "name": "Save settings with a new auto-accept percent",
+      "prepare": { "routes": [{ "url": "**/api/best-offer/preview", "method": "POST", "json": { "success": true, "needs_confirm": true, "count": 5, "header": "This will change 5 live eBay listings", "why": "Auto-accept changes." } }] },
+      "acceptConfirm": "This will change 5 live eBay listings",
+      "steps": [
+        { "fill": [{ "selector": "#settingsForm input[name='best_offer_accept_pct']", "value": "71" }], "selector": "#settingsForm button[type='submit']", "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } } }
+      ]
     },
     {
       "id": "settings-add-tier",
@@ -33,8 +41,6 @@
     {
       "id": "settings-remove-tier",
       "page": "/settings",
-      "prepare": { "routes": [{ "url": "**/api/best-offer/preview", "method": "POST", "json": { "success": true, "count": 5, "header": "This will change 5 live eBay listings" } }] },
-      "acceptConfirm": "This will change 5 live eBay listings",
             "name": "Remove",
       "shot": "settings-remove-after",
       "shotScroll": "Markdown tiers",
