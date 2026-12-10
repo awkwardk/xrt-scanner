@@ -6,7 +6,8 @@
 //   FAKE_EBAY_LOG      file that receives one JSON line per call (call name, path, body with no credentials)
 //   FAKE_EBAY_CONTROL  JSON file read on every call to steer replies:
 //     { add: 'ok' | 'reject', add_error: {code, short, long}, add_401_once: bool, revise_item: 'ok' | 'fail',
-//       revise_fixed: 'ok' | 'fail', unsupported_offer: bool (AddItem / ReviseFixedPriceItem refuse a BestOfferAutoAcceptPrice), aspects: [...], policies_missing_payment: bool }
+//       delay_ms: hold AddItem/Revise answers this long (to test the one-send-per-SKU lock),
+//       revise_fixed: 'ok' | 'fail', revise_refuse_field: 'title' | 'specifics' | ... (a revise that touches that field is refused with a plain eBay-style reason), unsupported_offer: bool (AddItem / ReviseFixedPriceItem refuse a BestOfferAutoAcceptPrice), aspects: [...], policies_missing_payment: bool }
 const fs = require('fs');
 const https = require('https');
 const { EventEmitter } = require('events');
@@ -16,6 +17,7 @@ const CONTROL = process.env.FAKE_EBAY_CONTROL || '';
 let itemCounter = 0;
 let imageCounter = 0;
 let sent401 = false;
+const LIVE = {};   // ItemID -> what the fake eBay currently has for that listing (AddItem creates it, ReviseFixedPriceItem changes it)
 
 function ctl() { try { return JSON.parse(fs.readFileSync(CONTROL, 'utf8')); } catch (e) { return {}; } }
 function log(row) { if (LOG) { try { fs.appendFileSync(LOG, JSON.stringify(row) + '\n'); } catch (e) { /* ignore */ } } }
@@ -35,6 +37,48 @@ function errXml(e) {
 }
 function scrub(body) { return String(body || '').replace(/<eBayAuthToken>[^<]*<\/eBayAuthToken>/g, '<eBayAuthToken>[removed]</eBayAuthToken>'); }
 
+
+function tagOf(src, t) { const m = String(src).match(new RegExp('<' + t + '(?: [^>]*)?>([\\s\\S]*?)</' + t + '>')); return m ? m[1] : null; }
+function unx(t) { return String(t == null ? '' : t).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&'); }
+function escx(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+/** The parts of an AddItem / Revise body the fake keeps. Only fields that are present are returned. */
+function parseFields(body) {
+  const o = {};
+  const item = tagOf(body, 'Item') || body;
+  const t = tagOf(item, 'Title'); if (t != null) o.title = unx(t);
+  const d = tagOf(item, 'Description'); if (d != null) o.description = unx(d);
+  const sp = tagOf(item, 'StartPrice'); if (sp != null) o.price = sp;
+  const q = tagOf(item, 'Quantity'); if (q != null) o.quantity = q;
+  const cid = tagOf(item, 'ConditionID'); if (cid != null) o.condition_id = cid;
+  const cd = tagOf(item, 'ConditionDescription'); if (cd != null) o.condition_text = unx(cd);
+  const cat = tagOf(item, 'CategoryID'); if (cat != null) o.category = cat;
+  const acc = tagOf(item, 'BestOfferAutoAcceptPrice'); if (acc != null) o.accept = acc;
+  if (/<ItemSpecifics>/.test(item)) {
+    o.specifics = {};
+    (item.match(/<NameValueList>[\s\S]*?<\/NameValueList>/g) || []).forEach(function (nv) {
+      o.specifics[unx(tagOf(nv, 'Name'))] = (nv.match(/<Value>[\s\S]*?<\/Value>/g) || []).map(function (v) { return unx(v.replace(/<\/?Value>/g, '')); });
+    });
+  }
+  if (/<PictureDetails>/.test(item)) o.pictures = (item.match(/<PictureURL>([^<]+)<\/PictureURL>/g) || []).map(function (u) { return u.replace(/<\/?PictureURL>/g, ''); });
+  const pk = tagOf(item, 'ShippingPackageDetails');
+  if (pk) o.package = { major: tagOf(pk, 'WeightMajor'), minor: tagOf(pk, 'WeightMinor'), length: tagOf(pk, 'PackageLength'), width: tagOf(pk, 'PackageWidth'), depth: tagOf(pk, 'PackageDepth') };
+  const sh = tagOf(item, 'SellerShippingProfile'); if (sh) o.shipping_profile = tagOf(sh, 'ShippingProfileID');
+  const rp = tagOf(item, 'SellerReturnProfile'); if (rp) o.return_profile = tagOf(rp, 'ReturnProfileID');
+  const pp = tagOf(item, 'SellerPaymentProfile'); if (pp) o.payment_profile = tagOf(pp, 'PaymentProfileID');
+  return o;
+}
+function liveItemXml(id, it) {
+  const specs = Object.keys(it.specifics || {}).map(function (k) { return '<NameValueList><Name>' + escx(k) + '</Name>' + it.specifics[k].map(function (v) { return '<Value>' + escx(v) + '</Value>'; }).join('') + '</NameValueList>'; }).join('');
+  const pk = it.package ? '<ShippingPackageDetails><WeightMajor unit="lbs">' + it.package.major + '</WeightMajor><WeightMinor unit="oz">' + it.package.minor + '</WeightMinor>' + (it.package.length ? '<PackageLength unit="inches">' + it.package.length + '</PackageLength><PackageWidth unit="inches">' + it.package.width + '</PackageWidth><PackageDepth unit="inches">' + it.package.depth + '</PackageDepth>' : '') + '</ShippingPackageDetails>' : '';
+  return '<Item><ItemID>' + id + '</ItemID><Title>' + escx(it.title) + '</Title><Description><![CDATA[' + (it.description || '') + ']]></Description>'
+    + '<SellingStatus><CurrentPrice currencyID="USD">' + it.price + '</CurrentPrice><QuantitySold>0</QuantitySold></SellingStatus><Quantity>' + it.quantity + '</Quantity>'
+    + '<ConditionID>' + it.condition_id + '</ConditionID><ConditionDescription>' + escx(it.condition_text) + '</ConditionDescription>'
+    + '<PrimaryCategory><CategoryID>' + (it.category || '') + '</CategoryID></PrimaryCategory>'
+    + '<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>' + (it.accept ? '<ListingDetails><BestOfferAutoAcceptPrice currencyID="USD">' + it.accept + '</BestOfferAutoAcceptPrice></ListingDetails>' : '')
+    + (specs ? '<ItemSpecifics>' + specs + '</ItemSpecifics>' : '') + '<PictureDetails>' + (it.pictures || []).map(function (u) { return '<PictureURL>' + u + '</PictureURL>'; }).join('') + '</PictureDetails>'
+    + pk + (it.shipping_profile ? '<SellerProfiles><SellerShippingProfile><ShippingProfileID>' + it.shipping_profile + '</ShippingProfileID></SellerShippingProfile>' + (it.return_profile ? '<SellerReturnProfile><ReturnProfileID>' + it.return_profile + '</ReturnProfileID></SellerReturnProfile>' : '') + (it.payment_profile ? '<SellerPaymentProfile><PaymentProfileID>' + it.payment_profile + '</PaymentProfileID></SellerPaymentProfile>' : '') + '</SellerProfiles>' : '') + '</Item>';
+}
+
 function reply(opts, body) {
   const c = ctl();
   const host = opts.hostname, p = String(opts.path || ''), method = opts.method || 'GET';
@@ -47,6 +91,7 @@ function reply(opts, body) {
     const id = p.split('/').pop();
     return { status: 200, headers: {}, body: JSON.stringify({ imageUrl: 'https://i.ebayimg.com/images/g/' + id + '/s-l1600.jpg' }) };
   }
+  if (p.indexOf('/sell/marketing/v1/item_price_markdown/') === 0) return { status: 200, headers: {}, body: '{}' };
   if (p.indexOf('/identity/v1/oauth2/token') === 0) return { status: 200, headers: {}, body: JSON.stringify({ access_token: 'fake-refreshed-token', expires_in: 7200 }) };
   if (p.indexOf('/commerce/taxonomy/v1/') === 0) {
     const items = c.aspects || [];
@@ -68,12 +113,25 @@ function reply(opts, body) {
       if (c.add_401_once && !sent401) { sent401 = true; return { status: 401, headers: {}, body: '' }; }
       if (c.add === 'reject') return { status: 200, headers: {}, body: xmlResp('Failure', errXml(c.add_error || { code: '21916883', short: 'Invalid condition.', long: 'Invalid condition id 1500 for the selected primary category.' })) };
       itemCounter++;
-      return { status: 200, headers: {}, body: xmlResp('Success', '<ItemID>11000000' + String(1000 + itemCounter) + '</ItemID>') };
+      const newId = '11000000' + String(1000 + itemCounter);
+      LIVE[newId] = parseFields(text);
+      return { status: 200, headers: {}, body: xmlResp('Success', '<ItemID>' + newId + '</ItemID>') };
     }
     if (call === 'ReviseFixedPriceItem' && offerRefused) return { status: 200, headers: {}, body: xmlResp('Failure', offerErr) };
-    if (call === 'ReviseFixedPriceItem') return c.revise_fixed === 'fail'
-      ? { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '21916664', short: 'Revise refused.', long: 'The price change was refused by the fake eBay.' })) }
-      : { status: 200, headers: {}, body: xmlResp('Success', '<ItemID>ok</ItemID>') };
+    if (call === 'ReviseFixedPriceItem') {
+      const rid = tagOf(text, 'ItemID');
+      const f = parseFields(text);
+      if (c.revise_fixed === 'fail') return { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '21916664', short: 'Revise refused.', long: 'The price change was refused by the fake eBay.' })) };
+      if (c.revise_refuse_field && f[c.revise_refuse_field] !== undefined) return { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '21919028', short: 'Not allowed.', long: 'You cannot change the ' + c.revise_refuse_field + ' of this listing because it has sales.' })) };
+      if (rid && LIVE[rid]) Object.keys(f).forEach(function (k) { LIVE[rid][k] = f[k]; });
+      return { status: 200, headers: {}, body: xmlResp('Success', '<ItemID>' + rid + '</ItemID>') };
+    }
+    if (call === 'GetItem') {
+      const gid = tagOf(text, 'ItemID');
+      if (!LIVE[gid] && c.getitem_xml && c.getitem_xml[gid]) return { status: 200, headers: {}, body: xmlResp('Success', c.getitem_xml[gid]) };
+      if (!LIVE[gid]) return { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '17', short: 'Item not found.', long: 'The item cannot be found.' })) };
+      return { status: 200, headers: {}, body: xmlResp('Success', liveItemXml(gid, LIVE[gid])) };
+    }
     if (call === 'ReviseItem') return c.revise_item === 'fail'
       ? { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '21916666', short: 'Best offer refused.', long: 'Best Offer was not changed.' })) }
       : { status: 200, headers: {}, body: xmlResp('Success', '<ItemID>ok</ItemID>') };
@@ -93,11 +151,15 @@ function fakeRequest(opts, cb) {
     if (d) req.write(d);
     setImmediate(function () {
       const r = reply(opts, Buffer.concat(chunks));
+      const delay = Number(ctl().delay_ms) || 0;
       const res = new EventEmitter();
       res.statusCode = r.status; res.headers = r.headers; res.setEncoding = function () {};
-      if (cb) cb(res);
-      req.emit('response', res);
-      setImmediate(function () { if (r.body) res.emit('data', Buffer.from(r.body)); res.emit('end'); });
+      const go = function () {
+        if (cb) cb(res);
+        req.emit('response', res);
+        setImmediate(function () { if (r.body) res.emit('data', Buffer.from(r.body)); res.emit('end'); });
+      };
+      if (delay && /\/ws\/api\.dll/.test(String(opts.path)) && /AddItem|Revise/.test(String((opts.headers && opts.headers['X-EBAY-API-CALL-NAME']) || ''))) setTimeout(go, delay); else go();
     });
     return req;
   };

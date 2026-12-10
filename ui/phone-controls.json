@@ -17,9 +17,19 @@
     {
       "id": "settings-save",
       "page": "/settings",
-      "selector": "#settingsForm button[type='submit']",
+            "selector": "#settingsForm button[type='submit']",
       "name": "Save settings",
       "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } }
+    },
+    {
+      "id": "settings-save-offer-change",
+      "page": "/settings",
+      "name": "Save settings with a new auto-accept percent",
+      "prepare": { "routes": [{ "url": "**/api/best-offer/preview", "method": "POST", "json": { "success": true, "needs_confirm": true, "count": 5, "header": "This will change 5 live eBay listings", "why": "Auto-accept changes." } }] },
+      "acceptConfirm": "This will change 5 live eBay listings",
+      "steps": [
+        { "fill": [{ "selector": "#settingsForm input[name='best_offer_accept_pct']", "value": "71" }], "selector": "#settingsForm button[type='submit']", "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } } }
+      ]
     },
     {
       "id": "settings-add-tier",
@@ -31,13 +41,23 @@
     {
       "id": "settings-remove-tier",
       "page": "/settings",
-      "name": "Remove",
+            "name": "Remove",
       "shot": "settings-remove-after",
       "shotScroll": "Markdown tiers",
       "steps": [
         { "selector": "#tiers button[data-remove]", "result": { "kind": "count", "selector": "#tiers > div", "delta": -1 } },
         { "selector": "#settingsForm button[type='submit']", "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } } },
         { "reload": true, "result": { "kind": "reloaded", "selector": "#tiers > div", "equals": 3, "absent": "7-13 days", "contains": "14-20 days" } }
+      ]
+    },
+    {
+      "id": "settings-save-sync-on",
+      "page": "/settings",
+      "name": "Turn the automatic auto-accept sync on",
+      "prepare": { "routes": [{ "url": "**/api/best-offer/preview", "method": "POST", "json": { "success": true, "needs_confirm": true, "offer": false, "syncOn": true, "count": 4, "header": "This can change 4 live eBay listings on each automatic run", "why": "The automatic sync runs every 6 hours." } }] },
+      "acceptConfirm": "This can change 4 live eBay listings on each automatic run",
+      "steps": [
+        { "check": "#settingsForm input[name='auto_sync']", "selector": "#settingsForm button[type='submit']", "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved. Automatic sync starts at the next scheduled run.", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } } }
       ]
     },
     {
@@ -63,6 +83,7 @@
       "name": "Put photos back on eBay",
       "section": "Missing listing photos",
       "shot": "settings-put-photos-back",
+      "acceptConfirm": "This will change 1 live eBay listing",
       "prepare": {
         "route": {
           "url": "**/api/photo-check",
@@ -111,6 +132,7 @@
       "id": "photo-check-put-photos-back",
       "page": "/photo-check",
       "name": "Put photos back on eBay",
+      "acceptConfirm": "This will change 1 live eBay listing",
       "prepare": {
         "route": {
           "url": "**/api/photo-check",

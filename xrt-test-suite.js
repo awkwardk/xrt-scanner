@@ -6,6 +6,7 @@
 'use strict';
 const fs = require('fs');
 var weightRule = require('./xrt-weight-rule');   // the evals below run server.js functions that read it
+var listings2 = require('./xrt-listings2');      // ...and this one (the placeholder list)
 
 const serverFile = process.argv[2] || 'server.js';
 if(!fs.existsSync(serverFile)){
@@ -297,9 +298,9 @@ test('no more per-candidate leaf-rejection loop', !has('function tryNext(') && !
 test('No hardcoded category chain',    !has('categoryFallbacks') && !has('9394') && !has('58058') && !has('175672'));
 test('Listings page shows category',   has('eBay Category:'));
 test('Prompt asks for leaf category',  has('most specific eBay LEAF category') && has('177 (PC Laptops)'));
-test('Error 87 single 183446 fallback',has('not a leaf') && has('CATEGORY ERROR for SKU') && has('183446'));
-test('Condition fallback 3000/1000',  has('condFallbacks = [ 3000, 1000 ]'));
-test('Title truncate to 80',          has('truncating to 80'));
+test('(round 4) the single 183446 fallback is gone; a confirmed 183446 is kept, anything else stops with a message', !has('CATEGORY ERROR for SKU') && has('record.category_confirmed') && has('no eBay category could be found for this item'));
+test('(round 4) no condition fallback list (3000 then 1000)',  !has('condFallbacks = [ 3000, 1000 ]') && !has('condFallbacks['));
+test('(round 4) no title cut at publish; a title over 80 stops it',          !has('truncating to 80') && has('eBay allows 80. Shorten it.'));
 test('ItemID stored + itm url',       has('ebay_item_id') && has('ebay_listing_url') && has('ebay.com/itm/'));
 test('List on eBay button',           has('List on eBay') && has('function listEbay('));
 test('Listed link after success',     has('Listed &#10003;'));
@@ -307,20 +308,20 @@ test('No Publish button',             !has('Publish to eBay') && !has('function 
 test('conditionIdForCategory helper', has('function conditionIdForCategory('));
 test('Condition grade->ID map',       has('idMap = { A:1000, B:3000, C:3000, D:7000 }'));
 test('Condition IDs are per-category',  has('function conditionIdForCategory(grade, categoryId, partsRepair, validIds)') && has('validIds && validIds.length'));
-test('Condition error != category error',has('21916883|invalid condition') && has('CONDITION ERROR for SKU') && !has('/category|not a leaf'));
-test('Category change re-derives cond',  has('function recheckCategory(') && has('restart the condition ladder'));
+test('(round 4) a condition rejection is not retried and not turned into a category error', !has('CONDITION ERROR for SKU') && !has('/category|not a leaf') && has('NOT retried with a different value'));
+test('(round 4) the category recheck that restarted the condition ladder is gone',  !has('function recheckCategory(') && !has('restart the condition ladder'));
 test('eBay debug full fields',        has('env_user_token_present') && has('ebay_auth_scopes') && has('authorization_header_format'));
 
 section('eBay AddItem PRODUCTION HARDENING');
 test('CDATA-safe helper',             has('function cdataSafe(') && has(']]]]><![CDATA[>'));
 test('Description uses cdataSafe',     has('cdataSafe(descHtml)') && has('stripExternalLinks(listing.description_html'));
-test('Title truncated to 80',         has(".slice(0, 80); // truncate title to 80"));
+test('(round 4) buildAddItemXml sends the title as saved',         !has(".slice(0, 80); // truncate title to 80") && has('The title goes out exactly as saved'));
 test('Duplicate SKU -> Revise',       has('ReviseFixedPriceItem') && has('reviseItemId') && has('switching to ReviseFixedPriceItem'));
 test('Revise XML root + ItemID',      has('ReviseFixedPriceItemRequest') && has("'<ItemID>' + xmlEscape(opts.reviseItemId)"));
 test('0-photo blocks publish',        has('No photos on disk') && has('Not published.'));
 test('Photos filtered by existence',  has('stems.filter(function(s){ return fs.existsSync('));
 test('Token refresh + retry',         has('refreshEbayToken(function(rErr, nt){ if(!rErr && nt) token = nt; attempt(); })'));
-test('Category 87 -> 183446 fallback', has('CATEGORY ERROR for SKU') && has('falling back to 183446'));
+test('(round 4) no category fallback to 183446 on a not-a-leaf error: eBay\'s reason is returned', !has('CATEGORY ERROR for SKU') && !has('recheckCategory(183446') && has('No more falling back to 183446'));
 test('GetCategoryFeatures helper',     has('function getCategoryFeatures(') && has('GetCategoryFeatures') && has('ConditionValues'));
 test('Valid conditions stored',        has('ebay_valid_conditions') && has('function pickValidCondition('));
 test('Condition constrained to valid', has('function resolvePublishCondition(') && has('pickValidCondition'));
@@ -330,8 +331,8 @@ test('Required by MinValues',          has("parseInt(parseXmlTag(rc, 'MinValues'
 test('No PaymentMethods (managed pay)',!has('<PaymentMethods>') && !has('PayPal'));
 test('Title format instruction',       has('[Brand] [Model] [Type] [Key Feature] [Condition]') && has('front-load'));
 test('Listings page category+specifics', has('eBay Category') && has('Category &amp; Item Specifics') && has('(required)'));
-test('Condition fallback retry',      has('condition invalid — retrying with condition ID'));
-test('Title truncate retry',          has('title too long — truncating to 80 and retrying'));
+test('(round 4) no condition retry at publish',      !has('condition invalid — retrying with condition ID'));
+test('(round 4) no title-cut retry',          !has('title too long — truncating to 80 and retrying'));
 
 section('LISTING GENERATION QUEUE');
 test('Queue array exists',            has('var listingQueue'));
@@ -361,7 +362,7 @@ section('eBay AddItem 10-SCENARIO BUILDER (functional)');
   }
   try {
     var code = '';
-    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','formatBoxTriple','parseBoxSpec','shippingPolicyIdForOz','shippingPolicyName','effectivePackage','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
+    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','formatBoxTriple','parseBoxSpec','shippingPolicyIdForOz','shippingPolicyName','effectivePackage','dropPlaceholderSpecifics','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
     // strict-mode eval keeps declarations local — capture the entry point (it closes over the rest)
     var fns = {};
     eval(code + '\nfns.buildAddItemXml = buildAddItemXml;');
@@ -389,7 +390,7 @@ section('eBay AddItem 10-SCENARIO BUILDER (functional)');
       var wantReturn = (want === '7000' || r.meta.grade === 'D') ? '272360861015' : '272360797015';
       var vals = (xml.match(/<Value>([\s\S]*?)<\/Value>/g) || []).map(function(v){ return v.replace(/<\/?Value>/g,''); });
       var good = /<AddItemRequest[\s\S]*<\/AddItemRequest>$/.test(xml)
-        && t.length <= 80
+        && (r.listing.title.length > 80 ? t === r.listing.title : t.length <= 80)
         && cid === want
         && xml.indexOf('<ReturnProfileID>' + wantReturn + '</ReturnProfileID>') >= 0
         && xml.indexOf('<CategoryID>' + r.listing.category_id) >= 0
@@ -422,7 +423,7 @@ section('RETURN POLICY FOLLOWS CONDITION 7000');
   }
   try {
     var code = '';
-    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','formatBoxTriple','parseBoxSpec','shippingPolicyIdForOz','shippingPolicyName','effectivePackage','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
+    ['xmlEscape','cdataSafe','splitToLimit','trimAspects','conditionIdForCategory','estimateShipCost','sanitizeSpecificValue','stripExternalLinks','buildItemSpecificsXml','formatBoxTriple','parseBoxSpec','shippingPolicyIdForOz','shippingPolicyName','effectivePackage','dropPlaceholderSpecifics','buildAddItemXml'].forEach(function(n){ code += extractFn(n) + '\n'; });
     var fns = {};
     eval(code + '\nfns.buildAddItemXml = buildAddItemXml;');
     var buildAddItemXml = fns.buildAddItemXml;
@@ -911,7 +912,7 @@ test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPoli
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
       + ex('parseEnteredMeasure') + '\n'
       + ex('parseVoiceTranscript') + '\n' + ex('voiceGradeConditionId') + '\n' + ex('voiceConditionWord') + '\n'
-      + ex('buildCassiniTitle') + '\n' + ex('buildVoiceListingRecord') + '\n'
+      + ex('buildCassiniTitle') + '\n' + ex('joinIncludes') + '\n' + ex('buildVoiceListingRecord') + '\n'
       + 'box.parse = parseVoiceTranscript; box.title = buildCassiniTitle; box.cond = voiceGradeConditionId; box.rec = buildVoiceListingRecord;';
     var _log = console.log; console.log = function(){};
     eval(code);
@@ -1623,7 +1624,7 @@ section('FEDEX ESTIMATE PADDING — over 6 lb is 1 lb higher; 6 lb and under, an
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
       + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
       + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
-      + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('buildAddItemXml') + '\n'
+      + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('dropPlaceholderSpecifics') + '\n' + ex('buildAddItemXml') + '\n'
       + 'box.tier = calculateShippingTier; box.ship = calcShipping; box.pick = selectBestBox; box.name = shippingPolicyName;'
       + 'box.norm = normalizeManualPackage; box.eff = effectiveShipping; box.assemble = assembleVoiceRecordFromAI; box.xml = buildAddItemXml;';
     var _log = console.log; console.log = function(){};
@@ -1736,7 +1737,7 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
       + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
       + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('conditionIdForCategory') + '\n'
       + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n'
-      + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('buildAddItemXml') + '\n'
+      + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('dropPlaceholderSpecifics') + '\n' + ex('buildAddItemXml') + '\n'
       + 'box.assemble = assembleVoiceRecordFromAI; box.buildXml = buildAddItemXml; box.tier = calculateShippingTier; box.selectBestBox = selectBestBox; box.autoFill = autoFillRequiredSpecifics; box.sanitizeValue = sanitizeSpecificValue;';
     var _log = console.log; console.log = function(){};
     eval(code);
@@ -1856,7 +1857,7 @@ section('CATEGORY 177 ITEM SPECIFICS AUTO-FILL + ERROR 240 SANITIZER');
       + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
       + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('conditionIdForCategory') + '\n'
       + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n'
-      + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('buildAddItemXml') + '\n'
+      + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('dropPlaceholderSpecifics') + '\n' + ex('buildAddItemXml') + '\n'
       + 'box.assemble = assembleVoiceRecordFromAI; box.buildXml = buildAddItemXml; box.tier = calculateShippingTier; box.sanitizeValue = sanitizeSpecificValue; box.stripControl = stripIllegalXmlChars; box.stripLinks = stripExternalLinks; box.priceForLot = priceForLot;';
     var _log = console.log; console.log = function(){};
     eval(code);
@@ -1910,7 +1911,7 @@ section('CATEGORY 177 ITEM SPECIFICS AUTO-FILL + ERROR 240 SANITIZER');
     var unitMath = box.priceForLot({ lotQty: 3, lotCompMedian: 0, unitMedian: 40 });
     test('(lot price) otherwise per-unit median x lot size, 10% off', unitMath && unitMath.basis === 'unit_x_lot' && unitMath.suggested_price === 108 && /\$40 × 3 = \$120/.test(unitMath.price_note) && /10% bundle discount = \$108/.test(unitMath.price_note));
     test('(lot price) a single unit is left alone', box.priceForLot({ lotQty: 1, unitMedian: 40 }) === null);
-    test('(parts lot) AddItem XML never left Screen Size/Processor blank', lotXml.indexOf('<Value>See Description</Value>') >= 0);
+    test('(round 4) a drafting placeholder (See Description) is never sent to eBay', lotXml.indexOf('<Value>See Description</Value>') < 0 && lotXml.indexOf('Not Specified') < 0);
 
     // ── Universal Value Sanitizer — SKU 2647-style "HDD (Not Included)" / "Not Included" values ──
     var errTier = box.tier(8, 10.5, 2647);
@@ -2517,10 +2518,15 @@ section('SELLER OPS — server timers do not crash');
   process.env.DATA_DIR = dir;
   process.env.PORT = '0';
   var calls = [];
+  var revises = [];
+  var onRevise = null;
   var origRequest = https.request;
   https.request = function(options, cb){
     var urlPath = options.path || '';
     calls.push(urlPath);
+    var hdrs = options.headers || {};
+    var callName = hdrs['X-EBAY-API-CALL-NAME'] || hdrs['x-ebay-api-call-name'] || '';
+    if(/^Revise/.test(callName)){ revises.push(callName); if(onRevise) onRevise(); }
     var res = new (require('events').EventEmitter)();
     res.statusCode = 200;
     res.headers = { location: 'https://api.ebay.com/sell/marketing/v1/item_price_markdown/PROMO1' };
@@ -2532,16 +2538,48 @@ section('SELLER OPS — server timers do not crash');
   };
   var crashed = null;
   var saved = false;
+  var retryRevises = -1, raceFlag = null;
+  var offReads = false, offRevises = -1, offLogged = false, offCache = null, offDrafts = false, onRevises = -1;
+  var activeFile = path.join(dir, 'active-listings.json');
   try {
     var app = require('./server');
-    app.weeklySellerOps();
+    // a price that changed since the last read (90 -> 100), so the auto-accept step has something to do
+    fs.writeFileSync(activeFile, JSON.stringify({ at: 'x', items: [{ itemId: '1001', price: 90 }] }));
+    var logged = []; var origLog = console.log; console.log = function(){ logged.push(Array.prototype.join.call(arguments, ' ')); };
+    app.weeklySellerOps();            // switch is OFF by default: reads and drafts run, no revise
+    console.log = origLog;
+    offReads = calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; });
+    offRevises = revises.length;
+    offLogged = logged.some(function(l){ return l.indexOf('auto-accept revise skipped, switch off') >= 0; });
+    try { offCache = JSON.parse(fs.readFileSync(activeFile, 'utf8')); } catch(e){}
+    offDrafts = fs.existsSync(path.join(dir, 'markdown-drafts.json'));
+    // the deferred-offer retry runs with the switch OFF (it only finishes changes that were already confirmed)
+    var before = revises.length;
+    fs.writeFileSync(path.join(dir, 'offer-run.json'), JSON.stringify({ state: 'finished', waiting: [{ itemId: '1001', kind: 'sale', retryAfter: '2020-01-01T00:00:00.000Z' }] }));
+    app.retryDeferredOffers();
+    retryRevises = revises.length - before;
+    fs.writeFileSync(path.join(dir, 'seller-settings.json'), JSON.stringify({ auto_sync: true }));
+    fs.writeFileSync(activeFile, JSON.stringify({ at: 'x', items: [{ itemId: '1001', price: 90 }] }));
+    app.weeklySellerOps();            // switch ON: the revise step runs too
+    onRevises = revises.length;
     app.applyAutoAcceptAll(function(err){ saved = !err; });
+    // the race: Kendall turns the switch OFF while an auto-accept run is in flight. The run must not write the old value back.
+    fs.writeFileSync(path.join(dir, 'seller-settings.json'), JSON.stringify({ auto_sync: true }));
+    onRevise = function(){ fs.writeFileSync(path.join(dir, 'seller-settings.json'), JSON.stringify({ auto_sync: false, best_offer_accept_pct: 66 })); onRevise = null; };
+    app.applyAutoAcceptAll(function(){});
+    onRevise = null;
+    try { raceFlag = JSON.parse(fs.readFileSync(path.join(dir, 'seller-settings.json'), 'utf8')); } catch(e){}
   } catch(err){
     crashed = err;
   } finally {
     https.request = origRequest;
   }
   test('weekly job and Settings save run against fake eBay', !crashed && saved && calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; }) && fs.existsSync(path.join(dir, 'offer-run.json')));
+  // changed on purpose (round 4d): the switch used to stop the whole weekly run; now it only stops the step that changes listings
+  test('(round 4d) sync switch OFF: active listings are still read and refreshed, markdown drafts still built, ZERO revise calls, and it logs "skipped, switch off"', offReads && offRevises === 0 && offLogged && offCache && offCache.items && offCache.items[0].price === 100 && offDrafts);
+  test('(round 4d) the deferred-offer retry runs with the switch OFF', retryRevises > 0);
+  test('(round 4d) a settings Save made while an auto-accept run is in flight is not undone by the run (switch and percent stay as saved)', raceFlag && raceFlag.auto_sync === false && raceFlag.best_offer_accept_pct === 66);
+  test('(round 4d) sync switch ON: the auto-accept revise step runs', onRevises > 0);
   if(crashed) console.log('    crash: ' + crashed.message);
 })();
 
@@ -4735,7 +4773,7 @@ section('SHIPPING POLICY FROM WEIGHT');
       + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n'
       + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('estimateShipCost') + '\n'
       + ex('sanitizeSpecificValue') + '\n' + ex('stripExternalLinks') + '\n' + ex('splitToLimit') + '\n' + ex('trimAspects') + '\n'
-      + ex('buildItemSpecificsXml') + '\n' + ex('conditionIdForCategory') + '\n' + ex('buildAddItemXml') + '\n'
+      + ex('buildItemSpecificsXml') + '\n' + ex('conditionIdForCategory') + '\n' + ex('dropPlaceholderSpecifics') + '\n' + ex('buildAddItemXml') + '\n'
       + 'box.pkg = effectivePackage; box.xml = buildAddItemXml; box.id = shippingPolicyIdForOz; box.name = shippingPolicyName;';
     var logs = [];
     var prev = console.log;

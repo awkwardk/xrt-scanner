@@ -49,6 +49,7 @@ var CSS = [
   '.val{font-weight:700}',
   '.edit{min-height:44px;min-width:60px;color:#1a5fd0;background:#fff;border-color:#c8d3e6}',
   '.status{display:flex;align-items:center;gap:8px;padding:8px 12px;font-weight:700}',
+  '.status a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}',
   '.status.ready,.status.listed{background:#e6f4ea;color:#14602b}',
   '.status.needs_attention{background:#fff1d6;color:#7a4a00}',
   '.status.ready_for_kendall{background:#e6f4ea;color:#14602b}',
@@ -91,12 +92,41 @@ var CSS = [
   '.sheet .btns button{flex:1}',
   '.sheet pre{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;background:#eceef1;padding:8px;border-radius:8px}',
   '.sheet .err{background:#fff1d6;color:#7a4a00;padding:8px;border-radius:8px;margin-top:8px}',
+  '.thumbs{display:flex;gap:6px;overflow-x:auto;padding:6px 12px 2px;border-top:1px solid #eceef1}',
+  '.th{position:relative;flex:0 0 auto;width:64px;height:64px;min-width:64px;min-height:64px;padding:0;border-radius:6px;overflow:hidden;background:#e4e6ea}',
+  '.th img{width:100%;height:100%;object-fit:cover;display:block}',
+  '.th b{position:absolute;left:0;right:0;bottom:0;background:rgba(29,33,37,.85);color:#fff;font-size:13px;line-height:16px;text-align:center}',
+  '.thcount{padding:2px 12px 6px;color:#5f6670;font-size:13px}',
+  '.veil.full{align-items:stretch}',
+  '.veil.full .sheet{max-width:none;max-height:none;height:100%;border-radius:0}',
+  '.srow{padding:8px 0;border-top:1px solid #eceef1}',
+  '.srow .nm{font-weight:700}',
+  '.stags span{display:inline-block;background:#eceef1;color:#3d444d;border-radius:10px;padding:0 8px;font-size:13px;margin:2px 4px 0 0}',
+  '.srow .line{display:flex;gap:8px;align-items:center}',
+  '.srow .line input,.srow .line select{flex:1;min-width:0}',
+  '.srow .cc{font-size:13px;color:#5f6670}',
+  '.srow .cc.over{color:#7a4a00;font-weight:700}',
+  '.sticky{position:sticky;bottom:0;background:#fff;padding-top:8px}',
+  '.prow{display:flex;align-items:center;gap:6px;padding:6px 0;border-top:1px solid #eceef1}',
+  '.prow img{width:56px;height:56px;object-fit:cover;border-radius:6px;flex:0 0 auto}',
+  '.prow .grow{flex:1;min-width:40px}',
+  '.prow button{min-width:44px;padding:0 6px}',
+  '.drag{display:inline-flex;touch-action:none;cursor:grab;user-select:none}',
+  '.prow.dragging{background:#eaf1fc}',
+  '.viewer{position:fixed;inset:0;background:#000;z-index:30;display:none;flex-direction:column}',
+  '.viewer.open{display:flex}',
+  '.viewer .vtitle{color:#fff;padding:8px 12px;font-size:13px}',
+  '.viewer .vimg{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;touch-action:pan-y}',
+  '.viewer .vimg img{max-width:100%;max-height:100%;object-fit:contain}',
+  '.viewer .vbar{display:flex;flex-wrap:wrap;gap:6px;padding:8px;background:#1d2125}',
+  '.viewer .vbar button{flex:1 1 30%;color:#fff;background:#2e343a;border-color:#4a525a;font-size:13px}',
+  '.veil{z-index:40}',
   '.empty{padding:24px 12px;text-align:center;color:#5f6670}'
 ].join('');
 
 var CLIENT = String(function () {
   var ROLE = window.__ROLE__;
-  var state = { items: [], counts: {}, settings: {}, filter: 'all', open: {}, photos: {}, selected: {} };
+  var state = { items: [], counts: {}, settings: {}, filter: 'all', open: {}, selected: {}, viewer: null };
   var $ = function (s, r) { return (r || document).querySelector(s); };
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function money(n) { return '$' + Number(n || 0).toFixed(2); }
@@ -128,26 +158,44 @@ var CLIENT = String(function () {
   if (liveoffBtn) liveoffBtn.onclick = function () { api('POST', '/api/listings2/settings', { live_send: false }).then(function () { load(); }); };
 
   function chips() {
-    var c = state.counts, defs = [['all', 'All'], ['needs_attention', 'Needs attention'], ['ready_for_kendall', 'Ready for Kendall'], ['ready', 'Ready'], ['listed', 'Listed']];
+    var c = state.counts, defs = [['all', 'All'], ['needs_attention', 'Needs attention'], ['ready_for_kendall', 'Ready for Kendall'], ['ready', 'Ready'], ['listed', 'Listed'], ['live_issues', 'Live issues']];
     $('#chips').innerHTML = defs.map(function (d) {
       return '<button class="chip' + (state.filter === d[0] ? ' on' : '') + '" data-filter="' + d[0] + '">' + d[1] + ' ' + (c[d[0]] || 0) + '</button>';
     }).join('');
     $('#count').textContent = 'Listings (' + (c.all || 0) + ')';
   }
 
+  function lotButtons(it, x) {
+    if (!(x.button && x.button.kind === 'lot_choices')) return '';
+    if (ROLE !== 'admin' && it.status === 'listed') return '';
+    return (x.button.choices || []).map(function (n) { return '<button data-act="lot" data-sku="' + it.sku + '" data-n="' + n + '">Use ' + n + ' (lot size ' + it.lot.lot_size + ' -> ' + n + ')</button>'; }).join('');
+  }
   function reasonsHtml(it) {
-    var r = it.attention || [];
+    var listed = it.status === 'listed';
+    var r = listed ? (it.live_issues || []) : (it.attention || []);
     if (!r.length) return '';
     var shown = state.open[it.sku + ':more'] ? r : r.slice(0, 3);
+    var canTouch = !(listed && ROLE !== 'admin');
     var li = shown.map(function (x) {
       var btn = '';
-      if (x.button && x.button.kind === 'lot_choices') btn = (x.button.choices || []).map(function (n) { return '<button data-act="lot" data-sku="' + it.sku + '" data-n="' + n + '">Use ' + n + '</button>'; }).join('');
-      if (x.button && x.button.kind === 'add_closing') btn = '<button data-act="add_closing" data-sku="' + it.sku + '">Add the closing line</button>';
-      if (x.button && x.button.kind === 'pending_change') btn = '<button data-act="use_change" data-sku="' + it.sku + '">Use the change</button><button data-act="keep_mine" data-sku="' + it.sku + '">Keep mine</button>';
+      var src = listed ? (it.attention || []).filter(function (a) { return a.code === x.code; })[0] : x;
+      if (src && src.button && canTouch) {
+        if (src.button.kind === 'lot_choices') btn = lotButtons(it, src);
+        if (src.button.kind === 'add_closing') btn = '<button data-act="add_closing" data-sku="' + it.sku + '">Add the closing line</button>';
+        if (src.button.kind === 'pending_change') btn = '<button data-act="use_change" data-sku="' + it.sku + '">Use the change</button><button data-act="keep_mine" data-sku="' + it.sku + '">Keep mine</button>';
+      }
       return '<li>' + esc(x.text) + btn + '</li>';
     }).join('');
     var more = r.length > 3 && !state.open[it.sku + ':more'] ? '<button data-act="more" data-sku="' + it.sku + '">+' + (r.length - 3) + ' more</button>' : '';
-    return '<div class="reasons"><ul>' + li + '</ul>' + more + '</div>';
+    return '<div class="reasons" id="' + (listed ? 'liveissues_' : 'reasons_') + it.sku + '"><ul>' + li + '</ul>' + more + '</div>';
+  }
+  // what eBay has vs the app, for a listed card
+  function liveFlagHtml(it) {
+    var lv = it.live; if (!lv) return '';
+    if (!lv.compared) return '<div class="info" id="liveflag_' + it.sku + '">' + esc(lv.compared_text) + '</div>';
+    var when = lv.baseline === 'snapshot' ? ' eBay was read ' + esc((lv.snapshot_at || '').slice(0, 16).replace('T', ' ')) + ' UTC.' : ' Compared with the copy the app sent.';
+    if (lv.differs) return '<div class="reasons" id="liveflag_' + it.sku + '"><b>' + esc(lv.flag) + '</b><div class="small">' + when + '</div></div>';
+    return '<div class="info" id="liveflag_' + it.sku + '">Matches eBay.' + when + '</div>';
   }
 
   function sendErrorHtml(it) {
@@ -168,8 +216,9 @@ var CLIENT = String(function () {
     var s = it.status, a = '';
     var l2 = state.settings;
     if (s === 'listed') {
+      if (ROLE === 'admin' && it.live && it.live.differs) a += '<button class="main" data-act="update" data-sku="' + it.sku + '">Update on eBay</button>';
       a += '<button data-act="preview" data-sku="' + it.sku + '">Preview what was sent</button>';
-      if (ROLE === 'admin' && it.price_changed_since_sent) a += '<button class="main" data-act="sendprice" data-sku="' + it.sku + '">Send new price and offers to eBay?</button>';
+      if (ROLE === 'admin') a += '<button data-act="compare" data-sku="' + it.sku + '">Compare with eBay</button>';
     } else {
       a += '<button data-act="preview" data-sku="' + it.sku + '">Preview what eBay gets</button>';
       var blocks = (it.attention || []).some(function (r) { return r.blocking; });
@@ -211,8 +260,12 @@ var CLIENT = String(function () {
       ['Shelf', esc(it.shelf)],
       ['Category', esc(it.category_id)]
     ]);
-    h += '<h4>Item specifics</h4><p class="small">' + (it.specifics_checked ? 'Checked with eBay. ' : 'Not checked with eBay yet. ') + (it.specifics_missing.length ? esc("Couldn't find: " + it.specifics_missing.join(', ')) : '') + '</p>' + (it.status === 'listed' ? '' : '<button data-act="specifics" data-sku="' + it.sku + '">Check item specifics with eBay</button>');
-    if (it.specifics.length) h += '' + rows(it.specifics.map(function (s) { return [s.name, esc(s.value) + (s.confirmed ? '' : ' (unconfirmed)')]; }));
+    var canEditSpec = !(it.status === 'listed' && ROLE !== 'admin');
+    h += '<h4>Item specifics</h4><p class="small">' + (it.specifics_checked ? 'Checked with eBay. ' : 'Not checked with eBay yet. ') + (it.specifics_missing.length ? esc("Couldn't find: " + it.specifics_missing.join(', ')) : '') + '</p>';
+    if (it.lot_size_specific && it.lot_size_specific.text) h += '<p class="small" id="lotspec_' + it.sku + '">' + esc(it.lot_size_specific.text) + '</p>';
+    var shownSpecs = (it.specifics_rows || []).filter(function (r) { return r.value; });
+    if (shownSpecs.length) h += rows(shownSpecs.map(function (r) { return [r.name, esc(r.value) + (r.tags.length ? ' <span class="lab">(' + esc(r.tags.join(', ')) + ')</span>' : '')]; }));
+    if (canEditSpec) h += '<div class="actions"><button data-act="editspec" data-sku="' + it.sku + '">Edit item specifics</button><button data-act="specifics" data-sku="' + it.sku + '">Check item specifics with eBay</button></div>';
     h += '<h4>Description</h4><div class="desc">' + (it.description_html || '') + '</div>';
     if (it.description_problems && it.description_problems.length) h += '<p class="small">' + it.description_problems.map(esc).join(' ') + '</p>';
     h += '<h4>Condition text</h4><p class="small">' + esc(it.condition.text) + '</p>';
@@ -223,6 +276,13 @@ var CLIENT = String(function () {
     return h;
   }
 
+  function thumbsHtml(it) {
+    var n = (it.photos || []).length;
+    if (!n) return '';
+    return '<div class="thumbs" id="th_' + it.sku + '">' + it.photos.map(function (p, i) {
+      return '<button class="th" data-act="viewer" data-sku="' + it.sku + '" data-i="' + i + '" aria-label="Photo ' + (i + 1) + ' of ' + n + '"><img alt="" loading="lazy" src="/api/photo/' + esc(it.sku) + '/' + esc(p) + '">' + (i === 0 ? '<b>Main</b>' : '') + '</button>';
+    }).join('') + '</div><div class="thcount" id="phcount_' + it.sku + '">' + n + ' photo' + (n === 1 ? '' : 's') + '</div>';
+  }
   function card(it) {
     var photo = it.photos && it.photos.length ? '<img alt="" loading="lazy" src="/api/photo/' + esc(it.sku) + '/' + esc(it.photos[0]) + '">' : '<div class="nophoto small">No photos yet</div>';
     var cb = it.status === 'listed' ? '' : '<label class="sel"><input type="checkbox" class="bulk" data-sku="' + it.sku + '"' + (state.selected[it.sku] ? ' checked' : '') + ' aria-label="Select SKU ' + it.sku + '"></label>';
@@ -230,8 +290,8 @@ var CLIENT = String(function () {
     var weightLine = w.packed_text ? esc(w.packed_text) + (w.source === 'scale' ? ' <span class="lab">(scale ' + esc(w.scale_text) + ' + padding)</span>' : (w.source === 'actual_package' ? ' <span class="lab">(set by you)</span>' : ' <span class="lab">(saved weight)</span>')) : '<span class="lab">not saved</span>';
     var shipsLine = it.shipping ? esc(it.shipping.policy_name) + ' <span class="lab">(from packed weight)</span>' : '<span class="lab">needs a weight</span>';
     var cond = it.condition.chosen ? esc(it.condition.label) : 'Not chosen yet';
-    var inc = it.included.length ? it.included.map(esc).join(', ') : 'nothing listed';
-    var notInc = it.not_included.length ? it.not_included.map(esc).join(', ') : 'nothing listed';
+    var inc = it.included.length ? it.included.map(esc).join('; ') : 'nothing listed';
+    var notInc = it.not_included.length ? it.not_included.map(esc).join('; ') : 'nothing listed';
     var priceNote = it.price.note ? ' <span class="lab">' + esc(it.price.note) + '</span>' : '';
     var accept = it.offer_left_off ? '<div id="offeroff_' + it.sku + '">' + esc(it.offer_left_off) + '</div><div class="lab">' + esc(it.auto_accept.source_text) + ' (not sent)</div>' : it.auto_accept.amount != null ? '<div>' + esc(it.auto_accept.text) + '</div><div class="lab">' + esc(it.auto_accept.source_text) + '</div>' : '<div class="lab">No auto-accept until there is a price.</div>';
     var editable = it.status !== 'listed' || ROLE === 'admin';
@@ -239,7 +299,8 @@ var CLIENT = String(function () {
     var priceEdit = ROLE === 'admin' ? E('price') : '';
     var acceptEdit = ROLE === 'admin' ? '<button class="edit" data-edit="accept" data-sku="' + it.sku + '">edit</button>' : '';
     return '<div class="card" data-sku="' + it.sku + '" data-status="' + it.status + '">'
-      + '<div class="photo">' + photo + cb + '</div>'
+      + '<div class="photo"' + (it.photos && it.photos.length ? ' data-act="viewer" data-sku="' + it.sku + '" data-i="0"' : '') + '>' + photo + cb + '</div>'
+      + thumbsHtml(it)
       + '<div class="sec"><div class="lab">SKU ' + esc(it.sku) + '</div>' + (editable ? '<div class="titlewrap" data-edit="title" data-sku="' + it.sku + '" role="button" tabindex="0">' : '<div class="titlewrap">') + '<span class="title">' + esc(it.title) + '</span>' + (editable ? '<span class="editlink">edit</span>' : '') + '</div></div>'
       + '<div class="sec"><div class="row"><div class="grow"><span class="lab">PRICE</span> <span class="val">' + money(it.price.amount) + '</span>' + priceNote + '</div><div>' + priceEdit + '</div></div>'
       + '<div class="row"><div class="grow">' + accept + '</div><div>' + acceptEdit + '</div></div></div>'
@@ -249,10 +310,7 @@ var CLIENT = String(function () {
       + '<div class="sec"><div class="row"><div class="grow"><div class="lab">WHAT\'S OFFERED</div><div>Condition: ' + cond + '</div><div class="small">' + esc(it.condition.text) + '</div>'
       + '<div class="small">Included: ' + inc + '</div><div class="small">Not included: ' + notInc + '</div>'
       + '<div class="small">Lot size: ' + it.lot.lot_size + (it.lot.quantity > 1 ? ', quantity ' + it.lot.quantity : '') + '</div></div><div>' + E('offered') + '</div></div></div>'
-      + statusHtml(it) + sendErrorHtml(it) + reasonsHtml(it) + buttonsHtml(it)
-      + '<div class="photos' + (state.photos[it.sku] ? ' open' : '') + '" id="ph_' + it.sku + '">' + (it.photos || []).map(function (p, i) {
-        return '<div class="thumb"><img alt="" loading="lazy" src="/api/photo/' + esc(it.sku) + '/' + esc(p) + '"><div><button data-act="pleft" data-sku="' + it.sku + '" data-i="' + i + '" aria-label="Move earlier">&lt;</button><button data-act="pright" data-sku="' + it.sku + '" data-i="' + i + '" aria-label="Move later">&gt;</button></div></div>';
-      }).join('') + '</div>'
+      + statusHtml(it) + liveFlagHtml(it) + sendErrorHtml(it) + reasonsHtml(it) + buttonsHtml(it)
       + '<div class="details' + (state.open[it.sku] ? ' open' : '') + '">' + detailsHtml(it) + '</div>'
       + '</div>';
   }
@@ -260,7 +318,7 @@ var CLIENT = String(function () {
   function render() {
     chips();
     var f = state.filter;
-    var list = state.items.filter(function (i) { return f === 'all' || i.status === f; });
+    var list = state.items.filter(function (i) { return f === 'all' || (f === 'live_issues' ? (i.status === 'listed' && i.live_issues && i.live_issues.length > 0) : i.status === f); });
     $('#list').innerHTML = list.length ? list.map(card).join('') : '<div class="empty">Nothing here.</div>';
     var n = Object.keys(state.selected).filter(function (k) { return state.selected[k]; }).length;
     $('#bar').classList.toggle('on', n > 0);
@@ -271,12 +329,210 @@ var CLIENT = String(function () {
   }
 
   // ───── sheets (one small window for each edit, preview, confirm) ─────
-  function sheet(html) { $('#sheet').innerHTML = html; $('#veil').classList.add('open'); }
-  function closeSheet() { $('#veil').classList.remove('open'); $('#sheet').innerHTML = ''; }
+  function sheet(html, full) { $('#sheet').innerHTML = html; $('#veil').classList.toggle('full', !!full); $('#veil').classList.add('open'); }
+  function closeSheet() { $('#veil').classList.remove('open'); $('#veil').classList.remove('full'); $('#sheet').innerHTML = ''; }
   function sheetError(msg) { var e = $('#sheet .err'); if (!e) { var d = document.createElement('div'); d.className = 'err'; $('#sheet').appendChild(d); e = d; } e.textContent = msg; }
   function afterSave(d) {
     if (!d.success) { sheetError(d.error || 'Could not save.'); return; }
     closeSheet(); load();
+  }
+  function isLocked(it) { return it.status === 'listed' && ROLE !== 'admin'; }
+  function saveEdit(sku, fields) { return api('POST', '/api/listings2/' + sku + '/edit', { fields: fields }); }
+
+  // ───── photos: viewer, manager, delete ─────
+  function stemOf(it, i) { return it.photos[i]; }
+  function openViewer(sku, i) {
+    var it = find(sku); if (!it || !it.photos || !it.photos.length) return;
+    i = Math.max(0, Math.min(it.photos.length - 1, i));
+    state.viewer = { sku: sku, i: i };
+    paintViewer();
+  }
+  function closeViewer() { state.viewer = null; var v = $('#viewer'); v.classList.remove('open'); v.innerHTML = ''; }
+  function paintViewer() {
+    var v = $('#viewer'), st = state.viewer; if (!st) return;
+    var it = find(st.sku); if (!it) { closeViewer(); return; }
+    if (!it.photos.length) { closeViewer(); return; }
+    st.i = Math.max(0, Math.min(it.photos.length - 1, st.i));
+    var n = it.photos.length, i = st.i, locked = isLocked(it);
+    v.innerHTML = '<div class="vtitle" id="vtitle">SKU ' + esc(it.sku) + ' - photo ' + (i + 1) + ' of ' + n + (i === 0 ? ' (Main)' : '') + '</div>'
+      + '<div class="vimg" id="vimg"><img alt="Photo ' + (i + 1) + '" src="/api/photo/' + esc(it.sku) + '/' + esc(stemOf(it, i)) + '"></div>'
+      + '<div class="vbar"><button data-act="vprev"' + (i === 0 ? ' disabled' : '') + '>Previous</button><button data-act="vnext"' + (i === n - 1 ? ' disabled' : '') + '>Next</button><button data-act="vclose">Close</button>'
+      + (locked ? '' : '<button data-act="vmain"' + (i === 0 ? ' disabled' : '') + '>Make main</button><button data-act="vearlier"' + (i === 0 ? ' disabled' : '') + '>Move earlier</button><button data-act="vlater"' + (i === n - 1 ? ' disabled' : '') + '>Move later</button><button data-act="vdelete">Delete</button>')
+      + '</div>';
+    v.classList.add('open');
+    var img = $('#vimg'), x0 = null;
+    img.ontouchstart = function (e) { x0 = e.touches[0].clientX; };
+    img.ontouchend = function (e) { if (x0 == null) return; var dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 50) { st.i += dx < 0 ? 1 : -1; paintViewer(); } };
+  }
+  function reorderTo(sku, order) {
+    return saveEdit(sku, { photo_order: order }).then(function (d) { if (!d.success) { alert(d.error); } return load(); });
+  }
+  function movePhoto(sku, from, to) {
+    var it = find(sku); if (!it || to < 0 || to >= it.photos.length || from === to) return Promise.resolve();
+    var order = it.photos.slice(); var x = order.splice(from, 1)[0]; order.splice(to, 0, x);
+    return reorderTo(sku, order);
+  }
+  function deletePhoto(sku, i) {
+    var it = find(sku); if (!it) return;
+    confirmSheet('Remove photo ' + (i + 1) + '?', 'Remove photo ' + (i + 1) + ' from SKU ' + sku + '? It stays in the archive and can be restored by Buddy.', 'Remove photo', function () {
+      saveEdit(sku, { photo_delete: it.photos[i] }).then(function (d) {
+        if (!d.success) { alert(d.error); return load(); }
+        var after = load();
+        if (d.warnings && d.warnings.length) { after.then(function () { sheet('<h3>Photo removed</h3><div class="err" id="photowarn">' + d.warnings.map(esc).join('<br>') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }); }
+        if (state.viewer && state.viewer.sku === sku) { state.viewer.i = Math.max(0, state.viewer.i - (state.viewer.i >= i ? 1 : 0)); after.then(paintViewer); }
+        if (state.manager === sku) after.then(function () { if (!(d.warnings && d.warnings.length)) managePhotos(sku); });
+      });
+    });
+  }
+  function managePhotos(sku) {
+    var it = find(sku); if (!it) return;
+    state.manager = sku;
+    var locked = isLocked(it);
+    sheet('<h3>Photos for SKU ' + esc(sku) + ' (' + it.photos.length + ')</h3><div class="small">Drag a photo by its handle, or use the arrows. The first photo is the Main one.' + (it.status === 'listed' ? ' This listing is live: changes here stay in the app until you tap Update on eBay.' : '') + '</div><div id="plist">'
+      + it.photos.map(function (p, i) {
+        return '<div class="prow" data-stem="' + esc(p) + '" data-i="' + i + '"><span class="drag" data-drag="1" role="button" aria-label="Drag photo ' + (i + 1) + '"><button type="button" tabindex="-1">::</button></span>'
+          + '<img alt="" src="/api/photo/' + esc(sku) + '/' + esc(p) + '"><div class="grow"><b>' + (i + 1) + '</b>' + (i === 0 ? '<br><span>Main</span>' : '') + '</div>'
+          + (locked ? '' : '<button data-act="pm_main" data-sku="' + sku + '" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>Main</button><button data-act="pm_earlier" data-sku="' + sku + '" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="Move earlier">&lt;</button><button data-act="pm_later" data-sku="' + sku + '" data-i="' + i + '"' + (i === it.photos.length - 1 ? ' disabled' : '') + ' aria-label="Move later">&gt;</button><button data-act="pm_delete" data-sku="' + sku + '" data-i="' + i + '">Delete</button>')
+          + '</div>';
+      }).join('') + '</div><div class="btns"><button id="cancel">Close</button></div>', true);
+    $('#cancel').onclick = function () { state.manager = null; closeSheet(); };
+    if (locked) return;
+    // drag and drop with pointer events (works with touch): hold a handle, move over another row, let go
+    var list = $('#plist'), dragging = null;
+    // The pointer listeners live on the window while a drag is on, because moving the row in the page loses any pointer capture.
+    function move(e) {
+      if (!dragging) return;
+      var over = document.elementFromPoint(e.clientX, e.clientY); var row = over && over.closest ? over.closest('.prow') : null;
+      if (row && row !== dragging && row.parentNode === list) {
+        var r = row.getBoundingClientRect();
+        if (e.clientY < r.top + r.height / 2) list.insertBefore(dragging, row); else list.insertBefore(dragging, row.nextSibling);
+      }
+    }
+    function end() {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+      if (!dragging) return;
+      dragging.classList.remove('dragging'); dragging = null;
+      var order = Array.prototype.map.call(list.querySelectorAll('.prow'), function (r) { return r.dataset.stem; });
+      if (order.join(',') !== it.photos.join(',')) reorderTo(sku, order).then(function () { managePhotos(sku); });
+    }
+    list.querySelectorAll('[data-drag]').forEach(function (h) {
+      h.addEventListener('pointerdown', function (e) {
+        dragging = h.closest('.prow'); dragging.classList.add('dragging');
+        window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+        e.preventDefault();
+      });
+    });
+  }
+
+  // ───── item specifics editor ─────
+  function editSpecifics(sku) {
+    var it = find(sku); if (!it) return;
+    var rows = (it.specifics_rows || []).map(function (r) { return { name: r.name, value: r.value || '', initial: r.value || '', derived: !!r.derived, placeholder: r.placeholder || '', tags: r.tags || [], allowed: r.allowed_values || [], sel: !!r.selection_only, removed: false, added: false }; });
+    function parts(v) { v = String(v || '').trim(); return v.length <= 65 ? [v] : v.split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
+    function problem(r) {
+      var v = String(r.value || '').trim(); if (!v || r.removed) return '';
+      var long = parts(v).filter(function (x) { return x.length > 65; })[0];
+      if (long) return r.name + ' is ' + long.length + ' characters. eBay allows 65 per value. Shorten it, or list several values with commas (each up to 65).';
+      if (/^(not specified|see description|unbranded|none|n\/a|unknown|tbd)$/i.test(v)) return '"' + v + '" is a placeholder, not a value. Leave it empty if you do not know it.';
+      return '';
+    }
+    function paint() {
+      var html = '<h3>Item specifics for SKU ' + esc(sku) + '</h3><div class="small" id="spec_intro">' + (it.specifics_checked ? 'Checked with eBay.' : 'Not checked with eBay yet. Tap Check with eBay to see the required names and choices.') + ' Required first, then recommended, then the rest.</div>'
+        + '<div class="btns"><button id="spec_check" type="button">Check with eBay</button></div><div id="spec_rows">';
+      rows.forEach(function (r, i) {
+        if (r.removed) return;
+        var tags = r.tags.map(function (t) { return '<span>' + esc(t) + '</span>'; }).join('');
+        var input;
+        if (r.sel && r.allowed.length) {
+          var opts = ['<option value="">(empty)</option>'].concat(r.allowed.map(function (a) { return '<option value="' + esc(a) + '"' + (a === r.value ? ' selected' : '') + '>' + esc(a) + '</option>'; }));
+          if (r.value && r.allowed.indexOf(r.value) < 0) opts.push('<option value="' + esc(r.value) + '" selected>' + esc(r.value) + ' (not on eBay\'s list)</option>');
+          input = '<select data-sv="' + i + '" aria-label="' + esc(r.name) + '">' + opts.join('') + '</select>';
+        } else {
+          input = '<input data-sv="' + i + '" value="' + esc(r.value) + '" aria-label="' + esc(r.name) + '"' + (r.allowed.length ? ' list="dl_' + i + '"' : '') + '>' + (r.allowed.length ? '<datalist id="dl_' + i + '">' + r.allowed.slice(0, 200).map(function (a) { return '<option value="' + esc(a) + '">'; }).join('') + '</datalist>' : '');
+        }
+        var pr = problem(r);
+        html += '<div class="srow" data-row="' + i + '"><div class="nm">' + esc(r.name) + '</div><div class="stags">' + tags + (r.placeholder ? '<span>had "' + esc(r.placeholder) + '" (never sent)</span>' : '') + '</div>'
+          + '<div class="line">' + input + '<button type="button" data-sr="' + i + '">Remove</button></div><div class="cc' + (pr ? ' over' : '') + '" id="cc_' + i + '">' + (pr ? esc(pr) : String(r.value || '').length + ' characters') + '</div></div>';
+      });
+      html += '</div><h4>Add a specific</h4><div class="line srow"><input id="add_name" placeholder="Name (for example Color)" aria-label="New specific name"><input id="add_value" placeholder="Value" aria-label="New specific value"><button type="button" id="add_btn">Add</button></div>'
+        + '<div class="sticky"><div class="err" id="spec_err" style="display:none"></div><div class="btns"><button id="cancel" type="button">Cancel</button><button class="main" id="spec_save" type="button">Save</button></div></div>';
+      sheet(html, true);
+      $('#cancel').onclick = closeSheet;
+      $('#spec_check').onclick = function () {
+        var b = $('#spec_check'); b.textContent = 'Checking...';
+        api('POST', '/api/listings2/' + sku + '/specifics', {}).then(function (d) {
+          if (!d.success) { b.textContent = 'Check with eBay'; showErr(d.ebay_reason || d.error); return; }
+          load().then(function () { it = find(sku); var keep = rows.filter(function (r) { return r.added || r.value !== r.initial; });
+            var fresh = (it.specifics_rows || []).map(function (r) { return { name: r.name, value: r.value || '', initial: r.value || '', derived: !!r.derived, placeholder: r.placeholder || '', tags: r.tags || [], allowed: r.allowed_values || [], sel: !!r.selection_only, removed: false, added: false }; });
+            keep.forEach(function (k) { var f = fresh.filter(function (r) { return r.name.toLowerCase() === k.name.toLowerCase(); })[0]; if (f) { f.value = k.value; } else fresh.push(k); });
+            rows = fresh; paint(); });
+        });
+      };
+      function showErr(m) { var e = $('#spec_err'); e.style.display = ''; e.textContent = m; }
+      document.querySelectorAll('[data-sv]').forEach(function (el) {
+        var h = function () { var r = rows[parseInt(el.dataset.sv, 10)]; r.value = el.value; var pr = problem(r); var cc = $('#cc_' + el.dataset.sv); cc.textContent = pr || (String(r.value || '').length + ' characters'); cc.classList.toggle('over', !!pr); };
+        el.oninput = h; el.onchange = h;
+      });
+      document.querySelectorAll('[data-sr]').forEach(function (el) {
+        el.onclick = function () { var r = rows[parseInt(el.dataset.sr, 10)]; if (r.added) r.removed = true; else { r.value = ''; r.removed = true; r.cleared = true; } paint(); };
+      });
+      $('#add_btn').onclick = function () {
+        var n = $('#add_name').value.trim(), v = $('#add_value').value.trim();
+        if (!n) { showErr('Type the name of the specific.'); return; }
+        var dup = rows.filter(function (r) { return r.name.toLowerCase() === n.toLowerCase() && !r.removed; })[0];
+        if (dup) { dup.value = v; paint(); return; }
+        rows.push({ name: n, value: v, initial: '', derived: false, placeholder: '', tags: ['set by you'], allowed: [], sel: false, removed: false, added: true }); paint();
+      };
+      $('#spec_save').onclick = function () {
+        var bad = rows.map(problem).filter(Boolean)[0]; if (bad) { showErr(bad); return; }
+        var f = {};
+        rows.forEach(function (r) {
+          if (r.removed) { if (!r.added && (r.initial || r.placeholder)) f[r.name] = ''; return; }
+          var v = String(r.value || '').trim();
+          if (r.derived && v === r.initial) return;                       // Lot Size straight from the lot size stays derived
+          if (v !== r.initial) f[r.name] = v;
+          else if (!v && r.placeholder) f[r.name] = '';                   // clear a stored placeholder
+        });
+        if (!Object.keys(f).length) { closeSheet(); return; }
+        saveEdit(sku, { specifics: f }).then(function (d) { if (!d.success) { showErr(d.error || 'Could not save.'); return; } closeSheet(); load(); });
+      };
+    }
+    paint();
+  }
+
+  // ───── Update on eBay (the one place a live listing changes) and Compare with eBay ─────
+  function updateOnEbay(sku) {
+    api('POST', '/api/listings2/' + sku + '/update', { confirm: false }).then(function (d) {
+      if (!d.success) { sheet('<h3>Update on eBay</h3><div class="err" id="updmsg">' + esc(d.error || 'Nothing to update.') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; return; }
+      sheet('<h3>Update on eBay?</h3><div id="updlines">' + d.lines.map(function (l) { return '<p>' + esc(l) + '</p>'; }).join('') + '</div><div class="small">One change request goes to eBay for exactly these fields. Nothing else is touched. If eBay refuses a field, you see eBay\'s words and nothing else changes.</div><div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Yes, change the live listing</button></div>');
+      $('#cancel').onclick = closeSheet;
+      $('#ok').onclick = function () {
+        $('#ok').disabled = true; $('#ok').textContent = 'Sending...';
+        api('POST', '/api/listings2/' + sku + '/update', { confirm: true, fields: d.changes.map(function (c) { return c.field; }) }).then(function (r) {
+          if (!r.success) { sheet('<h3>eBay did not take it</h3><div class="err" id="updmsg">' + esc(r.ebay_reason || r.error) + '</div><div class="small">Nothing else on the listing was changed.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; load(); return; }
+          if (r.warning) { sheet('<h3>Sent</h3><div class="err" id="updmsg">' + esc(r.warning) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; } else closeSheet();
+          load();
+        }).catch(function () {
+          sheet('<h3>No answer</h3><div class="err" id="updmsg">The app did not get an answer, so it cannot say whether eBay took the change. Tap Compare with eBay to check before trying again.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
+        });
+      };
+    }).catch(function () {
+      sheet('<h3>Update on eBay</h3><div class="err" id="updmsg">Could not reach the server. Nothing was sent.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
+    });
+  }
+  function compareWithEbay(sku, btn) {
+    if (btn) btn.textContent = 'Reading eBay...';
+    api('POST', '/api/listings2/' + sku + '/compare', {}).then(function (d) {
+      if (!d.success) { sheet('<h3>Compare with eBay</h3><div class="err" id="cmpmsg">' + esc(d.ebay_reason || d.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
+      load();
+    }).catch(function () {
+      sheet('<h3>Compare with eBay</h3><div class="err" id="cmpmsg">Could not reach the server. Nothing was changed.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
+    });
+  }
+  // On a listed item the one-tap buttons only change the app, but they still say so first.
+  function liveConfirm(it, text, yes, go) {
+    if (it.status !== 'listed') { go(); return; }
+    confirmSheet('This item is live on eBay', text + ' This is not sent to eBay until you tap Update on eBay.', yes, go);
   }
   function edit(sku, what) {
     var it = find(sku); if (!it) return;
@@ -366,7 +622,7 @@ var CLIENT = String(function () {
   }
 
   document.addEventListener('click', function (ev) {
-    var t = ev.target.closest('button,a,input,[data-edit]'); if (!t) { $('#toolsbox').classList.remove('open'); return; }
+    var t = ev.target.closest('button,a,input,[data-edit],[data-act]'); if (!t) { $('#toolsbox').classList.remove('open'); return; }
     if (t.id === 'tools') { $('#toolsbox').classList.toggle('open'); return; }
     if (t.dataset.filter) { state.filter = t.dataset.filter; render(); return; }
     if (t.classList.contains('bulk')) { state.selected[t.dataset.sku] = t.checked; render(); return; }
@@ -375,14 +631,30 @@ var CLIENT = String(function () {
     var act = t.dataset.act;
     if (!act) { if (t.id === 'clearpage') { $('#toolsbox').classList.remove('open'); confirmSheet('Clear page', 'This hides every listing from the page. Photos and records stay on disk.', 'Clear page', function () { api('POST', '/api/clear-listings', { confirm: 'CLEAR' }).then(load); }); } return; }
     if (act === 'details') { state.open[sku] = !state.open[sku]; render(); }
-    else if (act === 'photos') { state.photos[sku] = !state.photos[sku]; render(); }
+    else if (act === 'photos') managePhotos(sku);
+    else if (act === 'viewer') openViewer(sku, parseInt(t.dataset.i, 10));
+    else if (act === 'vclose') closeViewer();
+    else if (act === 'vprev') { state.viewer.i--; paintViewer(); }
+    else if (act === 'vnext') { state.viewer.i++; paintViewer(); }
+    else if (act === 'vmain') { var vs = state.viewer; movePhoto(vs.sku, vs.i, 0).then(function () { vs.i = 0; paintViewer(); }); }
+    else if (act === 'vearlier') { var ve = state.viewer; movePhoto(ve.sku, ve.i, ve.i - 1).then(function () { ve.i--; paintViewer(); }); }
+    else if (act === 'vlater') { var vl = state.viewer; movePhoto(vl.sku, vl.i, vl.i + 1).then(function () { vl.i++; paintViewer(); }); }
+    else if (act === 'vdelete') { deletePhoto(state.viewer.sku, state.viewer.i); }
+    else if (act === 'pm_main') movePhoto(sku, parseInt(t.dataset.i, 10), 0).then(function () { managePhotos(sku); });
+    else if (act === 'pm_earlier') movePhoto(sku, parseInt(t.dataset.i, 10), parseInt(t.dataset.i, 10) - 1).then(function () { managePhotos(sku); });
+    else if (act === 'pm_later') movePhoto(sku, parseInt(t.dataset.i, 10), parseInt(t.dataset.i, 10) + 1).then(function () { managePhotos(sku); });
+    else if (act === 'pm_delete') deletePhoto(sku, parseInt(t.dataset.i, 10));
+    else if (act === 'editspec') editSpecifics(sku);
+    else if (act === 'update') updateOnEbay(sku);
+    else if (act === 'compare') compareWithEbay(sku, t);
     else if (act === 'more') { state.open[sku + ':more'] = true; render(); }
     else if (act === 'preview') preview(sku);
-    else if (act === 'lot') api('POST', '/api/listings2/' + sku + '/edit', { fields: { lot_size: t.dataset.n } }).then(function (d) { if (!d.success) alert(d.error); load(); });
-    else if (act === 'add_closing') api('POST', '/api/listings2/' + sku + '/action', { action: 'add_closing_line' }).then(function (d) { if (!d.success) alert(d.error); load(); });
+    else if (act === 'lot') { var itl = find(sku), nl = t.dataset.n; liveConfirm(itl, 'Lot size ' + itl.lot.lot_size + ' -> ' + nl + ' in the app.', 'Change the app', function () { api('POST', '/api/listings2/' + sku + '/edit', { fields: { lot_size: nl } }).then(function (d) { if (!d.success) alert(d.error); load(); }); }); }
+    else if (act === 'add_closing') { var itc = find(sku); liveConfirm(itc, 'The standard closing line is added to the description in the app.', 'Change the app', function () { api('POST', '/api/listings2/' + sku + '/action', { action: 'add_closing_line', confirmed: true }).then(function (d) { if (!d.success) alert(d.error); load(); }); }); }
     else if (act === 'specifics') { t.textContent = 'Checking...'; api('POST', '/api/listings2/' + sku + '/specifics', {}).then(function (d) { if (!d.success) alert(d.error); load(); }); }
     else if (act === 'rfk') api('POST', '/api/listings2/' + sku + '/action', { action: 'ready_for_kendall' }).then(function (d) { if (!d.success) alert(d.error); load(); });
-    else if (act === 'approve' || act === 'use_change' || act === 'keep_mine') api('POST', '/api/listings2/' + sku + '/action', { action: act }).then(function (d) { if (!d.success) alert(d.error); load(); });
+    else if (act === 'approve') api('POST', '/api/listings2/' + sku + '/action', { action: act }).then(function (d) { if (!d.success) alert(d.error); load(); });
+    else if (act === 'use_change' || act === 'keep_mine') { var itu = find(sku); liveConfirm(itu, act === 'use_change' ? 'The rule\'s change replaces your text in the app.' : 'Your text stays as it is in the app.', act === 'use_change' ? 'Use the change' : 'Keep mine', function () { api('POST', '/api/listings2/' + sku + '/action', { action: act, confirmed: true }).then(function (d) { if (!d.success) alert(d.error); load(); }); }); }
     else if (act === 'sendback') {
       sheet('<h3>Send back</h3><label for="nt">Short note for Reese</label><textarea id="nt"></textarea><div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Send back</button></div>');
       $('#cancel').onclick = closeSheet; $('#ok').onclick = function () { api('POST', '/api/listings2/' + sku + '/action', { action: 'send_back', note: $('#nt').value }).then(afterSave); };
@@ -391,12 +663,6 @@ var CLIENT = String(function () {
       var it = find(sku);
       confirmSheet('List on eBay', 'List "' + it.title + '" at ' + money(it.price.amount) + '?', 'List on eBay', function () {
         listOne(sku).then(function (d) { if (!d.success) { sheet('<h3>eBay did not take it</h3><div class="err">' + esc(d.ebay_reason || d.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; } load(); });
-      });
-    }
-    else if (act === 'sendprice') {
-      var it2 = find(sku);
-      confirmSheet('Send new price and offers to eBay?', 'New price ' + money(it2.price.amount) + ', auto-accept ' + money(it2.auto_accept.amount) + '.', 'Send', function () {
-        api('POST', '/api/listings2/' + sku + '/send-price', {}).then(function (d) { if (!d.success) alert(d.error); load(); });
       });
     }
     else if (act === 'dots') {
@@ -457,6 +723,7 @@ function renderPage(opts) {
     + '<div class="chips" id="chips"></div></div>'
     + '<div class="wrap"><div id="list"><div class="empty">Loading...</div></div></div>'
     + '<div class="bar" id="bar"><button class="main" id="barbtn" type="button">List selected (0)</button></div>'
+    + '<div class="viewer" id="viewer" role="dialog" aria-label="Photo viewer"></div>'
     + '<div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>'
     + '<script>window.__ROLE__=' + JSON.stringify(role) + ';(function(){' + CLIENT + '})();</script>'
     + '</body></html>';

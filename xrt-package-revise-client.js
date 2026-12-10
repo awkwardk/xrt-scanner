@@ -164,7 +164,7 @@
   $('reviseBtn').addEventListener('click', function(){
     var items = selected().map(function(r){ return { itemId: r.itemId }; });
     if(!items.length) return;
-    if(!window.confirm('Revise ' + items.length + ' package' + (items.length === 1 ? '' : 's') + ' on eBay? Only weight, box, and shipping policy are sent.')) return;
+    if(!window.confirm('This will change ' + items.length + ' live eBay listing' + (items.length === 1 ? '' : 's') + '\n\n' + 'Revise ' + items.length + ' package' + (items.length === 1 ? '' : 's') + ' on eBay? Only weight, box, and shipping policy are sent.')) return;
     $('reviseBtn').disabled = true;
     api('POST', '/api/package-revise/apply', {
       confirm: $('typed').value.trim().toUpperCase(),

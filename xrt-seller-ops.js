@@ -1,4 +1,5 @@
 'use strict';
+var packageRevise = require('./xrt-package-revise');   // the one protected-SKU check (3099/3099-B1/3100/3100-B1)
 // Seller tools: best-offer auto-accept, stale stock, orders, markdown drafts,
 // payouts, promoted-listing suggestions, and a read-only multi-quantity
 // shipping check. No network here — callers pass in a client.
@@ -29,7 +30,8 @@ function defaultSettings(opts){
     unsupported_categories: [],
     photo_keep_days: 30,
     snapshot_keep_days: 14,
-    supplies_per_order: 1.5
+    supplies_per_order: 1.5,
+    auto_sync: false
   };
 }
 function keepDays(n, fallback){
@@ -83,6 +85,7 @@ function normalizeSettings(raw, opts){
   base.snapshot_keep_days = keepDays(raw.snapshot_keep_days, 14);
   var supplies = parseFloat(raw.supplies_per_order);
   base.supplies_per_order = (isFinite(supplies) && supplies >= 0 && supplies <= 100) ? Math.round(supplies * 100) / 100 : 1.5;
+  base.auto_sync = raw.auto_sync === true || raw.auto_sync === 'true' || raw.auto_sync === 'on';
   return base;
 }
 
@@ -103,6 +106,27 @@ function htmlEscape(s){
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/** The first line of every confirm that can change more than one live eBay listing. N comes from the real list. */
+function liveCountHeader(n){ n = Number(n) || 0; return 'This will change ' + n + ' live eBay listing' + (n === 1 ? '' : 's'); }
+/** Which active listings the auto-accept run would actually send a revise for (not an unsupported category, and a price to work from). */
+/** Which part of a settings save touches live listings: the auto-accept percent or an item override changed, or the automatic sync is being turned on. */
+function liveSettingsChange(oldS, newS){
+  oldS = normalizeSettings(oldS); newS = normalizeSettings(newS);
+  return {
+    offer: oldS.best_offer_accept_pct !== newS.best_offer_accept_pct || JSON.stringify(oldS.item_overrides) !== JSON.stringify(newS.item_overrides),
+    syncOn: !oldS.auto_sync && newS.auto_sync
+  };
+}
+function bestOfferPlan(items, settings){
+  settings = normalizeSettings(settings);
+  var unsupported = settings.unsupported_categories || [];
+  return (items || []).filter(function(item){
+    if(packageRevise.isProtectedSku(item.sku)) return false;
+    var cat = String(item.categoryId || '');
+    if(cat && unsupported.indexOf(cat) >= 0) return false;
+    return !!acceptPriceFor({ itemId: item.itemId, price: item.price, best_offer_accept_pct: item.best_offer_accept_pct, listing: { suggested_price: item.price } }, settings);
+  });
+}
 function acceptPriceFor(record, settings){
   settings = normalizeSettings(settings);
   record = record || {};
@@ -243,6 +267,7 @@ function markdownPlan(items, settings, now){
   var decide = [];
   var held = [];
   (items || []).forEach(function(item){
+    if(packageRevise.isProtectedSku(item.sku)) return;
     var days = ageDays(item.startTime, now);
     var tier = tierForAge(days, settings.markdown_tiers);
     if(!tier) return;
@@ -977,6 +1002,13 @@ function runBestOfferSync(items, settings, client, cb, onProgress){
     }
     var item = items[i++];
     var cat = String(item.categoryId || '');
+    if(packageRevise.isProtectedSku(item.sku)){
+      var prot = { itemId: item.itemId, kind: 'protected', reason: '3099-B1 and 3100-B1 are left alone' };
+      skipped.push(prot);
+      report(prot);
+      next();
+      return;
+    }
     if(cat && unsupported.indexOf(cat) >= 0){
       var known = { itemId: item.itemId, kind: 'category', reason: 'category does not support auto-accept' };
       skipped.push(known);
@@ -1282,12 +1314,13 @@ function settingsPageHtml(settings, role, run){
       + '<p><label>Supplies estimate per order. The weekly supplies sheet is not connected, so Profit checks labels this as estimated.<br>$ <input name="supplies_per_order" value="' + s.supplies_per_order + '" style="padding:10px;width:120px;font-size:16px;"></label></p>'
       + '<h2>Markdown tiers</h2><p>Day it starts, day it ends (blank means “and older”), percent off. Leave the percent blank for “decide list” (no automatic sale).</p><div id="tiers">' + tiers + '</div>'
       + '<p><button type="button" id="addTier" style="padding:10px 14px;">Add a tier</button></p>'
+      + '<p><label style="font-size:16px;"><input type="checkbox" name="auto_sync"' + (s.auto_sync ? ' checked' : '') + ' style="width:20px;height:20px;vertical-align:middle;"> Automatic auto-accept sync (every 6 hours). Off by default. When off, the app makes no automatic calls to eBay for this.</label></p>'
       + '<p><button type="submit" style="padding:12px 18px;background:#1565c0;color:#fff;border:none;border-radius:6px;font-weight:bold;font-size:16px;">Save settings</button></p>'
       + '<p id="settingsMsg" style="font-weight:bold;"></p></form>'
       + '<script>'
       + 'document.getElementById("addTier").onclick=function(){var d=document.createElement("div");d.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;";d.innerHTML="<input name=\\"start\\" style=\\"width:70px;padding:8px;\\"><input name=\\"end\\" placeholder=\\"open\\" style=\\"width:70px;padding:8px;\\"><input name=\\"pct\\" placeholder=\\"decide\\" style=\\"width:80px;padding:8px;\\"><button type=\\"button\\" data-remove=\\"new\\" style=\\"padding:8px 12px;\\">Remove</button>";document.getElementById("tiers").appendChild(d);};'
       + 'document.getElementById("tiers").onclick=function(ev){var btn=ev.target;while(btn&&btn!==this&&(!btn.getAttribute||btn.getAttribute("data-remove")==null))btn=btn.parentNode;if(!btn||btn===this)return;var row=btn.parentNode;if(row&&row.parentNode)row.parentNode.removeChild(row);};'
-      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,supplies_per_order:f.supplies_per_order.value,markdown_tiers:tiers,item_overrides:overs};fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){var m=document.getElementById("settingsMsg");m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?"Saved. Active listings are being updated.":(d.error||"Could not save");}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
+      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,supplies_per_order:f.supplies_per_order.value,auto_sync:f.auto_sync.checked,markdown_tiers:tiers,item_overrides:overs};var m0=document.getElementById("settingsMsg");m0.style.color="#555";m0.textContent="Counting the live listings this changes...";fetch("/api/best-offer/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(pv){var m=document.getElementById("settingsMsg");if(!pv.success){m.style.color="#c62828";m.textContent=pv.error||"Could not count the live listings. Nothing was saved or sent.";return;}if(pv.needs_confirm){if(!confirm(pv.header+"\\n\\n"+pv.why+" Save the settings?")){m.style.color="#555";m.textContent="Nothing was saved or sent.";return;}body.confirmed=true;}return fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?("Saved."+(pv.offer?" Active listings are being updated.":"")+(pv.syncOn?" Automatic sync starts at the next scheduled run.":"")):(d.error||"Could not save");});}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
       + '</script>';
   var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Supplies estimate: $' + moneyText(s.supplies_per_order) + ' per order</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
@@ -1328,7 +1361,7 @@ function markdownPageHtml(state, role, note){
     return '<li style="margin-bottom:12px;"><strong>' + pct + '% off</strong> · ' + n + ' items · ' + live + button + '</li>';
   }).join('');
   var build = role === 'admin' ? '<p><button type="button" onclick="buildDrafts()" style="padding:12px 16px;font-weight:bold;">Build this week\'s drafts</button> <span id="buildMsg"></span></p>' : '';
-  var script = '<script>function buildDrafts(){fetch("/api/markdown/build",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(d.success){location.reload();}else{document.getElementById("buildMsg").textContent=d.error||"Could not build";}});}function approveMarkdown(id){var pin=(document.getElementById("pin_"+id)||{}).value||"";fetch("/api/markdown/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,pin:pin})}).then(function(r){return r.json();}).then(function(d){if(d.success){location.reload();}else{var m=document.getElementById("msg_"+id);if(m)m.textContent=d.error||"Not approved";}});}</script>';
+  var script = '<script>function buildDrafts(){fetch("/api/markdown/build",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(d.success){location.reload();}else{document.getElementById("buildMsg").textContent=d.error||"Could not build";}});}function approveMarkdown(id){var pin=(document.getElementById("pin_"+id)||{}).value||"";var m=document.getElementById("msg_"+id);fetch("/api/markdown/preview?id="+encodeURIComponent(id)).then(function(r){return r.json();}).then(function(pv){if(!pv.success){if(m)m.textContent=pv.error||"Could not read the draft";return;}if(!confirm((pv.header||"")+"\\n\\n"+pv.lines.join("\\n")+"\\n\\nMake this sale live and change these prices on eBay?")){if(m)m.textContent="Nothing was sent.";return;}return fetch("/api/markdown/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,pin:pin,confirmed:true})}).then(function(r){return r.json();}).then(function(d){if(d.success){location.reload();}else{if(m)m.textContent=d.error||"Not approved";}});}).catch(function(){if(m)m.textContent="Could not reach the server. Check the sale before trying again.";});}</script>';
   return pageShell('Markdowns', role, '<h1>Markdowns</h1>' + noteBox(note)
     + '<p>Each weekly sale is saved as a draft. It does not go on eBay until Kendall enters his PIN. Items in the “decide list” tier are left out. Watcher offers are not sent from here.</p>'
     + build + '<ul>' + (drafts || '<li>No draft yet.</li>') + '</ul>' + script);
@@ -1530,6 +1563,9 @@ module.exports = {
   parseActiveXml: parseActiveXml,
   pullActiveListings: pullActiveListings,
   runBestOfferSync: runBestOfferSync,
+  liveCountHeader: liveCountHeader,
+  bestOfferPlan: bestOfferPlan,
+  liveSettingsChange: liveSettingsChange,
   syncAutoAccept: syncAutoAccept,
   createMarkdownDrafts: createMarkdownDrafts,
   approveMarkdown: approveMarkdown,
@@ -1614,7 +1650,7 @@ module.exports = {
 
 function pictureRepairExcluded(sku, rec){
   var names = [String(sku || ''), String(rec && rec.sku || ''), String(rec && rec.listing && rec.listing.custom_sku || '')];
-  return names.indexOf('3099-B1') >= 0 || names.indexOf('3100-B1') >= 0;
+  return names.some(function(n){ return n && packageRevise.isProtectedSku(n); });   // the shared check: 3099, 3099-B1, 3100, 3100-B1
 }
 function photoRepairSkuList(records, now){
   var ids = [];
@@ -2137,8 +2173,9 @@ function photoRepairClientScript(){
     'var msg=document.getElementById("photoCheckMsg");',
     'var btn=document.getElementById("photoRepairBtn");',
     'if(!pin){msg.textContent="Enter Kendall\'s PIN.";return;}',
+    'if(!confirm("This will change "+skus.length+" live eBay listing"+(skus.length===1?"":"s")+"\\n\\nPhotos are put back on each listing. Price and title are not changed. Continue?")){msg.textContent="Nothing was sent.";return;}',
     'btn.disabled=true;msg.textContent="Putting photos on eBay...";',
-    'fetch("/api/photo-repair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,skus:skus,apply:true})}).then(function(r){return r.json();}).then(function(d){',
+    'fetch("/api/photo-repair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,skus:skus,apply:true,confirmed:true})}).then(function(r){return r.json();}).then(function(d){',
     'btn.disabled=false;d=d||{};',
     'var rows=d.results||[];',
     'var replaced=rows.filter(function(row){return row&&row.revised===true;});',

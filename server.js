@@ -2097,8 +2097,30 @@ function rememberActiveItems(items){
   try { fs.writeFileSync(ACTIVE_LISTINGS_FILE, JSON.stringify(saved, null, 2)); } catch(e){}
   return saved;
 }
+// The lines the markdown Approve confirmation shows: for every item in the sale, SKU or item number, old price -> new price,
+// and the auto-accept that goes with the new price. Nothing here talks to eBay.
+function markdownConfirmLines(draft){
+  var disc = (((draft && draft.body) || {}).selectedInventoryDiscounts || [])[0] || {};
+  var ids = ((disc.inventoryCriterion || {}).listingIds) || [];
+  var pct = parseFloat((disc.discountBenefit || {}).percentageOffItem) || 0;
+  var cached = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] });
+  var settings = readSellerSettings();
+  return ids.filter(function(itemId){
+    var it = (cached.items || []).filter(function(i){ return String(i.itemId) === String(itemId); })[0];
+    return !(it && l2Protected(it.sku));
+  }).map(function(itemId){
+    var item = (cached.items || []).filter(function(i){ return String(i.itemId) === String(itemId); })[0];
+    if(!item) return 'This will change the live eBay listing for item ' + itemId + ': price (the current price is not cached, so the new price cannot be shown)';
+    var oldP = Number(item.price) || 0;
+    var newP = Math.round(oldP * (100 - pct)) / 100;
+    var cat = String(item.categoryId || '');
+    var q = cat && settings.unsupported_categories.indexOf(cat) >= 0 ? null : ops.acceptPriceFor({ ebay_item_id: item.itemId, listing: { suggested_price: newP }, best_offer_accept_pct: item.best_offer_accept_pct }, settings);
+    return 'This will change the live eBay listing for ' + (item.sku ? 'SKU ' + item.sku + ' (item ' + itemId + ')' : 'item ' + itemId) + ': Price $' + oldP.toFixed(2) + ' -> $' + newP.toFixed(2) + ', auto-accept ' + (q ? '$' + Number(q.amount).toFixed(2) : 'left off in this category');
+  });
+}
 function schedulePriceRevise(record){
   if(!record || !record.ebay_item_id) return;
+  if(l2Protected(record.sku) || l2Protected(record.listing && record.listing.custom_sku)) return;
   withSellerClient(function(err, client){
     if(err) return;
     var settings = readSellerSettings();
@@ -2110,10 +2132,7 @@ function schedulePriceRevise(record){
     var xml = ops.revisePriceXml(record.ebay_item_id, bin, quote ? quote.amount : 0, 'FixedPriceItem', blocked);
     client.trading('ReviseFixedPriceItem', xml, function(e, sc, body){
       if(!e && ops.bestOfferUnsupported(body)){
-        if(cat && settings.unsupported_categories.indexOf(cat) < 0){
-          settings.unsupported_categories.push(cat);
-          try { writeSellerSettings(settings); } catch(w){}
-        }
+        if(cat && settings.unsupported_categories.indexOf(cat) < 0) rememberUnsupportedOfferCategory(cat);   // re-reads settings, changes only its own key
         client.trading('ReviseFixedPriceItem', ops.revisePriceXml(record.ebay_item_id, bin, 0, 'FixedPriceItem', true), function(){});
         return;
       }
@@ -2147,6 +2166,24 @@ function recordOfferRun(client, result, run, cb){
     if(err) console.log('[OFFER] auto-accept: failed — could not read the sale end date');
     var list = body && (body.promotions || []);
     save(ops.storeSaleEnd(list, Date.now()));
+  });
+}
+// A settings Save only touches live listings when an auto-accept setting changed or the automatic sync is being turned on.
+function settingsLiveChange(body){
+  var cur = readSellerSettings();
+  var next = Object.assign({}, cur, body || {});
+  delete next.confirmed;
+  return { change: ops.liveSettingsChange(cur, next), next: next };
+}
+function bestOfferPreview(body, cb){
+  var want = ops.normalizeSettings(Object.assign({}, readSellerSettings(), body.best_offer_accept_pct != null ? { best_offer_accept_pct: body.best_offer_accept_pct } : {}, body.floor_pct != null ? { floor_pct: body.floor_pct } : {}));
+  withSellerClient(function(e1, client){
+    if(e1 || !client){ cb({ success: false, error: ((e1 && e1.message) || 'eBay is not connected') + '. Nothing was saved or sent.' }); return; }
+    ops.pullActiveListings(client, function(e2, items){
+      if(e2 || !items){ cb({ success: false, error: ((e2 && e2.message) || 'Could not read the live listings') + '. Nothing was saved or sent.' }); return; }
+      var plan = ops.bestOfferPlan(items, want);
+      cb({ success: true, count: plan.length, of: items.length, header: ops.liveCountHeader(plan.length) });
+    });
   });
 }
 function applyAutoAcceptAll(cb){
@@ -2204,8 +2241,10 @@ function applyAutoAcceptAll(cb){
         }
         result.items = items;
         if(result.usageLimit) run.error = result.error || tradingUsage.LIMIT_TEXT;
-        settings.unsupported_categories = result.unsupported || [];
-        try { writeSellerSettings(settings); } catch(w){ console.log('[OFFER] auto-accept: failed — could not save settings'); }
+        // re-read just before writing and change only our own key, so a Save made while this ran (the sync switch included) is not undone
+        var latest = readSellerSettings();
+        latest.unsupported_categories = result.unsupported || [];
+        try { writeSellerSettings(latest); } catch(w){ console.log('[OFFER] auto-accept: failed — could not save settings'); }
         try { rememberActiveItems(items); } catch(w){}
         recordOfferRun(client, result, run, function(){ cb(null, run); });
       }, function(snap){
@@ -2220,6 +2259,7 @@ function applyAutoAcceptAll(cb){
   }));
 }
 function retryDeferredOffers(){
+  // Runs whatever the sync switch says: it only finishes auto-accept changes that were already confirmed.
   var run = readJsonFile(OFFER_RUN_FILE, null);
   if(!run || !(run.waiting || []).length) return;
   var due = run.waiting.filter(function(row){ return !row.retryAfter || Date.parse(row.retryAfter) <= Date.now(); });
@@ -2281,7 +2321,10 @@ function safeJob(label, fn){
     catch(err){ console.log(label + ' — ' + (err && err.message ? err.message : err)); }
   };
 }
+function autoSyncOn(){ try { return readSellerSettings().auto_sync === true; } catch(e){ return false; } }
 function weeklySellerOps(){
+  // The "Automatic auto-accept sync" switch (Settings, default OFF) only stops the step that CHANGES listings. Reading the
+  // active listings, the weekly markdown drafts and the promoted report always run.
   withSellerClient(safeJob('[OFFER] weekly', function(err, client){
     if(err || !client) return;
     ops.pullActiveListings(client, safeJob('[OFFER] weekly', function(e2, items){
@@ -2293,7 +2336,9 @@ function weeklySellerOps(){
       var changed = saved.items.filter(function(item){
         return oldPrice[item.itemId] != null && Math.abs(oldPrice[item.itemId] - item.price) >= 0.01;
       });
-      if(changed.length){
+      if(changed.length && !autoSyncOn()){
+        console.log('[OFFER] weekly: auto-accept revise skipped, switch off');
+      } else if(changed.length){
         guardTradingBurst({ aggregate: changed.length, revise: changed.length }, function(block){
           if(block) return;
           ops.runBestOfferSync(changed, readSellerSettings(), client, function(){});
@@ -3704,6 +3749,13 @@ function applyApprovedConditionFixes(body, callback){
       callback(null, { revised: 0, failed: 0, results: [], note: 'Nothing ready to send.' });
       return;
     }
+    if(body.confirmed !== true){
+      conditionFixBusy = false;
+      var needs = new Error(ops.liveCountHeader(chosen.length) + '. Confirm first (send confirmed: true). Nothing was sent.');
+      needs.needsConfirm = true; needs.count = chosen.length;
+      callback(needs);
+      return;
+    }
     getEbayToken(function(tErr, token){
       if(tErr || !token){ conditionFixBusy = false; callback(new Error('eBay is not connected')); return; }
       var results = [];
@@ -4240,6 +4292,14 @@ function handleSellerOps(req, res){
   }
   if(req.method === 'GET' && pathOnly === '/api/ops/repair-photos'){
     if(!buddyAuth(req, res)) return true;
+    if(query.apply === '1' && query.confirmed !== '1'){
+      // applying puts photos on live listings: needs the Yes (confirmed=1) with the count shown first. A dry run stays open.
+      runPhotoRepair(false, function(dry){
+        var opsN = ((dry && dry.results) || []).filter(function(row){ return row.itemId && !row.missing; }).length;
+        sendJSON(res, 409, { success: false, needs_confirm: true, count: opsN, header: ops.liveCountHeader(opsN), error: ops.liveCountHeader(opsN) + '. Add confirmed=1 to apply. Nothing was sent.' });
+      });
+      return true;
+    }
     runPhotoRepair(query.apply === '1', function(result){ sendJSON(res, 200, result); });
     return true;
   }
@@ -4293,7 +4353,16 @@ function handleSellerOps(req, res){
         sendJSON(res, 403, { success:false, error:'Enter Kendall\'s PIN to repair photos.' });
         return;
       }
-      runPhotoRepair(body.apply !== false, function(result){ sendJSON(res, 200, result); });
+      var rpApply = body.apply !== false;
+      if(rpApply && body.confirmed !== true){
+        // dry run is local only; it counts the listings the real run would try
+        runPhotoRepair(false, function(dry){
+          var rpN = ((dry && dry.results) || []).filter(function(row){ return row.itemId && !row.missing; }).length;
+          sendJSON(res, 409, { success: false, needs_confirm: true, count: rpN, header: ops.liveCountHeader(rpN), error: ops.liveCountHeader(rpN) + '. Confirm first (send confirmed: true). Nothing was sent.' });
+        });
+        return;
+      }
+      runPhotoRepair(rpApply, function(result){ sendJSON(res, 200, result); });
     });
     return true;
   }
@@ -4452,6 +4521,12 @@ function handleSellerOps(req, res){
           sendJSON(res, 200, plan || { readOnly: true, wrote: false, dryRun: true, plan: [] });
           return;
         }
+        // Putting photos back changes live listings: needs the Yes that showed "This will change N live eBay listings".
+        if(body.confirmed !== true){
+          var prN = ((plan && plan.plan) || []).filter(function(row){ return row && row.wouldRevisePictures; }).length;
+          sendJSON(res, 409, { success: false, needs_confirm: true, count: prN, header: ops.liveCountHeader(prN), error: ops.liveCountHeader(prN) + '. Confirm first (send confirmed: true). Nothing was sent.' });
+          return;
+        }
         getEbayToken(function(tErr, token){
           if(tErr || !token){ sendJSON(res, 200, { success: false, error: 'eBay is not connected', plan: plan && plan.plan }); return; }
           applyNamedPhotoRepair((plan && plan.plan) || [], token, function(aErr, out){
@@ -4589,6 +4664,7 @@ function handleSellerOps(req, res){
       if(err || !body){ sendJSON(res, 400, { error: 'Bad request' }); return; }
       applyApprovedConditionFixes(body, function(aErr, result){
         if(aErr){
+          if(aErr.needsConfirm){ sendJSON(res, 409, { success: false, needs_confirm: true, count: aErr.count, header: ops.liveCountHeader(aErr.count), error: aErr.message, revised: 0, failed: 0, results: [] }); return; }
           var limited = /already running/.test(aErr.message);
           sendJSON(res, limited ? 429 : 200, { error: aErr.message, revised: 0, failed: 0, results: [] });
           return;
@@ -4643,16 +4719,52 @@ function handleSellerOps(req, res){
   if(req.method === 'POST' && pathOnly === '/api/settings'){
     parseBody(req, function(err, body){
       if(err || !body){ sendJSON(res, 400, { success: false, error: 'Bad request' }); return; }
-      var saved = writeSellerSettings(body);
-      applyAutoAcceptAll(function(){});
+      // Saving settings starts an auto-accept update on every active listing, so it needs the Yes that showed "This will change N live
+      // eBay listings" (the count from /api/best-offer/preview). Without it nothing is saved and nothing is sent.
+      var lc3 = settingsLiveChange(body).change;
+      if((lc3.offer || lc3.syncOn) && body.confirmed !== true){ sendJSON(res, 409, { success: false, needs_confirm: true, error: 'Confirm first. Use the Save button on the Settings page, which shows how many live eBay listings this changes.' }); return; }
+      delete body.confirmed;
+      var saved = writeSellerSettings(Object.assign({}, readSellerSettings(), body));
+      if(lc3.offer) applyAutoAcceptAll(function(){});
       sendJSON(res, 200, { success: true, settings: saved });
     });
     return true;
   }
+  if(req.method === 'POST' && pathOnly === '/api/best-offer/preview'){
+    // READ ONLY: the real active-listing list from eBay, and how many of them the auto-accept run would send a revise for.
+    parseBody(req, function(err, body){
+      body = body || {};
+      var lc2 = settingsLiveChange(body).change;
+      // unrelated settings: no eBay call at all
+      if(!lc2.offer && !lc2.syncOn){ sendJSON(res, 200, { success: true, needs_confirm: false }); return; }
+      bestOfferPreview(body, function(pv){
+        if(pv.success){
+          pv.needs_confirm = true; pv.offer = lc2.offer; pv.syncOn = lc2.syncOn;
+          var liveHeader = pv.header;   // "This will change N live eBay listings"
+          pv.syncHeader = 'This can change ' + pv.count + ' live eBay listing' + (pv.count === 1 ? '' : 's') + ' on each automatic run';
+          pv.header = lc2.offer ? liveHeader : pv.syncHeader;
+          pv.why = (lc2.offer ? 'Auto-accept is set to ' + (body.best_offer_accept_pct != null ? body.best_offer_accept_pct : readSellerSettings().best_offer_accept_pct) + '% of each current price and will be sent to these listings now.' : '')
+            + (lc2.syncOn ? (lc2.offer ? ' Also: ' + pv.syncHeader + '.' : '') + ' The automatic sync runs every 6 hours and re-sends auto-accept for listings whose price changed.' : '');
+        }
+        sendJSON(res, 200, pv);
+      });
+    });
+    return true;
+  }
   if(req.method === 'POST' && pathOnly === '/api/best-offer/apply'){
-    applyAutoAcceptAll(function(err, result){
-      if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
-      sendJSON(res, 200, { success: true, updated: result.updated, skipped: result.skipped });
+    parseBody(req, function(err, body){
+      body = body || {};
+      // Applies auto-accept to every active listing. Needs the Yes that showed "This will change N live eBay listings".
+      if(body.confirmed !== true){
+        bestOfferPreview({}, function(pv){
+          sendJSON(res, 409, { success: false, needs_confirm: true, count: pv.count, header: pv.header, error: pv.success ? pv.header + '. Confirm first (send confirmed: true). Nothing was sent.' : pv.error });
+        });
+        return;
+      }
+      applyAutoAcceptAll(function(aErr, result){
+        if(aErr){ sendJSON(res, 200, { success: false, error: aErr.message }); return; }
+        sendJSON(res, 200, { success: true, updated: result.updated, skipped: result.skipped });
+      });
     });
     return true;
   }
@@ -4740,6 +4852,15 @@ function handleSellerOps(req, res){
     else sendOrders(readJsonFile(ORDERS_FILE, { orders: [] }));
     return true;
   }
+  if(req.method === 'GET' && pathOnly === '/api/markdown/preview'){
+    // what Approve would change, item by item. A read of local files only: nothing is sent to eBay.
+    if(req.xrtRole !== 'admin'){ sendJSON(res, 403, { success: false, error: 'Only Kendall approves a markdown.' }); return true; }
+    var mkState = readJsonFile(MARKDOWN_FILE, { drafts: [] });
+    var mkDraft = null; (mkState.drafts || []).forEach(function(d){ if(d.id === query.id) mkDraft = d; });
+    if(!mkDraft){ sendJSON(res, 404, { success: false, error: 'That draft is not here.' }); return true; }
+    var mkLines = markdownConfirmLines(mkDraft); sendJSON(res, 200, { success: true, count: mkLines.length, header: ops.liveCountHeader(mkLines.length), lines: mkLines });
+    return true;
+  }
   if(req.method === 'GET' && pathOnly === '/markdown'){
     var note = ops.reconnectNote(tokenMeta(), 'markdown', '/markdown');
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -4765,6 +4886,19 @@ function handleSellerOps(req, res){
       var draft = null;
       (state.drafts || []).forEach(function(d){ if(d.id === body.id) draft = d; });
       if(!draft){ sendJSON(res, 404, { success: false, error: 'That draft is not here.' }); return; }
+      // The sale and its price changes only go live after a Yes that has seen every item, old price -> new price, and the auto-accept.
+      if(body.confirmed !== true){ var mkL2 = markdownConfirmLines(draft); sendJSON(res, 409, { success: false, needs_confirm: true, count: mkL2.length, header: ops.liveCountHeader(mkL2.length), lines: mkL2, error: 'Confirm the price changes first.' }); return; }
+      // 3099-B1 and 3100-B1 never go into a sale, even from an older draft
+      (function(){
+        var disc0 = (((draft.body || {}).selectedInventoryDiscounts || [])[0]) || {};
+        var crit = disc0.inventoryCriterion || {};
+        var cache0 = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] }).items || [];
+        if(Array.isArray(crit.listingIds)) crit.listingIds = crit.listingIds.filter(function(id){
+          var it = cache0.filter(function(i){ return String(i.itemId) === String(id); })[0];
+          return !(it && l2Protected(it.sku));
+        });
+      })();
+      if(!(((((draft.body || {}).selectedInventoryDiscounts || [])[0] || {}).inventoryCriterion || {}).listingIds || [1]).length){ sendJSON(res, 200, { success: false, error: 'Nothing left to put on sale.' }); return; }
       withSellerClient(function(e2, client){
         if(e2){ sendJSON(res, 200, { success: false, error: e2.message }); return; }
         ops.approveMarkdown(client, draft, Date.now(), function(e3, result){
@@ -4780,6 +4914,7 @@ function handleSellerOps(req, res){
             (cached.items || []).forEach(function(item){
               if(String(item.itemId) !== String(itemId)) return;
               var bin = item.price * (100 - pct) / 100;
+              // runs only here, after the Yes above (body.confirmed), never on its own
               schedulePriceRevise({ ebay_item_id: item.itemId, ebay_category_id: item.categoryId, listing: { suggested_price: bin }, best_offer_accept_pct: item.best_offer_accept_pct });
             });
           });
@@ -5405,7 +5540,7 @@ function buildVoiceListingRecord(sku, parsedVoice, shelf, photoCount, extra){
   if(p.product_type) specifics.Type = p.product_type;
   if(p.features && p.features.length) specifics.Features = p.features.slice();
 
-  var includesLine = (p.includes && p.includes.length) ? p.includes.join(', ') : 'See photos';
+  var includesLine = joinIncludes(p.includes) || 'See photos';
   var testedLine = partsRepair
     ? 'Sold as-is for parts or repair. Not tested / not working.'
     : (powerTest === 'Pass' ? 'Powers on and was confirmed working during testing.' : 'See condition notes.');
@@ -5594,7 +5729,7 @@ function generateVoiceListingAI(sku, transcript, shelf, pvHints, weightLine, vis
       'Brand (from label, if read): ' + (v.brand || pvHints.brand || 'not confirmed'),
       'Model (from label, if read): ' + (v.model || pvHints.model || 'not confirmed'),
       'Category: ' + (v.category || pvHints.product_type || 'not specified'),
-      'Included items visible in photos: ' + (v.includes || (pvHints.includes && pvHints.includes.join(', ')) || 'see photos'),
+      'Included items visible in photos: ' + (listings2.normalizeListItem(v.includes) || joinIncludes(pvHints.includes) || 'see photos'),
       'Condition notes from photos: ' + (v.condition_notes || 'see photos'),
       'Detected from speech (confirm or correct): grade=' + (pvHints.grade || 'not stated') + ', power test=' + (pvHints.power_test || 'not stated') + ', eBay quantity=' + (pvHints.quantity || 1) + ', lot=' + (pvHints.is_lot && pvHints.lot_quantity > 1 ? ('Lot of ' + pvHints.lot_quantity + ' (one purchase, do not set eBay quantity to the lot size)') : 'not a lot'),
       'Shelf location: ' + (shelf || 'not recorded'),
@@ -6526,8 +6661,9 @@ const server = http.createServer(function(req, res) {
     try {
       if(listings2.handleRequest(req, res, {
         dataDir: DATA_DIR, role: req.xrtRole, readSettings: readSellerSettings,
-        sender: l2LiveSend, priceSender: l2LivePriceSend, fetchAspects: l2FetchAspects,
-        lock: lockListingSend, withLock: withListingLock,
+        sender: l2LiveSend, priceSender: l2LivePriceSend, updateSender: l2LiveUpdate, fetchLiveItem: l2FetchLiveItem, fetchAspects: l2FetchAspects,
+        lock: lockListingSend, withLock: withListingLock, isProtected: l2Protected,
+        paymentPolicyId: function(){ var pol = readEbayPolicies(); return pol && pol.payment_id ? pol.payment_id : null; },
         onListed: function(){ try { recomputePricingRules(); } catch(e){ console.log('[PRICE] rules rebuild failed: ' + e.message); } },
         answerKey: appendAnswerKeyRow
       })) return;
@@ -7526,6 +7662,32 @@ const server = http.createServer(function(req, res) {
     return;
   }
 
+  // "Send price to eBay" from the old card. The old page no longer changes a live price by itself. This is the one button,
+  // and it uses the same server function (l2LivePriceSend), the same admin-only live switch, the same per-SKU send lock and the
+  // same daily call gate as /listings2. The browser asks first with the SKU, the old and the new price.
+  if(req.method==='POST' && /^\/api\/listings\/[0-9A-Za-z_-]+\/send-price$/.test(req.url.split('?')[0])){
+    var spSku2 = req.url.split('?')[0].split('/')[3];
+    if(req.xrtRole !== 'admin'){ sendJSON(res, 403, {success:false, error:'Only Kendall changes a live listing.'}); return; }
+    parseBody(req, function(spe, spBody){
+      if(spe || !spBody || spBody.confirm !== true){ sendJSON(res, 400, {success:false, error:'Confirm the price change first.'}); return; }
+      var spRec2 = l2ReadFresh(spSku2);
+      if(!spRec2 || !spRec2.ebay_item_id){ sendJSON(res, 404, {success:false, error:'That listing is not live on eBay.'}); return; }
+      if(!listings2.readL2Settings(DATA_DIR).live_send){ sendJSON(res, 403, {success:false, error:'Live sending to eBay is switched off. Kendall turns it on in the /listings2 Tools menu.'}); return; }
+      var spRelease2 = lockListingSend(spSku2);
+      if(!spRelease2){ sendJSON(res, 409, {success:false, error:'SKU ' + spSku2 + ' is being sent right now. Wait for it to finish.'}); return; }
+      var spPayload2 = listings2.buildPayload(spRec2, { settings: readSellerSettings(), siblings: [] });
+      l2LivePriceSend(spPayload2, spRec2, function(spErr, info){
+        spRelease2();
+        if(spErr){ sendJSON(res, 502, {success:false, error: String(spErr.message || spErr)}); return; }
+        var again = l2ReadFresh(spSku2) || spRec2;
+        again.published_price = spPayload2.price;
+        try { fs.writeFileSync(path.join(DATA_DIR, 'items', String(spSku2), 'listing.json'), JSON.stringify(again, null, 2)); } catch(w){}
+        sendJSON(res, 200, {success:true, warning: (info && info.warning) || '', offer_left_off: !!(info && info.offerLeftOff), published_price: spPayload2.price});
+      });
+    });
+    return;
+  }
+
   // FIX 4: PATCH /api/listings/:sku -> update editable fields (quantity) on the listing record
   if(req.method==='PATCH' && req.url.startsWith('/api/listings/')){
     var pParts = req.url.split('?')[0].split('/');
@@ -7707,8 +7869,18 @@ const server = http.createServer(function(req, res) {
         var resp = {success:true, quantity: pRec.quantity, suggested_price: (pRec.listing && pRec.listing.suggested_price), photo_order: pRec.outputPhotos, item_specifics: (pRec.listing && pRec.listing.item_specifics), missing_specifics: pRec.missing_specifics, needs_specifics_review: pRec.needs_specifics_review, title: (pRec.listing && pRec.listing.title), condition_box: (pRec.listing && pRec.listing.condition_box), description_html: (pRec.listing && pRec.listing.description_html), ebay_category_id: pRec.ebay_category_id, ebay_category_name: pRec.ebay_category_name, category_confirmed: pRec.category_confirmed, box_dimensions: shownPkg.boxSize || '', box_size: shownPkg.boxSize || '', condition_id: condView.id, condition_label: conditionPolicy.conditionChoiceLabel(condView.id), condition_how: conditionPolicy.conditionHowText(condView.decision || {}, pRec), condition_warning: conditionPolicy.conditionConflictWarning(pRec, condView.id), condition_returns: conditionPolicy.returnPolicyLabel(condView.id, returnsGrade), condition_badge: conditionPolicy.displayConditionLabel(pRec), grade: (pRec.meta && pRec.meta.grade) || ''};
         if(extra){ Object.keys(extra).forEach(function(k){ resp[k] = extra[k]; }); }
         if(parsed.photo_order !== undefined) resp.ebay_updated = false;
+        // A price (or offer percent) edit changes the app only. eBay changes only when Kendall confirms "Send price to eBay".
+        if(priceTouched){
+          resp.ebay_updated = false;
+          resp.listed = !!pRec.ebay_item_id;
+          if(pRec.ebay_item_id){
+            var pq = ops.acceptPriceFor(pRec, readSellerSettings());
+            resp.on_ebay_price = pRec.published_price != null ? pRec.published_price : null;
+            resp.new_price = pRec.listing && pRec.listing.suggested_price;
+            resp.new_accept = pq ? pq.amount : null;
+          }
+        }
         sendJSON(res, 200, resp);
-        if(priceTouched) schedulePriceRevise(pRec);
       }
       // Operator-triggered re-resolve: clicking a "(set)"/183446 category on /api/listings runs
       // the same progressive clean-query resolver (Error [87] prevention) used at publish time —
@@ -9233,37 +9405,18 @@ function postRefreshItem(item, callback){
         return;
       }
 
-      // ERROR 240 GUARD 2 — required item specifics. Validates against the live
-      // Taxonomy API (getItemAspectsForCategory), the same authoritative source
-      // the main post path uses, auto-fills what can be derived, and refuses to
-      // submit while a required aspect is still blank. Wrapped so a validation
-      // fault can never block an otherwise valid post.
+      // ERROR 240 GUARD 2 — required item specifics. Checked against eBay's own list for the category. The poster does NOT
+      // invent values any more (no auto-fill, no "Not Specified"): if a required specific is missing, this item is skipped, the
+      // reason is saved on the poster page ("Missing required specifics: ..."), and the queue moves on. The poster never edits
+      // the title, condition text or description of the item it reposts.
       getItemAspectsForCategory(record.listing.category_id, token, function(_aErr, requiredAspects){
         try {
           if(requiredAspects && requiredAspects.length){
-            var isObj = record.listing.item_specifics || {};
-            function presentMap(o){
-              var p = {};
-              Object.keys(o).forEach(function(k){
-                var v = o[k];
-                var has = Array.isArray(v) ? v.join('').trim() : String(v == null ? '' : v).trim();
-                if(has) p[String(k).toLowerCase()] = true;
-              });
-              return p;
-            }
-            var present = presentMap(isObj);
-            var missing = requiredAspects.filter(function(name){ return !present[String(name).toLowerCase()]; });
-            if(missing.length){
-              console.log('[REFRESH] auto-filling missing required specifics for "' + record.listing.title + '": ' + missing.join(', '));
-              autoFillRequiredSpecifics(isObj, missing, { model: isObj.Model, isLot: false });
-              record.listing.item_specifics = isObj;
-              var present2 = presentMap(isObj);
-              var stillMissing = requiredAspects.filter(function(name){ return !present2[String(name).toLowerCase()]; });
-              if(stillMissing.length){
-                finishFail('Missing required eBay item specifics for category ' + record.listing.category_id + ': '
-                  + stillMissing.join(', ') + ' — add them on the card, then retry. (Blocked before submit to avoid eBay Error 240.)');
-                return;
-              }
+            var missingRefresh = publishMissingRequired(record, requiredAspects);
+            if(missingRefresh.length){
+              console.log('[REFRESH] skipping "' + record.listing.title + '": missing required specifics ' + missingRefresh.join(', '));
+              finishFail('Missing required specifics: ' + missingRefresh.join(', ') + '. Add them on the card, then retry.');
+              return;
             }
           }
         } catch(_v){ console.log('[REFRESH] specifics validation skipped: ' + _v.message); }
@@ -10000,7 +10153,7 @@ function buildListingSystemPrompt(){
     'Section rules:',
     '- Overview: 1-3 sentences. What the item IS and who it is for. No condition detail, no',
     '  accessory list, no test results, no specs — those belong to their own sections.',
-    '- What\'s Included: a <ul> listing ONLY what is physically visible in the photos. One line per item.',
+    '- What\'s Included: a <ul> listing ONLY what is physically visible in the photos. One line per item, with no period or comma at the end of a line.',
     '- Condition: cosmetic state only — wear, scuffs, scratches, dents, discoloration, and their',
     '  locations. Also note what is clean or undamaged. No functionality claims here.',
     '- Testing Notes: what was tested and the result, when a test actually happened. Every negative or',
@@ -11741,6 +11894,22 @@ function buildItemSpecificsXml(spec){
 }
 
 // Build the AddItem XML. opts: {categoryId, conditionId, pictureUrls}
+// A placeholder is never a value: "Not Specified", "See Description", "Unbranded" and the like are left out of every request.
+function dropPlaceholderSpecifics(spec){
+  var out = {};
+  Object.keys(spec || {}).forEach(function(k){
+    var v = spec[k];
+    var text = Array.isArray(v) ? v.join(', ') : String(v == null ? '' : v);
+    if(listings2.PLACEHOLDER_RE.test(text.trim())) return;
+    out[k] = v;
+  });
+  return out;
+}
+// One way to join what is included: every item cleaned by the same normalizer /listings2 uses (no period left hanging before
+// the separator), joined with a comma and a space.
+function joinIncludes(list){
+  return (Array.isArray(list) ? list : []).map(function(x){ return listings2.normalizeListItem(x); }).filter(Boolean).join(', ');
+}
 function buildAddItemXml(record, opts){
   opts = opts || {};
   var listing = record.listing || {};
@@ -11749,11 +11918,9 @@ function buildAddItemXml(record, opts){
   // Universal Error 240 safety net: strip external links/citations here too, regardless of whether
   // sanitizeListingData already ran upstream for this record's pipeline — every AddItem/Revise call
   // goes through this one function, so this guarantees no pipeline can slip a link past it.
+  // The title goes out exactly as saved: no cut, no "Sealed" capping. (A title over 80 characters is stopped by the publish
+  // check before it gets here, and eBay would refuse it with its own words.)
   var title = String(stripExternalLinks(listing.title || ('SKU ' + sku)));
-  try {
-    if(/\bsealed\b/i.test(title)) title = require('./xrt-condition').capTitle(title, 'Sealed');
-  } catch(capErr){}
-  title = title.slice(0, 80); // truncate title to 80
   var descHtml = stripExternalLinks(listing.description_html || listing.condition_box || ('<p>' + xmlEscape(title) + '</p>'));
   var categoryId = opts.categoryId || listing.category_id || 293;
   var price = listing.suggested_price || listing.avg_sold_price || 0;
@@ -11772,35 +11939,7 @@ function buildAddItemXml(record, opts){
     condFallback = require('./xrt-condition').fallbackConditionSentence(record, condTail);
   } catch(condFallbackErr){}
   var condDesc = stripExternalLinks((listing.condition_box && listing.condition_box.trim()) ? listing.condition_box : condFallback);
-  try {
-    var condMod = require('./xrt-condition');
-    var condCheck = condMod.resolveCondition({
-      notes: [(meta && meta.voice_transcript) || '', (meta && meta.notes) || '', (meta && meta.test_notes) || ''].join('\n'),
-      grade: meta && meta.grade,
-      explicitGrade: (meta && meta.grade_explicit) ? meta.grade : '',
-      partsSpoken: !!(meta && (meta.parts_spoken || meta.powerTest === 'Fail'))
-    });
-    var sentCond = parseInt(opts.conditionId, 10) || storedCond;
-    var newSent = sentCond === 1000 || sentCond === 1500;
-    var sealedNotes = !!(condCheck.pack && condCheck.pack.sealed && !condCheck.pack.opened);
-    if(condCheck.forbidUntested || newSent){
-      title = condMod.stripUntested(title);
-      condDesc = condMod.stripUntested(condDesc);
-      descHtml = condMod.stripUntestedHtml(descHtml);
-      if(sealedNotes && !/\bsealed\b/i.test(title)) title = condMod.ensureSealedTitle(title, condCheck.pack);
-    }
-    // As-is items lead the condition description with the as-is sentence.
-    // Only for the request being built; the saved draft is not rewritten here.
-    if(!(sealedNotes && sentCond === 1000) && condMod.isAsIsRecord(record)){
-      condDesc = condMod.leadAsIsText(condDesc);
-      descHtml = condMod.leadAsIsHtml(descHtml);
-    }
-    // Working line in the condition description when notes or the prior listing
-    // say the item was tested and works. Request only; saved draft not rewritten.
-    var workListing = { title: title, condition_box: condDesc, condition_id: sentCond };
-    condMod.applyWorkingLine(workListing, { id: sentCond }, record);
-    condDesc = workListing.condition_box;
-  } catch(wordErr){}
+  // No condition-wording rules at send time (no "untested" strip, no as-is lead, no working line). The saved text is what goes.
   var desc = cdataSafe(descHtml);
   // FIX 4: quantity may be set on the listing record (PATCH /api/listings/:sku) or meta
   var qty = parseInt(listing.quantity || record.quantity || meta.quantity || 1, 10) || 1;
@@ -11909,7 +12048,7 @@ function buildAddItemXml(record, opts){
     + '<PostalCode>93612</PostalCode>'
     + '<Quantity>' + qty + '</Quantity>'
     + '<SKU>' + xmlEscape(customSku) + '</SKU>'
-    + buildItemSpecificsXml(listing.item_specifics)
+    + buildItemSpecificsXml(dropPlaceholderSpecifics(listing.item_specifics))
     + picXml
     + packageXml
     + shippingBlock
@@ -12416,7 +12555,7 @@ function l2LiveSend(payload, record, callback){
             var ack = parseXmlTag(body, 'Ack') || '';
             var itemId = parseXmlTag(body, 'ItemID');
             console.log('[LISTINGS2] AddItem SKU', sku, '| http', sc, '| Ack', ack, '| ItemID', itemId);
-            if((ack === 'Success' || ack === 'Warning') && itemId){ callback(null, { itemId: itemId, status: 'ACTIVE', offerLeftOff: offerLeftOff }); return; }
+            if((ack === 'Success' || ack === 'Warning') && itemId){ callback(null, { itemId: itemId, status: 'ACTIVE', offerLeftOff: offerLeftOff, paymentProfileId: policies && policies.payment_id ? String(policies.payment_id) : '' }); return; }
             var msgs = parseEbayErrors(body);
             var blob = (msgs.join(' ') + ' ' + ebayErrorCodes(body).join(' ')).toLowerCase();
             if(!offerLeftOff && sendPayload.best_offer && sendPayload.best_offer.auto_accept_price != null && ops.bestOfferUnsupported(body)){
@@ -12483,6 +12622,93 @@ function l2LivePriceSend(payload, record, callback){
           callback(null, err2 ? { warning: 'The price was sent. eBay did not confirm the auto-accept: ' + err2.message } : {});
         });
       });
+    });
+  });
+}
+// "Update on eBay": ONE ReviseFixedPriceItem for exactly the fields the confirmation named (listings2.reviseItemXml).
+// The guards (live switch, send lock, saved-copy baseline, the Yes with the same field list) are checked by the caller before
+// this runs; here: protected SKUs, the daily call gate, photos uploaded for a photo change, 401 refresh once, and the Best
+// Offer rule from the old publish (category refused auto-accept: remember it, retry once without). A refusal is returned in
+// eBay's own words. Nothing is retried with a different value.
+function l2LiveUpdate(payload, record, fields, callback){
+  var sku = record && record.sku;
+  if(l2Protected(sku)){ callback(new Error('SKU ' + sku + ' is protected and is never changed from this page.')); return; }
+  var fresh = l2ReadFresh(sku);
+  var itemId = String((fresh && fresh.ebay_item_id) || '').replace(/\D/g, '');
+  if(!itemId){ callback(new Error('That listing is not live on eBay.')); return; }
+  function go(paymentId){
+  var refusal = listings2.reviseRefusal(fields, payload, { paymentPolicyId: paymentId });
+  if(refusal){ callback(new Error(refusal)); return; }
+  getEbayToken(function(tErr, token){
+    if(tErr){ callback(tErr); return; }
+    l2TradingGate({ aggregate: 4, revise: 2 }, function(gateErr){
+      if(gateErr){ callback(gateErr); return; }
+      function withPictures(next){
+        if(fields.indexOf('photos') < 0){ next(null, null); return; }
+        uploadAllPhotos(fresh, sku, token, function(upErr, urls){ next(upErr, urls); });
+      }
+      withPictures(function(picErr, urls){
+        if(picErr){ callback(picErr); return; }
+        var cat = String(payload.category_id || '');
+        var leaveOff = readSellerSettings().unsupported_categories.indexOf(cat) >= 0;
+        var refreshed = false;
+        function call(name, xml, done){
+          ebayTradingCall(name, xml, token, function(e, sc, body){
+            if(e){ done(e); return; }
+            if(sc === 401 && !refreshed){ refreshed = true; refreshEbayToken(function(rErr, nt){ if(!rErr && nt) token = nt; call(name, xml, done); }); return; }
+            var ack = parseXmlTag(body, 'Ack') || '';
+            if(ack === 'Success' || ack === 'Warning'){ done(null); return; }
+            done(new Error('eBay ' + name + ' failed: ' + (parseEbayErrors(body).join(' | ') || ('HTTP ' + sc))));
+          });
+        }
+        function revise(leaveOfferOff, done){
+          call('ReviseFixedPriceItem', listings2.reviseItemXml(itemId, fields, payload, { pictureUrls: urls, leaveOfferOff: leaveOfferOff, paymentPolicyId: paymentId }), done);
+        }
+        var touchesOffer = fields.indexOf('accept') >= 0;
+        revise(leaveOff, function(err){
+          if(err && touchesOffer && !leaveOff && ops.bestOfferUnsupported(err.message)){
+            rememberUnsupportedOfferCategory(cat);
+            revise(true, function(err2){ callback(err2 || null, err2 ? undefined : { offerLeftOff: true }); });
+            return;
+          }
+          if(err){ callback(err); return; }
+          var accept = payload.best_offer && payload.best_offer.auto_accept_price;
+          if(!touchesOffer || leaveOff || !(accept > 0)){ callback(null, leaveOff && touchesOffer ? { offerLeftOff: true } : {}); return; }
+          // same belt-and-braces as Send price: confirm the auto-accept with the call the app's own sync uses
+          call('ReviseItem', ops.reviseAutoAcceptXml(itemId, accept), function(err3){
+            callback(null, err3 ? { warning: 'The change was sent. eBay did not confirm the auto-accept: ' + err3.message } : {});
+          });
+        });
+      });
+    });
+  });
+  }
+  // The payment policy is the one the confirm was built with (payload.payment_profile_id, from the same readEbayPolicies value),
+  // so what the user approved and what is sent cannot differ. Missing: reviseRefusal says so and nothing is sent.
+  go(payload.payment_profile_id || null);
+}
+// "Compare with eBay": a READ. GetItem for the item number saved on the record, through the daily call gate.
+function l2FetchLiveItem(record, callback){
+  var sku = record && record.sku;
+  var fresh = l2ReadFresh(sku);
+  var itemId = String((fresh && fresh.ebay_item_id) || '').replace(/\D/g, '');
+  if(!itemId){ callback(new Error('That listing is not live on eBay.')); return; }
+  getEbayToken(function(tErr, token){
+    if(tErr){ callback(tErr); return; }
+    l2TradingGate({ aggregate: 1 }, function(gateErr){
+      if(gateErr){ callback(gateErr); return; }
+      var xml = '<?xml version="1.0" encoding="utf-8"?><GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><ItemID>' + xmlEscape(itemId) + '</ItemID><DetailLevel>ReturnAll</DetailLevel><IncludeItemSpecifics>true</IncludeItemSpecifics></GetItemRequest>';
+      var refreshed = false;
+      function go(){
+        ebayTradingCall('GetItem', xml, token, function(e, sc, body){
+          if(e){ callback(e); return; }
+          if(sc === 401 && !refreshed){ refreshed = true; refreshEbayToken(function(rErr, nt){ if(!rErr && nt) token = nt; go(); }); return; }
+          var ack = parseXmlTag(body, 'Ack') || '';
+          if(ack === 'Success' || ack === 'Warning'){ callback(null, body); return; }
+          callback(new Error('eBay GetItem failed: ' + (parseEbayErrors(body).join(' | ') || ('HTTP ' + sc))));
+        });
+      }
+      go();
     });
   });
 }
@@ -12692,6 +12918,21 @@ function filterEbayPolicyWords(text){
 // One send per SKU at a time. The old page's publish and /listings2 both take this lock, so a double tap, a bulk run
 // and a /listings2 List can never put the same SKU on eBay twice. The "already listed" check inside still runs
 // against the record on disk once the lock is held.
+// Required specifics at publish: fill ONLY from facts already on the record (the same logic /listings2 uses), and report the
+// rest. Nothing is guessed, and "Not Specified" / "See Description" / "Unbranded" are never written or sent.
+function publishMissingRequired(record, requiredNames){
+  record.ebay_required_specifics = (requiredNames || []).slice();
+  try { listings2.fillSpecificsFromFacts(record); } catch(e){ /* facts are a bonus, not a requirement */ }
+  var spec = (record.listing && record.listing.item_specifics) || {};
+  return (requiredNames || []).filter(function(n){
+    var key = Object.keys(spec).filter(function(k){ return k.toLowerCase() === String(n).toLowerCase(); })[0];
+    var v = key == null ? '' : (Array.isArray(spec[key]) ? spec[key].join('') : String(spec[key] == null ? '' : spec[key])).trim();
+    return !v || listings2.PLACEHOLDER_RE.test(v);
+  });
+}
+function missingSpecificsMessage(missing){
+  return 'Missing required specifics: ' + missing.join(', ') + '. Add them on the card, or use Check item specifics with eBay on /listings2, then list again. Nothing was sent to eBay.';
+}
 var LISTING_INFLIGHT = {};
 function lockListingSend(sku){
   var key = String(sku);
@@ -12704,6 +12945,7 @@ function lockListingSend(sku){
   return function(){ if(released) return; released = true; if(LISTING_INFLIGHT[key] === stamp) delete LISTING_INFLIGHT[key]; };
 }
 function createEbayListing(sku, callback, scheduleTime){
+  if(l2Protected(sku)){ callback(new Error('SKU ' + sku + ' is protected and is never listed or changed.')); return; }
   var releaseSend = lockListingSend(sku);
   if(!releaseSend){ callback(new Error('SKU ' + sku + ' is being listed right now. Wait for it to finish.')); return; }
   var callbackInner = callback;
@@ -12743,22 +12985,11 @@ function createEbayListing(sku, callback, scheduleTime){
     callback(new Error(lotFlag.text + '. Pick the count on the listing card before listing.'));
     return;
   }
-  // Universal Value Sanitizer (Error 240 prevention) — clean stored title/specifics before anything
-  // else runs, so every downstream check (validateForPublish, buildAddItemXml) sees clean data.
-  sanitizeListingData(record);
-  // Last pass before AddItem: sealed/open-box condition and no "untested" on new items.
-  // This does not revise a listing that is already on eBay (that return is above).
-  try {
-    var preDecision = conditionPolicy.applyRecord(record);
-    if(preDecision) console.log('[CONDITION] SKU ' + sku + ' publish ' + preDecision.source + ' -> ' + preDecision.id);
-  } catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' publish apply failed: ' + condErr.message); }
-
-  // Auto-truncate an over-long title to 80 chars up front (eBay hard limit) so it
-  // never blocks listing — the spec calls for auto-truncate, not rejection.
-  if(record.listing && record.listing.title && String(record.listing.title).length > 80){
-    var rawTitle = String(record.listing.title);
-    record.listing.title = /\bsealed\b/i.test(rawTitle) ? conditionPolicy.capTitle(rawTitle, 'Sealed') : rawTitle.slice(0, 80);
-    console.log('[EBAY] title over 80 chars — auto-truncated before listing');
+  // Publish is a pure send. It does not rewrite the saved title, condition text or description (no sanitize, no condition
+  // rules, no title cut). A title over 80 characters stops here and nothing is sent.
+  if(String((record.listing && record.listing.title) || '').length > 80){
+    callback(new Error('The title is ' + String(record.listing.title).length + ' characters. eBay allows 80. Shorten it.'));
+    return;
   }
 
   // CHANGE 3: warn (never block) about likely Error 240 policy words before AddItem
@@ -12769,17 +13000,15 @@ function createEbayListing(sku, callback, scheduleTime){
     if(_pwDesc.length) console.log('[EBAY] SKU ' + sku + ' policy word warning in description: ' + _pwDesc.join(', '));
   } catch(e){}
 
-  // Pre-flight validation (price >0, aspect values <=65; title already truncated)
+  // Pre-flight validation (price >0, aspect values <=65)
   var problems = validateForPublish(record);
   if(problems){ callback(new Error('Cannot list — fix these first: ' + problems.join(' '))); return; }
 
   getEbayToken(function(tErr, token){
     if(tErr){ callback(tErr); return; }
-    // Resolve required item specifics BEFORE uploading photos or calling AddItem. Uses the Taxonomy
-    // API (getItemAspectsForCategory) for the known category — the authoritative, live required-aspect
-    // list. Any aspect still missing/empty is now AUTO-FILLED (known-model knowledge, then a generic
-    // fallback — see autoFillRequiredSpecifics) instead of blocking the listing: a missing Screen Size
-    // or Processor should never be the reason SKU 2649-style items can't be published.
+    // Required item specifics are checked BEFORE uploading photos or calling AddItem, from eBay's own list for the category.
+    // Blanks are filled only from facts on the record. Anything still missing stops the publish with the names; nothing is
+    // invented and no placeholder is ever sent.
     var _gateCat = record.ebay_category_id
       || (record.meta && record.meta.identified_item && record.meta.identified_item.ebay_category_id)
       || (record.listing && record.listing.category_id)
@@ -12787,21 +13016,14 @@ function createEbayListing(sku, callback, scheduleTime){
     if(_gateCat){
       getItemAspectsForCategory(_gateCat, token, function(_gErr, requiredAspects){
         if(requiredAspects && requiredAspects.length){
-          var isObj = (record.listing && record.listing.item_specifics) || {};
-          var present = {};
-          Object.keys(isObj).forEach(function(k){ var v = isObj[k]; var has = Array.isArray(v) ? v.join('').trim() : String(v == null ? '' : v).trim(); if(has) present[String(k).toLowerCase()] = true; });
-          var missing = requiredAspects.filter(function(name){ return !present[String(name).toLowerCase()]; });
-          if(missing.length){
-            console.log('[EBAY] SKU ' + sku + ' auto-filling missing required specifics: ' + missing.join(', '));
-            record.listing.item_specifics = isObj;
-            autoFillRequiredSpecifics(isObj, missing, { model: isObj.Model, isLot: (record.quantity > 1) || !!(record.listing && record.listing.is_lot) });
-          }
+          var missingNow = publishMissingRequired(record, requiredAspects);
+          try { fs.writeFileSync(listingPath, JSON.stringify(record, null, 2)); } catch(_w){}
+          if(missingNow.length){ callback(new Error(missingSpecificsMessage(missingNow))); return; }
         }
-        // clear any prior review flag now that every required aspect has a value one way or another
         if(record.needs_specifics_review || (record.missing_specifics && record.missing_specifics.length)){
           record.needs_specifics_review = false; record.missing_specifics = [];
+          try { fs.writeFileSync(listingPath, JSON.stringify(record, null, 2)); } catch(_w2){}
         }
-        try { fs.writeFileSync(listingPath, JSON.stringify(record, null, 2)); } catch(_w){}
         proceedCreate(token);
       });
     } else {
@@ -12832,10 +13054,9 @@ function createEbayListing(sku, callback, scheduleTime){
         return;
       }
       var policies = readEbayPolicies();
-      var condFallbacks = [ 3000, 1000 ];                            // invalid condition -> 3000, then 1000
-      var condIdx = -1, titleTrunc = false, refreshed = false, triedPolicies = false, reviseId = null, triedLeafFallback = false, skipAutoAccept = false;
+      var refreshed = false, triedPolicies = false, reviseId = null, skipAutoAccept = false;
       // Category + condition resolved via eBay APIs below (guarantees valid leaf + condition).
-      var categoryId = listing.category_id || 183446;
+      var categoryId = listing.category_id || '';
       var forcedCondition = null; // from GetCategoryFeatures
       var meta = record.meta || {};
 
@@ -12846,7 +13067,7 @@ function createEbayListing(sku, callback, scheduleTime){
         var opts = {
           pictureUrls: pictureUrls,
           categoryId: categoryId,
-          conditionId: condIdx >= 0 ? condFallbacks[condIdx] : (forcedCondition || null),
+          conditionId: forcedCondition || null,
           policies: policies,
           reviseItemId: reviseId,
           scheduleTime: validScheduleTime,
@@ -12897,8 +13118,7 @@ function createEbayListing(sku, callback, scheduleTime){
             var offerCats = sellerSettings.unsupported_categories || [];
             if(offerCats.indexOf(String(categoryId)) < 0){
               offerCats.push(String(categoryId));
-              sellerSettings.unsupported_categories = offerCats;
-              try { writeSellerSettings(sellerSettings); } catch(offerErr){}
+              rememberUnsupportedOfferCategory(categoryId);   // re-reads settings, changes only its own key
             }
             console.log('[EBAY] SKU ' + sku + ' category does not support auto-accept — listing without it');
             attempt();
@@ -12911,47 +13131,8 @@ function createEbayListing(sku, callback, scheduleTime){
             fetchEbayPolicies(function(pe, pol){ if(!pe && pol) policies = pol; attempt(); });
             return;
           }
-          // ── CONDITION errors MUST be tested before category errors ──
-          // eBay error 21916883 reads "Invalid condition id ... invalid for the selected primary
-          // CATEGORY id". The old category branch matched a bare /category/, so this condition error
-          // was mislabeled a CATEGORY ERROR and forced the listing into the 183446 fallback — which
-          // then failed its own leaf check (error 87). That is the real source of the "not a leaf"
-          // failures, and it is also why manually re-entering the correct category never helped:
-          // the category was never the problem, and the fallback overwrote it every time.
-          if(/21916883|invalid condition|condition id|conditionid/.test(blob) && condIdx < condFallbacks.length - 1){
-            var rejectedCondition = condIdx >= 0 ? condFallbacks[condIdx] : forcedCondition;
-            condIdx++;
-            console.log('[EBAY] CONDITION ERROR for SKU', sku, '- eBay rejected condition', rejectedCondition, 'for category', categoryId,
-              '(' + (msgs.join('; ') || ('code ' + ebayErrorCodes(body).join(','))) + ')');
-            console.log('[EBAY] condition invalid — retrying with condition ID', condFallbacks[condIdx], '(fallback after eBay rejected', rejectedCondition + ')');
-            attempt(); return;
-          }
-          // Category not a leaf (error 87). Matched ONLY on explicit leaf/87 signals — never on the
-          // bare word "category", which appears in unrelated error text (see above).
-          if((/\b87\b|not a leaf|leaf category/.test(blob)) && String(categoryId) !== '183446' && !triedLeafFallback){
-            triedLeafFallback = true;
-            console.log('[EBAY] CATEGORY ERROR for SKU', sku, '- category', categoryId,
-              'rejected (' + (msgs.join('; ') || ('code ' + ebayErrorCodes(body).join(','))) + ') — falling back to 183446');
-            categoryId = 183446;
-            // A category change invalidates the condition: valid IDs are per-category. Re-derive the
-            // condition (and required specifics) for the new category before retrying.
-            recheckCategory(183446, function(){ attempt(); });
-            return;
-          }
-          // Any other condition-related rejection -> retry 3000, then 1000
-          if(/condition/.test(blob) && condIdx < condFallbacks.length - 1){
-            condIdx++;
-            console.log('[EBAY] condition invalid — retrying with condition ID', condFallbacks[condIdx]);
-            attempt(); return;
-          }
-          // Title too long -> truncate to 80 and retry
-          if(/title/.test(blob) && !titleTrunc){
-            titleTrunc = true;
-            var longTitle = String(record.listing.title || '');
-            record.listing.title = /\bsealed\b/i.test(longTitle) ? conditionPolicy.capTitle(longTitle, 'Sealed') : longTitle.slice(0, 80);
-            console.log('[EBAY] title too long — truncating to 80 and retrying');
-            attempt(); return;
-          }
+          // No guessing. A condition, category or title rejection is NOT retried with a different value (no Used/New
+          // fallback, no category fallback, no title cut). eBay's own words are returned below, and nothing else changes.
           // Duplicate SKU / existing listing -> revise the existing ItemID instead of creating new
           if((/duplicate|already have|already a listing|21919067|37|already exist/.test(blob)) && !reviseId && record.ebay_item_id){
             reviseId = record.ebay_item_id;
@@ -12962,62 +13143,12 @@ function createEbayListing(sku, callback, scheduleTime){
         });
       }
 
-      // ── Resolve a LEAF category with valid conditions ──
-      // getSuggestedCategory (Taxonomy API) returns a single leaf-guaranteed suggestion; a
-      // GetCategoryFeatures call reads its valid ConditionIDs. If no suggestion is found at all,
-      // fall back to 183446.
-      // Re-resolve everything that is PER-CATEGORY after the category changes mid-flight: leaf status,
-      // valid condition IDs, and required item specifics. Without this, a category fallback keeps the
-      // previous category's condition (invalid here) and its required specifics (wrong here), so the
-      // retry fails for a brand-new reason. Also self-heals the hardcoded 183446 fallback: if 183446
-      // is itself no longer a leaf, we search for a real leaf instead of retrying a dead constant.
-      function recheckCategory(newCatId, done, _depth){
-        _depth = _depth || 0;
-        if(_depth > 2){ console.log('[EBAY] SKU', sku, 'category recheck depth exceeded — retrying as-is'); done(); return; }
-        getCategoryFeatures(newCatId, token, function(fErr, feat){
-          var isLeaf = !!(feat && feat.leaf === true);
-          var conds = (feat && feat.conditions) || [];
-          if(!fErr && isLeaf){
-            categoryId = newCatId;
-            record.ebay_category_id = newCatId;
-            if(conds.length){
-              record.ebay_valid_conditions = conds;
-            }
-            var rechecked = resolvePublishCondition(record, conds);
-            forcedCondition = rechecked.id;
-            condIdx = -1; // new category -> restart the condition ladder from the derived value
-            if(rechecked.note) console.log('[EBAY] SKU ' + sku + ' ' + rechecked.note + '. If eBay rejects it, the condition fallback will retry.');
-            console.log('[EBAY] SKU', sku, 'category', newCatId, 'valid conditions [' + (conds.join(',') || 'none') + '] — using', forcedCondition);
-            getCategorySpecifics(newCatId, token, function(spErr, specs){
-              if(!spErr && specs && specs.required){
-                record.ebay_required_specifics = specs.required;
-                var is = record.listing.item_specifics = record.listing.item_specifics || {};
-                var have = Object.keys(is).map(function(k){ return k.toLowerCase(); });
-                specs.required.forEach(function(n){ if(have.indexOf(String(n).toLowerCase()) < 0) is[n] = 'Not Specified'; });
-              }
-              try { fs.writeFileSync(listingPath, JSON.stringify(record, null, 2)); } catch(_e){}
-              done();
-            });
-            return;
-          }
-          // 183446 (or whatever fallback) is not usable — find a genuine leaf instead of looping.
-          // getSuggestedCategory now returns the Taxonomy API's single top (guaranteed-leaf)
-          // suggestion, so recheckCategory's own leaf/conditions/specifics re-derivation on the
-          // recursive call below is all the confirmation needed — no separate candidate loop.
-          console.log('[EBAY] SKU', sku, 'fallback category', newCatId, 'is NOT a usable leaf' +
-            (fErr ? (' (' + fErr.message + ')') : '') + ' — searching for a real leaf category');
-          getSuggestedCategory(record.listing.title, token, function(scErr, cat){
-            if(scErr || !cat){ console.log('[EBAY] SKU', sku, 'no suggested category available (' + (scErr ? scErr.message : 'none') + ') — retrying as-is'); done(); return; }
-            console.log('[EBAY] SKU', sku, 'recovered leaf category', cat.category_id, '(' + cat.category_name + ') via Taxonomy suggestion');
-            recheckCategory(cat.category_id, done, _depth + 1);
-          });
-        });
-      }
       function finalizeCategory(catId, catName, conditions){
         if(String(catId) === '183446' && !record.category_confirmed){
           callback(new Error('Cannot list — the category is still the generic Other Consumer Electronics fallback. Confirm a real category on the card before listing.'));
           return;
         }
+        if(!catId){ callback(new Error('Cannot list — no eBay category could be found for this item. Set the category on the card, then list again. Nothing was sent to eBay.')); return; }
         categoryId = catId;
         record.ebay_category_id = catId;
         record.ebay_category_name = catName;
@@ -13034,42 +13165,31 @@ function createEbayListing(sku, callback, scheduleTime){
           console.log('[EBAY] SKU ' + sku + ' condition resolve failed: ' + e.message);
         }
         console.log('[EBAY] category resolved for SKU', sku, '->', catId, '(' + catName + ') | leaf | conditions', (conditions||[]).join(',') || 'n/a', '| using condition', forcedCondition);
-        // Required item specifics for this category -> auto-fill any missing ones (known-model
-        // knowledge first, then a generic fallback — never a blind "Not Specified" that could
-        // itself be a wrong/unhelpful value for a spec-shaped field).
-        var _lotCtx = { isLot: (record.quantity > 1) || !!(record.listing && record.listing.is_lot) };
+        // Required item specifics for this category: fill only from facts on the record, then stop and name any still missing.
+        // Never a guess and never a placeholder.
         getCategorySpecifics(catId, token, function(spErr, specs){
-          if(!spErr && specs){
-            record.ebay_required_specifics = specs.required;
-            var is = record.listing.item_specifics = record.listing.item_specifics || {};
-            if(specs.required && specs.required.length){
-              autoFillRequiredSpecifics(is, specs.required, { model: is.Model, isLot: _lotCtx.isLot });
-              console.log('[EBAY] category', catId, 'required specifics:', specs.required.join(', '));
-            }
-          }
-          try { fs.writeFileSync(listingPath, JSON.stringify(record, null, 2)); } catch(_e){}
-          // FIX 2: cross-check the category's required aspects (Taxonomy API) too — a second,
-          // independent source may name a field GetCategorySpecifics didn't. Auto-fill those as well.
+          var requiredNames = (!spErr && specs && specs.required) ? specs.required.slice() : [];
+          if(requiredNames.length) console.log('[EBAY] category', catId, 'required specifics:', requiredNames.join(', '));
+          // the Taxonomy list is a second, independent source: any name it adds counts too
           getItemAspectsForCategory(catId, token, function(_aErr, requiredAspects){
-            if(requiredAspects && requiredAspects.length){
-              var isObj = record.listing.item_specifics || {};
-              var haveKeys = Object.keys(isObj).map(function(k){ return String(k).toLowerCase(); });
-              var missing = requiredAspects.filter(function(name){ return haveKeys.indexOf(String(name).toLowerCase()) < 0; });
-              if(missing.length){
-                autoFillRequiredSpecifics(isObj, missing, { model: isObj.Model, isLot: _lotCtx.isLot });
-                console.log('[EBAY] SKU', sku, 'auto-filled aspects from Taxonomy cross-check:', missing.join(', '));
-                try { fs.writeFileSync(listingPath, JSON.stringify(record, null, 2)); } catch(_e2){}
-              }
+            (requiredAspects || []).forEach(function(n){ if(requiredNames.map(function(x){ return String(x).toLowerCase(); }).indexOf(String(n).toLowerCase()) < 0) requiredNames.push(n); });
+            if(requiredNames.length){
+              var missingFinal = publishMissingRequired(record, requiredNames);
+              try { fs.writeFileSync(listingPath, JSON.stringify(record, null, 2)); } catch(_e){}
+              if(missingFinal.length){ callback(new Error(missingSpecificsMessage(missingFinal))); return; }
             }
             attempt();
           });
         });
       }
       function fallbackCategory(reason){
-        console.log('[EBAY] SKU', sku, '- ' + reason + ' — falling back to 183446 (Other Consumer Electronics)');
-        getCategoryFeatures(183446, token, function(fe, feat){
-          finalizeCategory(183446, 'Other Consumer Electronics (fallback)', (feat && feat.conditions) || []);
-        });
+        // No more falling back to 183446. A category the operator already confirmed is kept; otherwise stop with a plain message.
+        console.log('[EBAY] SKU', sku, '- ' + reason + ' - no category found');
+        if(String(knownCat) === '183446' && record.category_confirmed){
+          getCategoryFeatures(183446, token, function(fe, feat){ finalizeCategory(183446, record.ebay_category_name || 'Other Consumer Electronics', (feat && feat.conditions) || []); });
+          return;
+        }
+        callback(new Error('Cannot list — no eBay category could be found for this item (' + reason + '). Set the category on the card, then list again. Nothing was sent to eBay.'));
       }
       // Pre-flight category resolution (Error [87] prevention): prefer a confirmed/known category
       // (prior attempt -> identifier -> AI), but treat missing/0/"(set)" as unusable up front — those
@@ -13426,6 +13546,17 @@ function listingAddPhotosHtml(skuStr, live){
     + '</div>';
 }
 
+// The old card says plainly when the price in the app is not the price on eBay, and offers the one button that sends it.
+function oldCardPriceNote(r, skuStr, role){
+  var live = r && r.ebay_item_id;
+  var pub = r && r.published_price != null ? Number(r.published_price) : null;
+  var cur = Number(r && r.listing && r.listing.suggested_price) || 0;
+  var differs = !!(live && pub != null && Math.round(pub * 100) !== Math.round(cur * 100));
+  var accQ = null; try { accQ = ops.acceptPriceFor(r, readSellerSettings()); } catch(e){ accQ = null; }
+  return '<div id="pricenote_' + skuStr + '" data-oldprice="' + (pub != null ? pub : '') + '" data-accept="' + (accQ ? accQ.amount : '') + '" style="' + (differs ? '' : 'display:none;') + 'margin:4px 0;padding:6px 8px;background:#fff3cd;border:1px solid #e0c36c;border-radius:4px;font-size:12.5px;">'
+    + '<b>Price changed in app, not on eBay yet.</b> ' + (role === 'admin' ? '<button type="button" onclick="sendPriceToEbay(\'' + skuStr + '\')" style="padding:6px 10px;margin-left:6px;">Send price to eBay</button>' : 'Kendall sends it.')
+    + ' <span id="pricenotemsg_' + skuStr + '"></span></div>';
+}
 function generateListingsPage(listings, ebayStat, role, pageOpts){
   pageOpts = pageOpts || {};
   var answerRows = [];
@@ -13666,6 +13797,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
       +renderListingBadges(skuStr, listing)
       +'<div style="background:#f5f5f5;border-bottom:1px solid #ddd;padding:8px 16px;font-size:12.5px;color:#444;display:flex;flex-wrap:wrap;gap:6px 18px;">'
       +'<span><b>Suggest:</b> $<span id="sug_'+skuStr+'" onclick="editSuggest(\''+skuStr+'\')" style="cursor:pointer;border-bottom:1px dashed #1565c0;color:#1565c0;" title="Click to edit listing price">'+suggest+'</span> <span id="sugmsg_'+skuStr+'" style="font-weight:bold;"></span></span>'
+      +oldCardPriceNote(r, skuStr, role)
       +'<input id="why_'+skuStr+'" placeholder="why? (optional)" style="width:150px;padding:4px 6px;border:1px solid #ccc;border-radius:4px;font-size:12px;">'
       +(function(){ var q = ops.acceptPriceFor(r, pageOpts.settings || readSellerSettings()); return q ? '<span><b>Auto-accept:</b> $'+q.amount.toFixed(2)+(q.source==='item'?' (this item)':'')+'</span>' : ''; })()
       +(role==='admin' ? '<input id="bopct_'+skuStr+'" placeholder="this item %" title="Blank uses the Settings percent" style="width:100px;padding:4px 6px;border:1px solid #ccc;border-radius:4px;font-size:12px;" onblur="saveOfferPct(\''+skuStr+'\')">' : '')
@@ -13770,9 +13902,11 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
 +'function saveWeight(sku){var lb=document.getElementById("wtlb_"+sku);var oz=document.getElementById("wtoz_"+sku);var msg=document.getElementById("wtmsg_"+sku);var L=lb?parseInt(lb.value,10):0;if(isNaN(L))L=0;var O=oz?parseFloat(oz.value):0;if(isNaN(O))O=0;if(L<0||O<0||(L===0&&O===0)){if(msg){msg.style.color="#c62828";msg.textContent="Enter lb and/or oz";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/set-weight",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:parseInt(sku,10),lbs:L,oz:O})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713 Packed: "+d.final_lbs+"lb "+d.final_oz+"oz | Box: "+d.box_size;}setTimeout(function(){location.reload();},1200);}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function applyPkgLabels(sku,d){var sp=document.getElementById("ship_"+sku);if(sp&&d.shipping_policy){sp.textContent=d.shipping_policy;if(d.manual){var mk=document.createElement("span");mk.style.color="#2e7d32";mk.style.fontWeight="bold";mk.textContent=" (actual pkg)";sp.appendChild(mk);}}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions){dm.textContent=d.box_dimensions;}var pk=document.getElementById("mppkg_"+sku);if(pk){if(d.manual){pk.innerHTML="&#128230; Actual Pkg: "+d.pkg_label;pk.style.display="";}else{pk.style.display="none";}}}function rebox(sku){var msg=document.getElementById("reboxmsg_"+sku);if(msg){msg.style.color="#555";msg.textContent="Checking the item size...";}fetch("/api/listings/"+sku+"/recalculate-box",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(!d||d.success!==true){if(msg){msg.style.color=(d&&d.kept==="manual")?"#2e7d32":"#c62828";msg.textContent=(d&&(d.message||d.error))||"Could not recalculate";}return;}var dm=document.getElementById("dim_"+sku);if(dm&&d.box_dimensions)dm.textContent=d.box_dimensions;var bp=document.getElementById("boxpath_"+sku);if(bp)bp.textContent="Pick: "+(d.box_pick_label||"");var wt=document.getElementById("wt_"+sku);if(wt&&d.box_dimensions){var tx=wt.textContent||"";var bar=tx.lastIndexOf("|");if(bar>=0)wt.textContent=tx.slice(0,bar+1)+" "+d.box_dimensions;}var ent=document.getElementById("enteredline_"+sku);if(ent&&d.box_dimensions){var et=ent.textContent||"";et=et.replace(/Box used: [^|]*/, "Box used: "+d.box_dimensions+" ");et=et.replace(/\s*\|\s*Pick:.*$/, "");if(d.box_pick_label)et=et.replace(/\s+$/,"")+" | Pick: "+d.box_pick_label;ent.textContent=et;}var warn=document.getElementById("boxwarn_"+sku);if(warn)warn.style.display="none";if(msg){msg.style.color="#2e7d32";msg.textContent="Box updated. Nothing was sent to eBay.";}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}function savePackage(sku){var g=function(id){var e=document.getElementById(id+"_"+sku);return e?e.value:"";};var msg=document.getElementById("mpmsg_"+sku);var body={sku:parseInt(sku,10),lbs:g("mplb"),oz:g("mpoz"),length:g("mpl"),width:g("mpw"),height:g("mph")};var neg=["lbs","oz","length","width","height"].some(function(k){var v=parseFloat(body[k]);return !isNaN(v)&&v<0;});if(neg){if(msg){msg.style.color="#c62828";msg.textContent="Values must be positive";}return;}if(msg){msg.style.color="#555";msg.textContent="Saving...";}enqueuePkg(sku,function(finish){fetch("/api/set-package",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(res){var d=res.d||{};if(res.ok&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent=d.manual_package?"\\u2713 Saved":"Cleared - automatic padding restored";}applyPkgLabels(sku,d);setTimeout(function(){location.reload();},1000);}else{if(msg){msg.style.color="#c62828";msg.textContent=(d&&d.error)||"Save failed";}}finish();}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}finish();});});}'
     +'function clearPackage(sku){["mplb","mpoz","mpl","mpw","mph"].forEach(function(p){var e=document.getElementById(p+"_"+sku);if(e)e.value="";});savePackage(sku);}'
-    +'function repairPhotos(){var pin=prompt("Kendall PIN. This uploads stored photos onto recent eBay listings. It does not change price or title.");if(!pin)return;fetch("/api/repair-photos",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,apply:true})}).then(function(r){return r.json();}).then(function(d){var lines=(d.results||[]).map(function(row){return "SKU "+row.sku+": "+(row.photosOnDisk?row.photosOnDisk.length:0)+" on disk, uploaded "+(row.uploaded||0)+", "+(row.revised?"revised":(row.error||row.note||"not revised"));});alert(lines.join("\\n")||d.error||"Done");}).catch(function(){alert("Could not repair photos");});}'
+    +'function repairPhotos(){var pin=prompt("Kendall PIN. This uploads stored photos onto recent eBay listings. It does not change price or title.");if(!pin)return;var post=function(apply){return fetch("/api/repair-photos",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:pin,apply:apply,confirmed:apply})}).then(function(r){return r.json();});};post(false).then(function(pv){if(pv&&(pv.success===false||pv.error)){alert((pv.error||"Not allowed.")+" Nothing was sent.");return;}var n=((pv&&pv.results)||[]).filter(function(row){return row.itemId&&!row.missing;}).length;if(!n){alert("No listings need photos put back. Nothing was sent.");return;}if(!confirm("This will change "+n+" live eBay listing"+(n===1?"":"s")+"\\n\\nStored photos are uploaded onto each one. Price and title are not changed. Continue?")){alert("Nothing was sent.");return;}return post(true).then(function(d){var lines=((d&&d.results)||[]).map(function(row){return "SKU "+row.sku+": "+(row.photosOnDisk?row.photosOnDisk.length:0)+" on disk, uploaded "+(row.uploaded||0)+", "+(row.revised?"revised":(row.error||row.note||"not revised"));});alert(lines.join("\\n")||(d&&d.error)||"Done");});}).catch(function(){alert("Could not repair photos");});}'
     +'function saveOfferPct(sku){var el=document.getElementById("bopct_"+sku);if(!el)return;var raw=String(el.value||"").trim();var body={best_offer_pct:raw===""?null:parseFloat(raw)};fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){el.style.borderColor=(d&&d.success)?"#2e7d32":"#c62828";}).catch(function(){el.style.borderColor="#c62828";});}'
-    +'function editSuggest(sku){var span=document.getElementById("sug_"+sku);if(!span||span.dataset.editing)return;span.dataset.editing="1";var cur=parseFloat(span.textContent)||0;var inp=document.createElement("input");inp.type="number";inp.min="0";inp.step="0.01";inp.value=cur;inp.style.cssText="width:80px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=parseFloat(inp.value);var msg=document.getElementById("sugmsg_"+sku);if(isNaN(nv)||nv<=0){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="invalid";}return;}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({suggest_price:nv,reason:(document.getElementById("why_"+sku)||{}).value||""})}).then(function(r){return r.json();}).then(function(d){if(d.success){span.textContent=(d.suggested_price!=null?d.suggested_price:nv);if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},1500);}if(window.refreshListingAudit)refreshListingAudit(sku);}else{span.textContent=cur;if(msg){msg.style.color="#c62828";msg.textContent=d.error||"failed";}}span.removeAttribute("data-editing");}).catch(function(){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="error";}});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.textContent=cur;span.removeAttribute("data-editing");}});}'
+    +'function showPriceNote(sku,d){var n=document.getElementById("pricenote_"+sku);if(!n)return;n.style.display="";if(d.on_ebay_price!=null)n.dataset.oldprice=d.on_ebay_price;n.dataset.accept=d.new_accept!=null?d.new_accept:"";}'
+    +'function sendPriceToEbay(sku){var n=document.getElementById("pricenote_"+sku);var span=document.getElementById("sug_"+sku);var m=document.getElementById("pricenotemsg_"+sku);if(!n||!span)return;var np=parseFloat(span.textContent)||0;var op=parseFloat(n.dataset.oldprice);var acc=parseFloat(n.dataset.accept);var text="This will change the live eBay listing for SKU "+sku+": Price "+(isNaN(op)?"(unknown)":"$"+op.toFixed(2))+" -> $"+np.toFixed(2)+", auto-accept "+(isNaN(acc)?"left off":"$"+acc.toFixed(2))+".\\n\\nSend it to eBay?";if(!confirm(text))return;if(m)m.textContent="Sending...";fetch("/api/listings/"+sku+"/send-price",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:true})}).then(function(r){return r.json();}).then(function(d){if(d.success){n.style.display="none";if(d.warning)alert(d.warning);}else if(m){m.textContent=d.error||"eBay did not take it";}}).catch(function(){if(m)m.textContent="Network error";});}'
+    +'function editSuggest(sku){var span=document.getElementById("sug_"+sku);if(!span||span.dataset.editing)return;span.dataset.editing="1";var cur=parseFloat(span.textContent)||0;var inp=document.createElement("input");inp.type="number";inp.min="0";inp.step="0.01";inp.value=cur;inp.style.cssText="width:80px;padding:2px 4px;border:1px solid #1565c0;border-radius:3px;font-size:12.5px;";span.textContent="";span.appendChild(inp);inp.focus();inp.select();var done=false;function save(){if(done)return;done=true;var nv=parseFloat(inp.value);var msg=document.getElementById("sugmsg_"+sku);if(isNaN(nv)||nv<=0){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="invalid";}return;}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({suggest_price:nv,reason:(document.getElementById("why_"+sku)||{}).value||""})}).then(function(r){return r.json();}).then(function(d){if(d.success){span.textContent=(d.suggested_price!=null?d.suggested_price:nv);if(msg){msg.style.color="#2e7d32";msg.textContent="\\u2713";setTimeout(function(){msg.textContent="";},1500);}if(d.ebay_updated===false&&d.listed&&window.showPriceNote)showPriceNote(sku,d);if(window.refreshListingAudit)refreshListingAudit(sku);}else{span.textContent=cur;if(msg){msg.style.color="#c62828";msg.textContent=d.error||"failed";}}span.removeAttribute("data-editing");}).catch(function(){span.textContent=cur;span.removeAttribute("data-editing");if(msg){msg.style.color="#c62828";msg.textContent="error";}});}inp.addEventListener("blur",save);inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();inp.blur();}else if(e.key==="Escape"){done=true;span.textContent=cur;span.removeAttribute("data-editing");}});}'
     +'function addListingPhoto(sku,input){var files=input&&input.files?Array.prototype.slice.call(input.files):[];if(!files.length)return;if(input)input.value="";var msg=document.getElementById("addphotomsg_"+sku);if(msg){msg.style.color="#8d6e00";msg.textContent="Adding "+files.length+" photo"+(files.length===1?"":"s")+"...";}var images=[];var i=0;function fail(text){if(msg){msg.style.color="#c62828";msg.textContent=text||"Could not add the photo";}}function compress(file,done){var reader=new FileReader();reader.onerror=function(){done(null);};reader.onload=function(){var img=new Image();img.onload=function(){var max=1600,w=img.width,h=img.height;if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max;}else{w=Math.round(w*max/h);h=max;}}var canvas=document.createElement("canvas");canvas.width=w;canvas.height=h;canvas.getContext("2d").drawImage(img,0,0,w,h);var out=canvas.toDataURL("image/jpeg",0.85);var c=out.indexOf(",");done(c>=0?out.slice(c+1):out);};img.onerror=function(){done(null);};img.src=String(reader.result||"");};reader.readAsDataURL(file);}function next(){if(i>=files.length){if(!images.length){fail("Those photos could not be read");return;}fetch("/api/listings/"+sku+"/photo",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({images:images})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved on this draft. eBay was not changed.";}setTimeout(function(){location.reload();},400);}else{fail((d&&d.error)||"Could not add the photo");}}).catch(function(){fail("Network error");});return;}compress(files[i],function(b64){i++;if(b64)images.push(b64);next();});}next();}function deletePhoto(sku,name,btn){if(!confirm("Delete this photo from the listing?"))return;fetch("/api/listings/"+sku+"/photo/"+encodeURIComponent(name),{method:"DELETE"}).then(function(r){return r.json();}).then(function(d){if(d.success){var t=btn.parentNode;if(t&&t.parentNode){t.parentNode.removeChild(t);}}else{alert("Delete failed: "+(d.error||"unknown"));}}).catch(function(){alert("Network error deleting photo.");});}'
     +'function saveQty(sku){var inp=document.getElementById("qty_"+sku);var msg=document.getElementById("qtymsg_"+sku);var v=inp?parseInt(inp.value,10):NaN;if(isNaN(v)||v<1||v>99){if(msg){msg.style.color="#c62828";msg.textContent="1-99 only";}return;}if(msg){msg.style.color="#8d6e00";msg.textContent="Saving...";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({quantity:v})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Saved \\u2713";}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function deleteListing(sku){if(!confirm("Take this off the page? The photos and listing record stay on disk."))return;fetch("/api/listings/"+sku+"/hide",{method:"POST"}).then(function(r){return r.json();}).then(function(d){if(d.success){var c=document.getElementById("card_"+sku);if(c&&c.parentNode){c.parentNode.removeChild(c);}}else{alert("Could not hide: "+(d.error||"unknown"));}}).catch(function(){alert("Network error");});}'
@@ -13899,4 +14033,4 @@ function generateHTML(results) {
 
 server.listen(PORT, function(){console.log('XRT Server running on port '+PORT);});
 
-module.exports = { weeklySellerOps: weeklySellerOps, applyAutoAcceptAll: applyAutoAcceptAll, syncOrdersQuiet: syncOrdersQuiet };
+module.exports = { weeklySellerOps: weeklySellerOps, retryDeferredOffers: retryDeferredOffers, applyAutoAcceptAll: applyAutoAcceptAll, syncOrdersQuiet: syncOrdersQuiet };

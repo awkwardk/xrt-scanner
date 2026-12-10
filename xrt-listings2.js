@@ -15,6 +15,7 @@
  * This module never edits the relist poster and never reads or writes /api/backup.
  */
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const cond = require('./xrt-condition');
 const ops = require('./xrt-seller-ops');
@@ -288,20 +289,55 @@ function conditionTextDoubled(text) {
   }
   return false;
 }
-/** Included / Not included lists. Saved lists win. Otherwise read them from the description. */
+/**
+ * One list item, the way every Included / Not included line is shown and saved: tags and extra spaces gone, a leading
+ * bullet gone, and no punctuation left hanging on the end (. , ; : ! and repeats of them). Punctuation INSIDE the text is
+ * not touched, so "3.5 mm cable" and "AC adapter w/ cord" stay as they are. The description's own <li> text is never
+ * rewritten by this; it only cleans what is shown and saved in the lists.
+ */
+function normalizeListItem(s) {
+  var t = String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^[\-•–\*]+\s+/, '');
+  t = t.replace(/([,;:!])\1+/g, '$1').replace(/\.{2,}/g, '.');           // repeated punctuation inside
+  t = t.replace(/[\s.,;:!]+$/, '');                                       // anything left hanging on the end
+  return t.trim();
+}
+function normalizeList(list) {
+  var seen = {};
+  return (Array.isArray(list) ? list : String(list == null ? '' : list).split('\n')).map(normalizeListItem).filter(function (x) {
+    if (!x) return false;
+    var k = x.toLowerCase(); if (seen[k]) return false; seen[k] = 1; return true;
+  });
+}
+/** Included / Not included lists. Saved lists win. Otherwise read them from the description. Always normalized. */
 function includedLists(record) {
   var l2 = record.l2 || {};
   var listing = record.listing || {};
-  if (Array.isArray(l2.included)) return { included: l2.included, notIncluded: Array.isArray(l2.not_included) ? l2.not_included : [], from: 'saved' };
+  if (Array.isArray(l2.included)) return { included: normalizeList(l2.included), notIncluded: normalizeList(l2.not_included), from: 'saved' };
   var inc = [];
   var h = String(listing.description_html || '');
   var m = h.match(/<h3>\s*What's Included\s*<\/h3>\s*<ul>([\s\S]*?)<\/ul>/i);
-  if (m) m[1].replace(/<li>([\s\S]*?)<\/li>/gi, function (_x, t) { inc.push(plainSentences(t)); return ''; });
+  if (m) m[1].replace(/<li>([\s\S]*?)<\/li>/gi, function (_x, t) { inc.push(t); return ''; });
   var notInc = [];
   var cb = plainSentences(listing.condition_box);
   var nm = cb.match(/([^.]*\b(?:not included|are not included|is not included|not shown)\b[^.]*\.)/i);
   if (nm) notInc.push(nm[1].trim());
-  return { included: inc, notIncluded: notInc, from: 'description' };
+  return { included: normalizeList(inc), notIncluded: normalizeList(notInc), from: 'description' };
+}
+function includedFromDescription(html) {
+  var m = String(html || '').match(/<h3>\s*What's Included\s*<\/h3>\s*<ul>([\s\S]*?)<\/ul>/i);
+  var out = [];
+  if (m) m[1].replace(/<li>([\s\S]*?)<\/li>/gi, function (_x, t) { out.push(t); return ''; });
+  return out;
+}
+/** The description with its "What's Included" list replaced by these items (nothing else touched). null when there is no such list. */
+function descriptionWithIncluded(html, items) {
+  var h = String(html || '');
+  var re = /(<h3>\s*What's Included\s*<\/h3>\s*<ul>)([\s\S]*?)(<\/ul>)/i;
+  if (!re.test(h)) return null;
+  return h.replace(re, function (_m, open, _body, close) {
+    return open + items.map(function (x) { return '<li>' + esc(x).replace(/&quot;/g, '"') + '</li>'; }).join('') + close;
+  });
 }
 
 // ───────────────────────── lot size (spec 4.12) ─────────────────────────
@@ -365,7 +401,7 @@ function specificsReport(record) {
     if (src.confirmed === false) unconfirmed.push(k);
   });
   aspectList(record).forEach(function (a) {
-    if ((a.required || a.recommended) && !hasValue(spec, a.name)) {
+    if ((a.required || a.recommended) && !hasValue(spec, a.name) && !(a.name.toLowerCase() === 'lot size' && lotSizeSpecific(record).status === 'sent')) {
       if (missing.indexOf(a.name) < 0) missing.push(a.name);
       if (a.required) missingRequired.push(a.name);
     }
@@ -393,6 +429,8 @@ function specificsForPayload(record) {
     if (!v || PLACEHOLDER_RE.test(v)) return;
     out[k] = matchAllowed(v, allowedFor(record, k));
   });
+  var lot = lotSizeSpecific(record);
+  if (lot.status === 'sent') out[lotAspectOf(record).name] = lot.value;
   return out;
 }
 /**
@@ -437,6 +475,108 @@ function fillSpecificsFromFacts(record) {
     filled.push(a.name);
   });
   return filled;
+}
+
+// ───────────────────────── Lot Size and the specifics editor ─────────────────────────
+
+function lotAspectOf(record) {
+  return aspectList(record).filter(function (a) { return a.name.toLowerCase() === 'lot size'; })[0] || null;
+}
+/**
+ * Does the saved lot size reach eBay? Only as a fact: the category's own "Lot Size" aspect, filled with the lot size on the
+ * record. Never guessed. status: not_lot | typed | sent | no_aspect | unchecked | not_allowed.
+ */
+function lotSizeSpecific(record) {
+  var n = lotSizeOf(record);
+  var spec = (record.listing || {}).item_specifics || {};
+  if (n < 2) return { status: 'not_lot', value: '', text: '' };
+  var asp = lotAspectOf(record);
+  var checked = !!(record.l2 && record.l2.aspects && record.l2.aspects.fetched_at);
+  if (hasValue(spec, 'Lot Size')) return { status: 'typed', value: spec[Object.keys(spec).filter(function (k) { return k.toLowerCase() === 'lot size'; })[0]], text: '' };
+  if (!checked) return { status: 'unchecked', value: '', text: 'Not checked with eBay yet, so the lot size of ' + n + ' is not sent as a Lot Size specific. Use Check item specifics with eBay.' };
+  if (!asp) return { status: 'no_aspect', value: '', text: 'This category has no Lot Size field on eBay, so the lot size of ' + n + ' is only in the title.' };
+  if (asp.selectionOnly && asp.values.length && !asp.values.some(function (v) { return String(v) === String(n); })) {
+    return { status: 'not_allowed', value: '', text: "eBay's Lot Size choices for this category do not include " + n + ", so it is not sent." };
+  }
+  return { status: 'sent', value: matchAllowed(String(n), asp.values), text: '' };
+}
+/** Every row the specifics editor shows, in order: required, recommended, then everything else on the record. */
+function specificsRows(record) {
+  var listing = record.listing || {};
+  var spec = listing.item_specifics || {};
+  var sources = (record.l2 && record.l2.specific_sources) || {};
+  var asp = aspectList(record);
+  var rows = [], used = {};
+  function srcTags(k, v) {
+    var src = sources[k] || sources[Object.keys(sources).filter(function (x) { return x.toLowerCase() === k.toLowerCase(); })[0]] || {};
+    var tags = [];
+    if (!v) return tags;
+    if (src.from === 'Kendall' || src.from === 'Reese') tags.push('set by you');
+    else if (src.from) tags.push('from eBay check');
+    if (src.confirmed === false) tags.push('unconfirmed');
+    return tags;
+  }
+  function row(name, a) {
+    var key = Object.keys(spec).filter(function (k) { return k.toLowerCase() === name.toLowerCase(); })[0];
+    var v = key == null ? '' : String(spec[key] == null ? '' : spec[key]).trim();
+    var isPh = PLACEHOLDER_RE.test(v);
+    used[name.toLowerCase()] = 1;
+    var tags = [];
+    if (a && a.required) tags.push('Required'); else if (a && a.recommended) tags.push('Recommended');
+    tags = tags.concat(srcTags(key || name, v && !isPh ? v : ''));
+    var derived = false;
+    if ((!v || isPh) && name.toLowerCase() === 'lot size') {
+      var lss = lotSizeSpecific(record);
+      if (lss.status === 'sent') { v = lss.value; derived = true; tags.push('from lot size'); }
+    }
+    return { name: key || name, value: isPh ? '' : v, placeholder: isPh ? v : '', tags: tags, required: !!(a && a.required), recommended: !!(a && a.recommended),
+      allowed_values: a && a.values ? a.values.slice(0, 400) : [], selection_only: !!(a && a.selectionOnly), derived: derived, known: !!a };
+  }
+  asp.filter(function (a) { return a.required; }).forEach(function (a) { rows.push(row(a.name, a)); });
+  asp.filter(function (a) { return !a.required && a.recommended; }).forEach(function (a) { rows.push(row(a.name, a)); });
+  Object.keys(spec).forEach(function (k) { if (!used[k.toLowerCase()]) { var a = asp.filter(function (x) { return x.name.toLowerCase() === k.toLowerCase(); })[0]; rows.push(row(k, a || null)); } });
+  // Lot Size shows up even when it is only optional on eBay, because it is a fact on the record
+  var lot = lotSizeSpecific(record);
+  if (lot.status === 'sent' && !used['lot size']) rows.push(row('Lot Size', lotAspectOf(record)));
+  return rows;
+}
+/**
+ * Check a specifics edit as a whole before anything is saved. value: { name: 'value' }; an empty value removes the specific.
+ * Refuses placeholders, values over 65 characters (a comma list of parts up to 65 each is fine), values that are not eBay's
+ * choices for a selection-only aspect, and "Does Not Apply" where eBay does not accept it. Returns { ok, set } or { ok:false, error }.
+ */
+function validateSpecificsEdit(record, value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, status: 400, error: 'Send the specifics as name and value.' };
+  var asp = aspectList(record);
+  var set = {};
+  var keys = Object.keys(value);
+  for (var i = 0; i < keys.length; i++) {
+    var name = String(keys[i]).replace(/\s+/g, ' ').trim();
+    var v = String(value[keys[i]] == null ? '' : value[keys[i]]).replace(/\s+/g, ' ').trim();
+    if (!name) return { ok: false, status: 400, error: 'A specific needs a name.' };
+    if (name.length > 65) return { ok: false, status: 400, error: 'The name "' + name.slice(0, 30) + '..." is ' + name.length + ' characters. eBay allows 65.' };
+    var a = asp.filter(function (x) { return x.name.toLowerCase() === name.toLowerCase(); })[0];
+    if (a) name = a.name;
+    if (v === '') { set[name] = ''; continue; }
+    if (PLACEHOLDER_RE.test(v)) return { ok: false, status: 400, error: '"' + v + '" is a placeholder, not a value. Leave ' + name + ' empty if you do not know it.' };
+    if (/^does not apply$/i.test(v)) {
+      var okDna = a && (a.values.some(function (x) { return /^does not apply$/i.test(x); }) || !a.selectionOnly);
+      if (!okDna) return { ok: false, status: 400, error: '"Does Not Apply" is only allowed where eBay accepts it for ' + name + '. Use Check item specifics with eBay first, or leave it empty.' };
+      v = 'Does Not Apply';
+    }
+    var parts = specValueParts(v);
+    var longPart = parts.filter(function (x) { return x.length > 65; })[0];
+    if (longPart) return { ok: false, status: 400, error: name + ' has a value of ' + longPart.length + ' characters. eBay allows 65 per value. Shorten it, or list several values with commas (each up to 65).' };
+    if (a && a.selectionOnly && a.values.length) {
+      var bad = parts.filter(function (x) { return !a.values.some(function (av) { return String(av).toLowerCase() === x.toLowerCase(); }); })[0];
+      if (bad) return { ok: false, status: 400, error: '"' + bad + '" is not one of eBay\'s choices for ' + name + '. Pick one from the list.' };
+      v = parts.map(function (x) { return matchAllowed(x, a.values); }).join(', ');
+    } else if (a && a.values.length && parts.length === 1) {
+      v = matchAllowed(v, a.values);
+    }
+    set[name] = v;
+  }
+  return { ok: true, set: set };
 }
 
 // ───────────────────────── status and attention reasons (spec 4.2) ─────────────────────────
@@ -643,6 +783,37 @@ function offerLeftOffText(record, ctx) {
   if (!record.ebay_item_id && offerFor(record, autoAcceptFor(record, ctx && ctx.settings), ctx).left_off) return line.replace('was left off', 'will be left off');
   return '';
 }
+/** For a listed item: what eBay has vs the app, and how we know. Null for items that are not listed. */
+function liveSummary(record, ctx) {
+  if (!record.ebay_item_id) return null;
+  var lc2 = liveChanges(record, ctx);
+  var snap = record.l2 && record.l2.ebay_snapshot;
+  return { baseline: lc2.baseline, baseline_at: lc2.baseline_at, snapshot_at: snap ? snap.at : null,
+    compared: !!lc2.baseline, compared_text: lc2.baseline ? '' : 'Not compared with eBay yet',
+    baseline_text: lc2.baseline === 'sent' ? 'Compared with the copy of what the app sent' : lc2.baseline === 'snapshot' ? 'Compared with eBay as read at the time shown' : '',
+    changes: lc2.changes, differs: lc2.changes.length > 0, lines: updateLines(record, lc2.changes),
+    flag: lc2.changes.length ? 'Changed in app, not on eBay yet: ' + lc2.changes.map(function (c) { return c.label.toLowerCase().replace(/^item /, ''); }).join(', ') : '' };
+}
+/** Problems on a LISTED item, for the "Live issues" chip. The page shows these as they are. */
+function liveIssues(record, reasons, sr, ctx) {
+  if (!record.ebay_item_id) return [];
+  var out = [];
+  function add(code, text) { if (!out.some(function (o) { return o.code === code; })) out.push({ code: code, text: text }); }
+  reasons.forEach(function (r) { if (r.code === 'lot_title' || r.code === 'lot_count') add(r.code, r.text); });
+  if (sr.missingRequired.length) add('spec_required_missing', 'Required specifics missing: ' + sr.missingRequired.join(', ') + '.');
+  reasons.forEach(function (r) { if (r.code === 'spec_long') add('spec_long', r.text); });
+  var lcs = liveChanges(record, ctx);
+  if (lcs.changes.length) {
+    add('changed_in_app', 'Changed in app, not on eBay yet: ' + lcs.changes.map(function (c) { return c.label.toLowerCase().replace(/^item /, ''); }).join(', ') + '.');
+    var pc = lcs.changes.filter(function (c) { return c.field === 'price'; })[0];
+    if (pc) add('price_differs', 'Price differs from eBay: ' + pc.old + ' on eBay, ' + pc.new + ' in the app.');
+  }
+  var pcount = cond.listingPhotoCount(record);
+  if (pcount < 5) add('photos_few', 'Only ' + pcount + ' photo' + (pcount === 1 ? '' : 's') + '. eBay listings need at least 5.');
+  var le = ctx && ctx.lastErrors && ctx.lastErrors[String(record.sku)];
+  if (le) add('send_error', 'eBay refused the last change: ' + String(le.message).slice(0, 160));
+  return out;
+}
 function reviewRecord(record, ctx) {
   ctx = ctx || {};
   record = record || {};
@@ -683,6 +854,8 @@ function reviewRecord(record, ctx) {
     specifics: sr.items, specifics_missing: sr.missing, specifics_missing_required: sr.missingRequired,
     specifics_checked: sr.checked, specifics_aspects: sr.aspects.map(function (a) { return { name: a.name, required: a.required, recommended: a.recommended, allowed_values: a.values.length }; }),
     last_send_error: (ctx.lastErrors && ctx.lastErrors[String(record.sku)]) || null,
+    specifics_rows: specificsRows(record), lot_size_specific: lotSizeSpecific(record),
+    live: liveSummary(record, ctx), live_issues: liveIssues(record, reasons, sr, ctx),
     photos: photoStems(record), photo_count: cond.listingPhotoCount(record),
     weight: {
       scale_oz: pkg.scaleOz, scale_text: pkg.scaleOz != null ? weightText(pkg.scaleOz) : '',
@@ -794,6 +967,196 @@ function payloadToAddItemXml(p, policies, opts) {
     + '</Item></AddItemRequest>';
 }
 
+// ───────────────────────── live listings: what eBay has vs what the app has ─────────────────────────
+//
+// The rule of this page: nothing changes a live eBay listing without a confirmation that names the SKU, the field and the old
+// and new values. An edit on a listed item only changes the app's record. What differs from eBay is worked out here, from one
+// of two sources: the copy of what /listings2 sent (l2.sent.payload) or a read-only snapshot from eBay (l2.ebay_snapshot,
+// "Compare with eBay"). Whichever is newer is the baseline. With neither, nothing is claimed about eBay.
+
+function hashText(t) { return crypto.createHash('sha1').update(String(t == null ? '' : t).replace(/\s+/g, ' ').trim()).digest('hex'); }
+function shortText(t) {
+  t = String(t == null ? '' : t).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return t.length > 80 ? t.slice(0, 80) + '... (' + t.length + ' characters)' : t;
+}
+function lc(o) { var out = {}; Object.keys(o || {}).forEach(function (k) { out[k.toLowerCase()] = { name: k, value: String(o[k] == null ? '' : o[k]).replace(/\s+/g, ' ').trim() }; }); return out; }
+function baselineOf(record) {
+  var l2 = record.l2 || {};
+  var sent = l2.sent && l2.sent.payload ? { kind: 'sent', at: l2.sent.at, p: l2.sent.payment_profile_id && !l2.sent.payload.payment_profile_id ? Object.assign({}, l2.sent.payload, { payment_profile_id: l2.sent.payment_profile_id }) : l2.sent.payload } : null;
+  var snap = l2.ebay_snapshot ? { kind: 'snapshot', at: l2.ebay_snapshot.at, p: l2.ebay_snapshot } : null;
+  if (sent && snap) return Date.parse(snap.at) >= Date.parse(sent.at) ? snap : sent;
+  return sent || snap || null;
+}
+function moneyOrNone(n) { return n == null ? '(none)' : money(n); }
+/** What differs between the baseline and the current package, one entry per field, with plain words for each. */
+function liveChanges(record, ctx) {
+  var base = baselineOf(record);
+  if (!base) return { baseline: null, baseline_at: null, changes: [] };
+  var b = base.p, cur = buildPayload(record, ctx || {});
+  var ch = [];
+  function add(field, label, oldV, newV, lines) { ch.push({ field: field, label: label, old: oldV, new: newV, lines: lines || [label + ' ' + oldV + ' -> ' + newV] }); }
+  if (b.title !== undefined && b.title !== cur.title) add('title', 'Title', shortText(b.title), shortText(cur.title));
+  if (b.price !== undefined && round2(b.price) !== round2(cur.price)) add('price', 'Price', money(b.price), money(cur.price));
+  var bo = b.best_offer;
+  if (bo && bo.auto_accept_price !== undefined) {
+    var oldA = bo.auto_accept_price == null ? null : round2(bo.auto_accept_price), newA = cur.best_offer.auto_accept_price == null ? null : round2(cur.best_offer.auto_accept_price);
+    if (oldA !== newA) add('accept', 'Auto-accept', moneyOrNone(oldA), moneyOrNone(newA));
+  }
+  if (b.quantity !== undefined && b.quantity != null && Number(b.quantity) !== Number(cur.quantity)) add('quantity', 'Quantity', String(b.quantity), String(cur.quantity));
+  if (b.condition_id !== undefined && b.condition_id != null && Number(b.condition_id) !== Number(cur.condition_id)) add('condition', 'Condition', conditionLabel(b.condition_id), conditionLabel(cur.condition_id));
+  if (b.condition_text !== undefined && String(b.condition_text).trim() !== String(cur.condition_text).trim()) add('condition_text', 'Condition text', shortText(b.condition_text), shortText(cur.condition_text));
+  var bHash = b.description_hash || (b.description_html !== undefined ? hashText(b.description_html) : null);
+  if (bHash && bHash !== hashText(cur.description_html)) add('description', 'Description', b.description_html !== undefined ? shortText(b.description_html) : '(as on eBay)', shortText(cur.description_html));
+  if (b.specifics !== undefined) {
+    var o = lc(b.specifics), n = lc(cur.specifics), lines = [];
+    Object.keys(n).forEach(function (k) { if (!o[k]) lines.push(n[k].name + ' ' + (k === 'lot size' ? '1' : '(none)') + ' -> ' + n[k].value); else if (o[k].value.toLowerCase() !== n[k].value.toLowerCase()) lines.push(n[k].name + ' ' + o[k].value + ' -> ' + n[k].value); });
+    Object.keys(o).forEach(function (k) { if (!n[k]) lines.push(o[k].name + ' ' + o[k].value + ' -> (removed)'); });
+    if (lines.length) add('specifics', 'Item specifics (' + lines.length + ')', lines.length + ' differ', lines.length + ' differ', lines);
+  }
+  if (Array.isArray(b.photos)) {
+    if (JSON.stringify(b.photos) !== JSON.stringify(cur.photos)) {
+      var sameSet = b.photos.length === cur.photos.length && b.photos.every(function (x) { return cur.photos.indexOf(x) >= 0; });
+      add('photos', 'Photos', b.photos.length + ' photos', cur.photos.length + ' photos', [sameSet ? 'Photos: same ' + cur.photos.length + ', new order (main photo ' + (cur.photos[0] || '-') + ')' : 'Photos ' + b.photos.length + ' -> ' + cur.photos.length]);
+    }
+  } else if (b.photos_count != null && Number(b.photos_count) !== cur.photos.length) add('photos', 'Photos', b.photos_count + ' photos', cur.photos.length + ' photos');
+  var bp = b.package, cp = cur.package;
+  if (bp && cp) {
+    var wOld = lbOz(bp.packed_oz != null ? bp.packed_oz : (num(bp.weight_lbs) * 16 + num(bp.weight_oz)));
+    var oldW = wOld.lbs + ' lb ' + wOld.oz + ' oz', newW = cp.weight_lbs + ' lb ' + cp.weight_oz + ' oz';
+    var oldBox = bp.length ? bp.length + ' x ' + bp.width + ' x ' + bp.height : '(none)', newBox = cp.length ? cp.length + ' x ' + cp.width + ' x ' + cp.height : '(none)';
+    var pl = [];
+    if (oldW !== newW) pl.push('Packed weight ' + oldW + ' -> ' + newW);
+    if (oldBox !== newBox) pl.push('Box ' + oldBox + ' -> ' + newBox);
+    if (pl.length) add('package', 'Weight and box', oldW + ', ' + oldBox, newW + ', ' + newBox, pl);
+  }
+  if (b.shipping_policy_id && cur.shipping_policy_id && String(b.shipping_policy_id) !== String(cur.shipping_policy_id)) add('shipping', 'Shipping policy', b.shipping_policy_name || b.shipping_policy_id, cur.shipping_policy_name || cur.shipping_policy_id);
+  // A shipping change is sent with the return and payment profiles too (eBay replaces the whole block). If what the revise
+  // would send differs from what the listing has on eBay now, that is its own line, so the Yes covers it.
+  if (ch.some(function (c) { return c.field === 'shipping'; })) {
+    if (b.return_profile_id && cur.return_profile_id && String(b.return_profile_id) !== String(cur.return_profile_id)) add('return_policy', 'Return policy', returnLabel(b.return_profile_id), returnLabel(cur.return_profile_id));
+    var payNow = ctx && ctx.paymentPolicyId;
+    if (b.payment_profile_id && payNow && String(b.payment_profile_id) !== String(payNow)) add('payment_policy', 'Payment policy', String(b.payment_profile_id), String(payNow));
+  }
+  return { baseline: base.kind, baseline_at: base.at, changes: ch };
+}
+function returnLabel(id) { id = String(id); return id === cond.RETURN_PROFILE_NO_RETURNS ? 'No returns (As Is)' : id === cond.RETURN_PROFILE_30_DAY ? 'Free 30 day returns' : id; }
+/** The return profile the listing has on eBay must be known before a shipping revise (it is sent with it). */
+function profilesUnknown(base) {
+  if (!base || !base.p || !base.p.return_profile_id) return 'return';
+  if (!base.p.payment_profile_id) return 'payment';
+  return null;
+}
+/**
+ * After Update on eBay: the new baseline is the OLD baseline with only the fields that revise actually sent replaced by their
+ * sent values. Everything else keeps what we knew about eBay, so a real difference in an unsent field is never hidden.
+ * `sentView` is the payload as sent (Best Offer left off when eBay refused it).
+ */
+function applySentFields(base, sentView, fields) {
+  var b = JSON.parse(JSON.stringify(base.p)), c = JSON.parse(JSON.stringify(sentView));
+  var snap = base.kind === 'snapshot';
+  var has = function (f) { return fields.indexOf(f) >= 0; };
+  if (has('title')) b.title = c.title;
+  if (has('price')) b.price = c.price;
+  if (has('accept')) b.best_offer = c.best_offer;
+  if (has('quantity')) b.quantity = c.quantity;
+  if (has('condition')) b.condition_id = c.condition_id;
+  if (has('condition') || has('condition_text')) b.condition_text = c.condition_text;
+  if (has('description')) { if (snap) { b.description_hash = hashText(c.description_html); } else { b.description_html = c.description_html; delete b.description_hash; } }
+  if (has('specifics')) b.specifics = c.specifics;
+  if (has('photos')) { if (snap) b.photos_count = (c.photos || []).length; else b.photos = c.photos; }
+  if (has('package')) { b.package = c.package ? Object.assign({}, c.package, { packed_oz: num(c.package.weight_lbs) * 16 + num(c.package.weight_oz) }) : c.package; }
+  if (has('shipping')) { b.shipping_policy_id = c.shipping_policy_id; b.shipping_policy_name = c.shipping_policy_name; b.return_profile_id = c.return_profile_id; if (c.payment_profile_id) b.payment_profile_id = c.payment_profile_id; }
+  return b;
+}
+/** The confirmation lines, worded exactly as the sheet shows them. */
+function updateLines(record, changes) {
+  var out = [];
+  changes.forEach(function (c) { c.lines.forEach(function (l) { out.push('This will change the live eBay listing for SKU ' + record.sku + ': ' + l); }); });
+  return out;
+}
+/**
+ * ONE ReviseFixedPriceItem body for exactly the changed fields (field keys from liveChanges). Nothing else is in it.
+ * Never an auto-decline. Specifics are sent as the whole list, because eBay replaces the list. Photos need pictureUrls.
+ */
+/** A plain refusal (or null) for a revise that cannot be built safely. A shipping change needs shipping, return and payment ids. */
+function reviseRefusal(fields, p, opts) {
+  opts = opts || {};
+  if (fields.indexOf('shipping') < 0) return null;
+  if (!p.shipping_policy_id) return 'Not sent. This listing has no shipping policy id, and a shipping change needs it.';
+  if (!p.return_profile_id) return 'Not sent. This listing has no return policy id, and changing shipping without it could remove the return policy on eBay.';
+  if (!opts.paymentPolicyId) return 'Not sent. The payment policy id is not known, and changing shipping without it could remove the payment policy on eBay.';
+  return null;
+}
+function reviseItemXml(itemId, fields, p, opts) {
+  opts = opts || {};
+  var has = function (f) { return fields.indexOf(f) >= 0; };
+  var x = '';
+  if (has('title')) x += '<Title>' + xmlEsc(p.title) + '</Title>';
+  if (has('description')) x += '<Description><![CDATA[' + String(p.description_html).replace(/\]\]>/g, ']]]]><![CDATA[>') + ']]></Description>';
+  if (has('price')) x += '<StartPrice currencyID="USD">' + moneyText2(p.price) + '</StartPrice>';
+  if (has('accept') || has('price')) {
+    x += '<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>';
+    if (has('accept') && p.best_offer && num(p.best_offer.auto_accept_price) > 0 && !opts.leaveOfferOff) x += '<ListingDetails><BestOfferAutoAcceptPrice currencyID="USD">' + moneyText2(p.best_offer.auto_accept_price) + '</BestOfferAutoAcceptPrice></ListingDetails>';
+  }
+  if (has('condition')) x += '<ConditionID>' + p.condition_id + '</ConditionID>';
+  if (has('condition') || has('condition_text')) x += '<ConditionDescription>' + xmlEsc(p.condition_text) + '</ConditionDescription>';
+  if (has('quantity')) x += '<Quantity>' + p.quantity + '</Quantity>';
+  if (has('specifics')) {
+    x += '<ItemSpecifics>' + Object.keys(p.specifics || {}).map(function (k) {
+      return '<NameValueList><Name>' + xmlEsc(k) + '</Name>' + specValueParts(p.specifics[k]).map(function (v) { return '<Value>' + xmlEsc(v) + '</Value>'; }).join('') + '</NameValueList>';
+    }).join('') + '</ItemSpecifics>';
+  }
+  if (has('photos') && opts.pictureUrls && opts.pictureUrls.length) x += '<PictureDetails>' + opts.pictureUrls.map(function (u) { return '<PictureURL>' + xmlEsc(u) + '</PictureURL>'; }).join('') + '</PictureDetails>';
+  if (has('package') && p.package) {
+    var pk = p.package;
+    x += '<ShippingPackageDetails><WeightMajor unit="lbs">' + pk.weight_lbs + '</WeightMajor><WeightMinor unit="oz">' + pk.weight_oz + '</WeightMinor>'
+      + (pk.length && pk.width && pk.height ? '<PackageDepth unit="inches">' + pk.height + '</PackageDepth><PackageLength unit="inches">' + pk.length + '</PackageLength><PackageWidth unit="inches">' + pk.width + '</PackageWidth>' : '')
+      + '<ShippingIrregular>false</ShippingIrregular></ShippingPackageDetails>';
+  }
+  if (has('shipping')) {
+    var refuse = reviseRefusal(fields, p, opts);
+    if (refuse) throw new Error(refuse);
+    // eBay replaces the whole SellerProfiles block, so all three go together (same as AddItem and the package revise).
+    x += '<SellerProfiles><SellerShippingProfile><ShippingProfileID>' + xmlEsc(p.shipping_policy_id) + '</ShippingProfileID></SellerShippingProfile>'
+      + '<SellerReturnProfile><ReturnProfileID>' + xmlEsc(p.return_profile_id) + '</ReturnProfileID></SellerReturnProfile>'
+      + '<SellerPaymentProfile><PaymentProfileID>' + xmlEsc(opts.paymentPolicyId) + '</PaymentProfileID></SellerPaymentProfile></SellerProfiles>';
+  }
+  return '<?xml version="1.0" encoding="utf-8"?><ReviseFixedPriceItemRequest xmlns="urn:ebay:apis:eBLBaseComponents"><Item><ItemID>' + xmlEsc(itemId) + '</ItemID>' + x + '</Item></ReviseFixedPriceItemRequest>';
+}
+/** A read-only snapshot from a GetItem answer, in the same shape as a sent payload where eBay lets us see it. */
+function snapshotFromGetItemXml(xml) {
+  xml = String(xml || '');
+  var tag = function (src, t) { var m = src.match(new RegExp('<' + t + '(?: [^>]*)?>([\\s\\S]*?)</' + t + '>')); return m ? m[1] : null; };
+  var un = function (t) { return String(t == null ? '' : t).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&'); };
+  var item = tag(xml, 'Item') || xml;
+  var snap = { at: new Date().toISOString(), source: 'GetItem' };
+  var t = tag(item, 'Title'); if (t != null) snap.title = un(t);
+  var sp = tag(tag(item, 'SellingStatus') || '', 'CurrentPrice') || tag(item, 'StartPrice'); if (sp != null) snap.price = round2(num(sp));
+  var q = tag(item, 'Quantity'); if (q != null) snap.quantity = parseInt(q, 10);
+  var cid = tag(item, 'ConditionID'); if (cid != null) snap.condition_id = parseInt(cid, 10);
+  var cd = tag(item, 'ConditionDescription'); snap.condition_text = cd == null ? '' : un(cd);
+  var d = tag(item, 'Description'); if (d != null) snap.description_hash = hashText(un(d));
+  var specs = {};
+  (item.match(/<NameValueList>[\s\S]*?<\/NameValueList>/g) || []).forEach(function (nv) {
+    var name = tag(nv, 'Name'); var vals = (nv.match(/<Value>([\s\S]*?)<\/Value>/g) || []).map(function (v) { return un(v.replace(/<\/?Value>/g, '')); });
+    if (name) specs[un(name)] = vals.join(', ');
+  });
+  snap.specifics = specs;
+  snap.photos_count = (item.match(/<PictureURL>/g) || []).length;
+  var pk = tag(item, 'ShippingPackageDetails');
+  if (pk) {
+    var wm = num(tag(pk, 'WeightMajor')), wn = num(tag(pk, 'WeightMinor'));
+    snap.package = { weight_lbs: wm, weight_oz: wn, packed_oz: wm * 16 + wn, length: num(tag(pk, 'PackageLength')) || null, width: num(tag(pk, 'PackageWidth')) || null, height: num(tag(pk, 'PackageDepth')) || null };
+  }
+  var prof = tag(item, 'SellerShippingProfile'); var pid = prof ? tag(prof, 'ShippingProfileID') : null;
+  if (pid) { snap.shipping_policy_id = pid; snap.shipping_policy_name = pid === POLICY.GA.id ? POLICY.GA.name : pid === POLICY.FEDEX.id ? POLICY.FEDEX.name : pid === POLICY.HEAVY.id ? POLICY.HEAVY.name : pid; }
+  var rprof = tag(item, 'SellerReturnProfile'); var rid = rprof ? tag(rprof, 'ReturnProfileID') : null; if (rid) snap.return_profile_id = rid;
+  var pprof = tag(item, 'SellerPaymentProfile'); var payid = pprof ? tag(pprof, 'PaymentProfileID') : null; if (payid) snap.payment_profile_id = payid;
+  var acc = tag(item, 'BestOfferAutoAcceptPrice');
+  snap.best_offer = { enabled: tag(item, 'BestOfferEnabled') === 'true', auto_accept_price: acc != null ? round2(num(acc)) : null };
+  return snap;
+}
+
 // ───────────────────────── storage ─────────────────────────
 
 function itemsDir(dataDir) { return path.join(dataDir, 'items'); }
@@ -872,7 +1235,7 @@ function clearError(dataDir, sku) {
 
 // ───────────────────────── edits (who may change what) ─────────────────────────
 
-var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'included', 'not_included', 'specifics'];
+var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics'];
 var ADMIN_ONLY_FIELDS = ['price', 'accept_pct', 'actual_package', 'clear_box', 'clear_actual_package'];
 
 function who(role) { return role === 'admin' ? 'Kendall' : 'Reese'; }
@@ -1015,21 +1378,45 @@ function applyEdit(record, field, value, role, ctx) {
       record.outputPhotos = value.slice(); logEdit(record, 'photo_order', '', value.join(','), role); break;
     }
     case 'included': case 'not_included': {
-      var arr = (Array.isArray(value) ? value : String(value || '').split('\n')).map(function (x) { return String(x).trim(); }).filter(Boolean);
+      var arr = normalizeList(value);
       var key = field === 'included' ? 'included' : 'not_included';
       if (!Array.isArray(record.l2.included)) { var cur = includedLists(record); record.l2.included = cur.included; record.l2.not_included = cur.notIncluded; }
-      from = (record.l2[key] || []).join('; '); record.l2[key] = arr; logEdit(record, key, from, arr.join('; '), role); break;
+      from = (record.l2[key] || []).join('; '); record.l2[key] = arr; logEdit(record, key, from, arr.join('; '), role);
+      if (key === 'included') {
+        // the list on the card must reach eBay, but the description is never rewritten silently: a before/after to accept
+        var wanted = descriptionWithIncluded(listing.description_html, arr);
+        var haveList = includedFromDescription(listing.description_html);
+        if (wanted != null && JSON.stringify(normalizeList(haveList)) !== JSON.stringify(arr)) proposeChange(record, 'description_html', wanted);
+        else if (record.l2.pending_change && record.l2.pending_change.field === 'description_html' && wanted != null) delete record.l2.pending_change;
+      }
+      break;
     }
     case 'specifics': {
-      if (!value || typeof value !== 'object') return { ok: false, status: 400, error: 'Send the specifics as name and value.' };
+      var res = validateSpecificsEdit(record, value);
+      if (!res.ok) return res;
       listing.item_specifics = listing.item_specifics || {};
       record.l2.specific_sources = record.l2.specific_sources || {};
-      Object.keys(value).forEach(function (k) {
-        var v = String(value[k] == null ? '' : value[k]).trim();
-        if (!v) { delete listing.item_specifics[k]; delete record.l2.specific_sources[k]; return; }
-        listing.item_specifics[k] = v; record.l2.specific_sources[k] = { from: who(role), confirmed: true };
+      var before = JSON.stringify(listing.item_specifics);
+      Object.keys(res.set).forEach(function (k) {
+        var v = res.set[k];
+        Object.keys(listing.item_specifics).forEach(function (ek) { if (ek.toLowerCase() === k.toLowerCase() && ek !== k) { delete listing.item_specifics[ek]; delete record.l2.specific_sources[ek]; } });
+        if (v === '') { delete listing.item_specifics[k]; delete record.l2.specific_sources[k]; return; }
+        listing.item_specifics[k] = v; record.l2.specific_sources[k] = { from: who(role), confirmed: true, at: new Date().toISOString() };
       });
-      logEdit(record, 'specifics', '', Object.keys(value).join(', '), role); break;
+      logEdit(record, 'specifics', before === '{}' ? '' : '(some)', Object.keys(res.set).join(', '), role); break;
+    }
+    case 'photo_delete': {
+      var stem = String(value == null ? '' : value).replace(/\.jpg$/i, '');
+      if (!/^[A-Za-z0-9_-]+$/.test(stem)) return { ok: false, status: 400, error: 'That is not a photo on this listing.' };
+      var haveStems = photoStems(record);
+      var at2 = haveStems.indexOf(stem);
+      if (at2 < 0) return { ok: false, status: 400, error: 'That is not a photo on this listing.' };
+      var left = haveStems.length - 1;
+      record.outputPhotos = haveStems.filter(function (x) { return x !== stem; });
+      record.l2.photos_removed = (record.l2.photos_removed || []).concat([{ stem: stem, was_position: at2 + 1, at: new Date().toISOString(), by: who(role) }]);
+      logEdit(record, 'photo_delete', 'photo ' + (at2 + 1) + ' (' + stem + ')', '(removed)', role);
+      reopen(record, role);
+      return { ok: true, archive: [stem], warnings: left < 5 ? ['This listing now has ' + left + ' photo' + (left === 1 ? '' : 's') + '. It needs at least 5 before it can be listed.'] : [] };
     }
   }
   reopen(record, role);
@@ -1169,6 +1556,7 @@ function publish(dataDir, sku, role, opts, ctx, done) {
         rec.l2 = rec.l2 || {};
         var sentPayload = result.offerLeftOff ? withOfferLeftOff(payload) : payload;
         rec.l2.sent = { at: at, by: who(role), payload: sentPayload, ebay_item_id: result.itemId };
+        if (result.paymentProfileId) rec.l2.sent.payment_profile_id = String(result.paymentProfileId);   // the payment policy that actually went out
         rec.l2.history = (rec.l2.history || []).concat([{ at: at, field: 'listed', from: '', to: 'item ' + result.itemId, by: who(role) }]);
         writeRecord(dataDir, rec);
         clearError(dataDir, sku);
@@ -1192,6 +1580,25 @@ function revisePriceXml(itemId, price, autoAccept) {
     + '</Item></ReviseFixedPriceItemRequest>';
 }
 
+/**
+ * A removed photo is moved, never erased: items/<sku>/<stem>.jpg -> archive/<sku>/removed-photos/<stem>-<time>.jpg, the same
+ * place the old page's X button uses. Only that SKU's own folder is touched; a stem or SKU with anything but letters, digits,
+ * dash and underscore is refused, and the resolved paths must stay inside the data folder.
+ */
+function archivePhotoFile(dataDir, sku, stem) {
+  sku = String(sku); stem = String(stem).replace(/\.jpg$/i, '');
+  if (!/^[0-9A-Za-z_-]+$/.test(sku) || !/^[0-9A-Za-z_-]+$/.test(stem)) return { ok: false, error: 'Refused: not a photo of this listing.' };
+  var from = path.resolve(dataDir, 'items', sku, stem + '.jpg');
+  var itemRoot = path.resolve(dataDir, 'items', sku) + path.sep;
+  if (from.indexOf(itemRoot) !== 0) return { ok: false, error: 'Refused: not a photo of this listing.' };
+  if (!fs.existsSync(from)) return { ok: true, moved: false };
+  var dir = path.resolve(dataDir, 'archive', sku, 'removed-photos');
+  fs.mkdirSync(dir, { recursive: true });
+  var to = path.join(dir, stem + '-' + Date.now() + '.jpg');
+  fs.renameSync(from, to);
+  return { ok: true, moved: true, to: to };
+}
+
 // ───────────────────────── HTTP ─────────────────────────
 
 function readBody(req, cb) {
@@ -1204,19 +1611,20 @@ function readBody(req, cb) {
 function send(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
 
 function counts(items) {
-  var c = { all: items.length, needs_attention: 0, ready_for_kendall: 0, ready: 0, listed: 0 };
-  items.forEach(function (i) { c[i.status]++; });
+  var c = { all: items.length, needs_attention: 0, ready_for_kendall: 0, ready: 0, listed: 0, live_issues: 0 };
+  items.forEach(function (i) { c[i.status]++; if (i.status === 'listed' && i.live_issues && i.live_issues.length) c.live_issues++; });
   return c;
 }
 
 /** The categories' specifics from eBay, saved on the record (l2.aspects), then blanks filled from facts only. */
-function checkSpecifics(record, items, role) {
+function checkSpecifics(record, items, role, opts) {
   record.l2 = record.l2 || {};
   var catId = String(record.ebay_category_id || (record.listing || {}).category_id || '');
   record.l2.aspects = { fetched_at: new Date().toISOString(), category_id: catId, items: items };
   var reqNames = items.filter(function (a) { return a.required; }).map(function (a) { return a.name; });
   if (reqNames.length) record.ebay_required_specifics = reqNames;      // the same field the old publish saves
   var before = JSON.stringify((record.listing || {}).item_specifics || {});
+  if (opts && opts.fill === false) return [];                 // a listed item: fetch and save the list, change no value
   var filled = fillSpecificsFromFacts(record);
   if (filled.length) { logEdit(record, 'specifics', before === '{}' ? '' : '(some)', filled.join(', '), role); reopen(record, role); }
   return filled;
@@ -1235,7 +1643,7 @@ function handleRequest(req, res, ctx) {
   var role = ctx.role === 'admin' ? 'admin' : 'staff';
   function c2(all) {
     all = all || readAll(dataDir);
-    return { settings: ctx.readSettings ? ctx.readSettings() : {}, siblings: all, siblingIndex: makeSiblingIndex(all), lastErrors: readErrors(dataDir),
+    return { paymentPolicyId: typeof ctx.paymentPolicyId === 'function' ? ctx.paymentPolicyId() : null, settings: ctx.readSettings ? ctx.readSettings() : {}, siblings: all, siblingIndex: makeSiblingIndex(all), lastErrors: readErrors(dataDir),
       sender: ctx.sender, lock: ctx.lock, onListed: ctx.onListed };
   }
   function locked(sku, fn) { if (typeof ctx.withLock === 'function') ctx.withLock(sku, res, fn); else fn(); }
@@ -1294,7 +1702,11 @@ function handleRequest(req, res, ctx) {
         var at = new Date().toISOString();
         fresh.l2 = fresh.l2 || {};
         var spSent = info && info.offerLeftOff ? withOfferLeftOff(spPayload) : spPayload;
-        fresh.l2.sent = { at: at, by: who(role), payload: spSent, ebay_item_id: fresh.ebay_item_id };
+        // Send price changes price (and auto-accept) only: record just those fields, so nothing else is claimed about eBay.
+        var spBase = baselineOf(fresh);
+        var spMerged = spBase ? applySentFields(spBase, spSent, ['price', 'accept']) : { price: spSent.price, best_offer: spSent.best_offer };
+        if (spBase && spBase.kind === 'snapshot') { spMerged.at = at; spMerged.source = 'GetItem+price'; fresh.l2.ebay_snapshot = spMerged; }
+        else fresh.l2.sent = { at: at, by: who(role), payload: spMerged, ebay_item_id: fresh.ebay_item_id };
         fresh.published_price = round2(num(spPayload.price));
         fresh.l2.history = (fresh.l2.history || []).concat([{ at: at, field: 'sent price and offers', from: '', to: moneyText2(spPayload.price) + (spSent.best_offer.auto_accept_price != null ? ' / auto-accept ' + moneyText2(spSent.best_offer.auto_accept_price) : ' / auto-accept left off'), by: who(role) }]);
         writeRecord(dataDir, fresh);
@@ -1305,22 +1717,94 @@ function handleRequest(req, res, ctx) {
     return true;
   }
   if (req.method === 'POST' && (m = u.match(/^\/api\/listings2\/([0-9A-Za-z_-]+)\/specifics$/))) {
-    // "Check item specifics with eBay": fetch required + recommended names and allowed values for the category,
-    // then fill blanks from facts on the record only. Nothing is guessed.
+    // "Check item specifics with eBay": fetch required + recommended names and allowed values for the category and save them.
+    // On a draft, blanks are then filled from facts on the record only. On a LISTED item nothing is filled: it only fetches,
+    // saves the aspect list and reports what is missing.
     var skuS = m[1];
     locked(skuS, function () {
       var recS = readRecord(dataDir, skuS);
       if (!recS) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + skuS }); return; }
-      if (recS.ebay_item_id) { send(res, 409, { success: false, error: 'This item is already listed.' }); return; }
+      if (recS.ebay_item_id && role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall works on a listed item.' }); return; }
       if (typeof ctx.fetchAspects !== 'function') { send(res, 503, { success: false, error: 'No eBay connection to read specifics from.' }); return; }
       var catId = recS.ebay_category_id || (recS.listing && recS.listing.category_id);
       if (!catId) { send(res, 409, { success: false, error: 'This item has no category yet.' }); return; }
       ctx.fetchAspects(catId, function (err, items) {
         if (err || !Array.isArray(items)) { send(res, 502, { success: false, error: String((err && err.message) || 'eBay did not return the specifics for this category.') }); return; }
-        var filled = checkSpecifics(recS, items, role);
+        var filled = checkSpecifics(recS, items, role, { fill: !recS.ebay_item_id });
         writeRecord(dataDir, recS);
-        send(res, 200, { success: true, filled: filled, review: reviewRecord(recS, c2()) });
+        send(res, 200, { success: true, filled: filled, listed: !!recS.ebay_item_id, review: reviewRecord(recS, c2()) });
       });
+    });
+    return true;
+  }
+  if (req.method === 'POST' && (m = u.match(/^\/api\/listings2\/([0-9A-Za-z_-]+)\/compare$/))) {
+    // "Compare with eBay": a READ (GetItem). Allowed with live sending off. Saves what eBay has as the baseline for this item.
+    var skuC = m[1];
+    if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall compares a listed item with eBay.' }); return true; }
+    locked(skuC, function () {
+      var recC = readRecord(dataDir, skuC);
+      if (!recC || !recC.ebay_item_id) { send(res, 404, { success: false, error: 'That listing is not live on eBay.' }); return; }
+      if (typeof ctx.fetchLiveItem !== 'function') { send(res, 503, { success: false, error: 'No eBay connection to read the listing from.' }); return; }
+      ctx.fetchLiveItem(recC, function (err, body) {
+        if (err) { send(res, 502, { success: false, error: String(err.message || err), ebay_reason: String(err.message || err) }); return; }
+        var snap = snapshotFromGetItemXml(body);
+        recC.l2 = recC.l2 || {};
+        recC.l2.ebay_snapshot = snap;
+        recC.l2.history = (recC.l2.history || []).concat([{ at: snap.at, field: 'compared with eBay', from: '', to: 'read from eBay', by: who(role) }]);
+        writeRecord(dataDir, recC);
+        send(res, 200, { success: true, review: reviewRecord(recC, c2()) });
+      });
+    });
+    return true;
+  }
+  if (req.method === 'POST' && (m = u.match(/^\/api\/listings2\/([0-9A-Za-z_-]+)\/update$/))) {
+    // "Update on eBay": ONE revise for exactly the fields that differ, and only after a Yes that carries the same list.
+    var skuU = m[1];
+    if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall changes a live listing.' }); return true; }
+    readBody(req, function (err, body) {
+      if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
+      var recU = readRecord(dataDir, skuU);
+      if (!recU || !recU.ebay_item_id) { send(res, 404, { success: false, error: 'That listing is not live on eBay.' }); return; }
+      var ctxU = c2();
+      var lcU = liveChanges(recU, ctxU);
+      if (!lcU.baseline) { send(res, 409, { success: false, error: 'Not compared with eBay yet. Tap Compare with eBay first, so the app knows what is live.' }); return; }
+      if (!lcU.changes.length) { send(res, 409, { success: false, error: 'Nothing differs from the eBay listing.' }); return; }
+      var lines = updateLines(recU, lcU.changes);
+      var unknownProfile = lcU.changes.some(function (c) { return c.field === 'shipping'; }) ? profilesUnknown(baselineOf(recU)) : null;
+      if (unknownProfile) {
+        send(res, 409, { success: false, error: 'Not sent. The ' + unknownProfile + ' policy this listing has on eBay is not known yet. Compare with eBay again, then try Update on eBay.' }); return;
+      }
+      if (body.confirm !== true) { send(res, 200, { success: true, sent: false, lines: lines, changes: lcU.changes }); return; }   // the question, nothing sent
+      var wantFields = lcU.changes.map(function (c) { return c.field; }).sort().join(',');
+      var gotFields = (Array.isArray(body.fields) ? body.fields.slice() : []).sort().join(',');
+      if (wantFields !== gotFields) { send(res, 409, { success: false, error: 'The changes moved since you looked. Open Update on eBay again.', lines: lines }); return; }
+      if (!readL2Settings(dataDir).live_send) { send(res, 403, { success: false, error: 'Live sending to eBay is switched off for /listings2. Kendall turns it on in Tools.' }); return; }
+      if (typeof ctx.updateSender !== 'function') { send(res, 503, { success: false, error: 'No eBay sender is connected.' }); return; }
+      var relU = typeof ctx.lock === 'function' ? ctx.lock(skuU) : function () {};
+      if (!relU) { send(res, 409, { success: false, error: 'SKU ' + skuU + ' is being sent right now. Wait for it to finish.' }); return; }
+      var payloadU = buildPayload(recU, ctxU);
+      if (ctxU.paymentPolicyId) payloadU.payment_profile_id = ctxU.paymentPolicyId;
+      var fieldsU = lcU.changes.map(function (c) { return c.field; });
+      try {
+        ctx.updateSender(payloadU, recU, fieldsU, function (e2, info) {
+          relU();
+          if (e2) { setError(dataDir, skuU, String(e2.message || e2), 'update'); send(res, 502, { success: false, error: String(e2.message || e2), ebay_reason: String(e2.message || e2) }); return; }
+          var fresh = readRecord(dataDir, skuU) || recU;
+          var at = new Date().toISOString();
+          fresh.l2 = fresh.l2 || {};
+          var sentU = info && info.offerLeftOff ? withOfferLeftOff(payloadU) : payloadU;
+          // Only the fields this revise sent move into the baseline. Everything else keeps what we knew, so a later real difference shows.
+          var baseU = baselineOf(fresh) || baselineOf(recU);
+          var mergedU = applySentFields(baseU, sentU, fieldsU);
+          if (baseU.kind === 'snapshot') { mergedU.at = at; mergedU.source = 'GetItem+update'; fresh.l2.ebay_snapshot = mergedU; }
+          else { fresh.l2.sent = { at: at, by: who(role), payload: mergedU, ebay_item_id: fresh.ebay_item_id }; if (fresh.l2.ebay_snapshot) delete fresh.l2.ebay_snapshot; }
+          if (fieldsU.indexOf('price') >= 0) fresh.published_price = round2(num(payloadU.price));
+          fresh.l2.history = (fresh.l2.history || []).concat([{ at: at, field: 'updated on eBay', from: '', to: lines.map(function (l) { return l.replace(/^This will change the live eBay listing for SKU \S+: /, ''); }).join('; ').slice(0, 300), by: who(role) }]);
+          writeRecord(dataDir, fresh);
+          clearError(dataDir, skuU);
+          send(res, 200, { success: true, sent: true, warning: (info && info.warning) || '', offer_left_off: !!(info && info.offerLeftOff), review: reviewRecord(fresh, c2()) });
+        });
+      } catch (e3) { relU(); send(res, 500, { success: false, error: String(e3.message || e3) }); }
     });
     return true;
   }
@@ -1341,6 +1825,11 @@ function handleRequest(req, res, ctx) {
         var record = readRecord(dataDir, sku);
         if (!record) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + sku }); return; }
         var result;
+        // A listed item is Kendall's alone. Reese cannot change it at all; Kendall's edits change the app record only
+        // until he taps Update on eBay (which names every field and asks first).
+        if (record.ebay_item_id && role !== 'admin') { send(res, 403, { success: false, error: 'This item is listed on eBay. Only Kendall changes a listed item.' }); return; }
+        // The same protected-SKU check Update on eBay uses (ctx.isProtected is the server's l2Protected). Nothing is changed.
+        if (typeof ctx.isProtected === 'function' && ctx.isProtected(sku)) { send(res, 403, { success: false, error: 'SKU ' + sku + ' is protected and is never changed from this page.' }); return; }
         if (kind === 'edit') {
           var fields = body.fields && typeof body.fields === 'object' ? body.fields : (body.field ? (function () { var o = {}; o[body.field] = body.value; return o; })() : null);
           if (!fields) { send(res, 400, { success: false, error: 'Nothing to change.' }); return; }
@@ -1351,11 +1840,20 @@ function handleRequest(req, res, ctx) {
           }
           var working = JSON.parse(JSON.stringify(record));
           result = { ok: true };
-          for (var j = 0; j < keys.length && result.ok; j++) result = applyEdit(working, keys[j], fields[keys[j]], role, { answerKey: ctx.answerKey, reason: body.reason });
+          var toArchive = [], warns = [];
+          for (var j = 0; j < keys.length && result.ok; j++) {
+            result = applyEdit(working, keys[j], fields[keys[j]], role, { answerKey: ctx.answerKey, reason: body.reason });
+            if (result.ok && result.archive) toArchive = toArchive.concat(result.archive);
+            if (result.ok && result.warnings) warns = warns.concat(result.warnings);
+          }
           if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error }); return; }
           writeRecord(dataDir, working);
-          send(res, 200, { success: true, review: reviewRecord(working, ctxNow) });
+          toArchive.forEach(function (stem) { try { archivePhotoFile(dataDir, working.sku, stem); } catch (e4) { /* the record is saved; the file stays where it is */ } });
+          send(res, 200, { success: true, warnings: warns, review: reviewRecord(working, ctxNow) });
           return;
+        }
+        if (record.ebay_item_id && ['add_closing_line', 'use_change', 'keep_mine'].indexOf(body.action) >= 0 && body.confirmed !== true) {
+          send(res, 409, { success: false, needs_confirm: true, error: 'This item is listed. Confirm the change first. It only changes the app, not eBay, until you tap Update on eBay.' }); return;
         }
         result = applyAction(record, body.action, body, role, ctxNow);
         if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error }); return; }
@@ -1372,12 +1870,12 @@ module.exports = {
   CLOSING_LINE: CLOSING_LINE, POLICY: POLICY, STOCK_BOXES: STOCK_BOXES, STATUS: STATUS, STAGES: STAGES, CONDITIONS: CONDITIONS,
   packedWeight: packedWeight, bandForPackedOz: bandForPackedOz, pickBox: pickBox, effectivePackage: effectivePackage, parseBox: parseBox,
   makeSiblingIndex: makeSiblingIndex, fillSpecificsFromFacts: fillSpecificsFromFacts, aspectList: aspectList, checkSpecifics: checkSpecifics,
-  PRICE_CODES: PRICE_CODES, trustedSiblings: trustedSiblings, countMismatch: countMismatch, auditIsCurrent: auditIsCurrent,
-  autoAcceptFor: autoAcceptFor, draftPrice: draftPrice, isAccessoryComp: isAccessoryComp, priceInfo: priceInfo,
+  PRICE_CODES: PRICE_CODES, normalizeListItem: normalizeListItem, normalizeList: normalizeList, descriptionWithIncluded: descriptionWithIncluded, specificsRows: specificsRows, lotSizeSpecific: lotSizeSpecific, validateSpecificsEdit: validateSpecificsEdit, liveChanges: liveChanges, returnLabel: returnLabel, applySentFields: applySentFields, baselineOf: baselineOf, updateLines: updateLines, reviseItemXml: reviseItemXml, reviseRefusal: reviseRefusal, snapshotFromGetItemXml: snapshotFromGetItemXml, hashText: hashText, shortText: shortText, trustedSiblings: trustedSiblings, countMismatch: countMismatch, auditIsCurrent: auditIsCurrent,
+  PLACEHOLDER_RE: PLACEHOLDER_RE, autoAcceptFor: autoAcceptFor, draftPrice: draftPrice, isAccessoryComp: isAccessoryComp, priceInfo: priceInfo,
   lintDescription: lintDescription, includedLists: includedLists, specificsReport: specificsReport, specificsForPayload: specificsForPayload,
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,
   buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml, revisePriceXml: revisePriceXml, withOfferLeftOff: withOfferLeftOff,
   applyEdit: applyEdit, applyAction: applyAction, proposeChange: proposeChange, canList: canList, publish: publish,
   readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings, writeFileAtomic: writeFileAtomic, LIVE_SEND_MAX_MS: LIVE_SEND_MAX_MS,
-  readErrors: readErrors, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
+  readErrors: readErrors, archivePhotoFile: archivePhotoFile, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
 };

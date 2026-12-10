@@ -43,13 +43,16 @@ async function login(page) {
   expect(res.ok(), 'test admin PIN should sign in').toBeTruthy();
 }
 async function prepare(page, control) {
-  const route = control.prepare && control.prepare.route;
-  if (!route) return;
-  const method = String(route.method || 'GET').toUpperCase();
-  await page.route(route.url, async function (rt) {
-    if (rt.request().method() !== method) { await rt.continue(); return; }
-    await rt.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(route.json || {}) });
-  });
+  const prep = control.prepare || {};
+  const routes = prep.routes || (prep.route ? [prep.route] : []);
+  for (let i = 0; i < routes.length; i++) {
+    const route = routes[i];
+    const method = String(route.method || 'GET').toUpperCase();
+    await page.route(route.url, async function (rt) {
+      if (rt.request().method() !== method) { await rt.continue(); return; }
+      await rt.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(route.json || {}) });
+    });
+  }
 }
 async function applyResult(page, el, result) {
   result = result || {};
@@ -119,6 +122,7 @@ async function applyResult(page, el, result) {
   return response;
 }
 async function tap(page, control, step) {
+  if (step.check) await page.locator(step.check).check();
   if (step.fill) {
     for (let i = 0; i < step.fill.length; i++) {
       await page.locator(step.fill[i].selector).fill(pin(step.fill[i].value));
@@ -223,6 +227,9 @@ for (let c = 0; c < manifest.controls.length; c++) {
   test(control.id + ': ' + control.name, async function ({ page }) {
     if (control.knownFailure) test.fail(true, control.knownFailure);
     const errors = watch(page);
+    // a bulk action asks "This will change N live eBay listings" first: the test says Yes and checks the first line
+    const confirms = [];
+    if (control.acceptConfirm) page.on('dialog', async function (dialog) { confirms.push(dialog.message()); await dialog.accept(); });
     await prepare(page, control);
     await page.goto(control.page, { waitUntil: 'domcontentloaded' });
     if (control.section) {
@@ -240,6 +247,7 @@ for (let c = 0; c < manifest.controls.length; c++) {
       }
       await tap(page, control, step);
     }
+    if (control.acceptConfirm) { expect(confirms.length, control.name + ' asks before sending').toBeGreaterThan(0); expect(confirms[0].indexOf(control.acceptConfirm), control.name + ' confirm starts with the count').toBe(0); }
     if (control.shotScroll) await page.locator('h2', { hasText: control.shotScroll }).scrollIntoViewIfNeeded();
     if (control.shot) await shot(page, control.shot);
     expect(errors(), 'console errors after ' + control.name).toEqual([]);

@@ -53,4 +53,31 @@ function seedDataDir(dataDir, skus) {
   });
 }
 
-module.exports = { SKUS, loadFixture, buildRecord, seedDataDir };
+/** A NEW item the way the intake leaves it: scale reading, photos, a writer-style listing, a chosen condition, no eBay number. */
+function buildNewDraft(sku, o) {
+  o = o || {};
+  const base = loadFixture(3183).listing;
+  const l = JSON.parse(JSON.stringify(base));
+  ['accept_price', 'decline_price', 'ai_snapshot', 'edit_history', 'price_history', 'price_override', 'audit', 'sold_comps', 'new_comps', 'price_rule'].forEach(function (k) { delete l[k]; });
+  l.title = o.title || 'Lot of 3 Dell Latitude E7450 14 inch Laptops Core i5 8GB';
+  l.description_html = '<h3>Overview</h3><p>Three Dell Latitude E7450 business laptops.</p><h3>What\'s Included</h3><ul><li>Three (3) Dell Latitude E7450 laptops</li><li>Three (3) charger cables</li></ul><h3>Condition</h3><p>Used with light scuffs.</p><h3>Testing Notes</h3><p>Powers on. Not tested further.</p><h3>Specifications</h3><ul><li>Brand: Dell</li><li>Model: Latitude E7450</li></ul><p>Please see pictures for condition and what\'s included. Only the items shown are included.</p>';
+  l.condition_box = 'Used. Powers on. Light scuffs.';
+  l.item_specifics = { Brand: 'Dell', Model: 'Latitude E7450' };
+  l.suggested_price = o.price || 300; l.avg_sold_price = l.suggested_price; l.price_confidence = 'ok'; l.price_basis = 'no_solds';
+  l.is_lot = true; l.lot_quantity = 1; l.quantity = 1; l.custom_sku = sku + '-A1';
+  l.box_dimensions = '15x12x6'; l.package_length = 15; l.package_width = 12; l.package_height = 6; l.listed_weight = 6; l.listed_weight_unit = 'lbs';
+  const stems = []; for (let i = 1; i <= (o.photos || 8); i++) stems.push('photo_' + i);
+  return { sku: sku, quantity: 1, condition_id: 3000, condition_override: { id: 3000, by: 'intake' }, outputPhotos: stems,
+    meta: { grade: 'B', grade_explicit: true, quantity: 1, photoCount: stems.length, condition_id: 3000, condition_source: 'override', voice_transcript: 'three Dell Latitude laptops used' },
+    shipping_tier: { rawLbs: 4, rawOz: 2 }, listing: l };
+}
+function seedNewDraft(dataDir, sku, o) {
+  const rec = buildNewDraft(sku, o);
+  const dir = path.join(dataDir, 'items', String(sku));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(rec, null, 2));
+  rec.outputPhotos.forEach(function (stem, i) { fs.writeFileSync(path.join(dir, stem + '.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, i, 0xff, 0xd9])); });
+  return rec;
+}
+
+module.exports = { buildNewDraft, seedNewDraft, SKUS, loadFixture, buildRecord, seedDataDir };

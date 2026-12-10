@@ -96,7 +96,7 @@ test('Kendall: card content, sizes, colors, no Copy, no duplicate buttons, no si
 
   // a collapsed card is about one phone screen tall
   const box = await card(page, 3183).boundingBox();
-  expect(box.height).toBeLessThanOrEqual(844 * 1.3);
+  expect(box.height).toBeLessThanOrEqual(844 * 1.5);
   await page.screenshot({ path: 'test-results/listings2/card-3183-390.png', fullPage: false });
   await ctx.close();
 });
