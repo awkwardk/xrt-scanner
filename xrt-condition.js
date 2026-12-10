@@ -419,21 +419,135 @@ function stripUntestedHtml(html){
   return s;
 }
 
+function factKey(s){
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+function tidyFact(s){
+  s = String(s || '').replace(/\s+/g, ' ').trim().replace(/^(?:and|but)\s+/i, '');
+  if(!s) return '';
+  s = s.charAt(0).toUpperCase() + s.slice(1);
+  if(!/[.!?]$/.test(s)) s += '.';
+  return s;
+}
+function pushFact(out, sentence){
+  sentence = tidyFact(sentence);
+  var key = factKey(sentence);
+  if(!key) return;
+  for(var i = 0; i < out.length; i++){
+    if(factKey(out[i]) === key) return;
+  }
+  out.push(sentence);
+}
+function hasShippingWords(text){
+  return /\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|oz|ounces?)\b/i.test(text) || /\b\d+\s*x\s*\d+\s*x\s*\d+\b/i.test(text);
+}
+function stripShippingWords(text){
+  return String(text || '')
+    .replace(/\b(?:per|according to)\s+(?:the\s+)?seller(?:'s)?\s+notes\b/gi, ' ')
+    .replace(/\b(?:internal|processor)\s+notes?\b/gi, ' ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|oz|ounces?)\b/gi, ' ')
+    .replace(/\b\d+\s*x\s*\d+\s*x\s*\d+\b/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;])/g, '$1')
+    .trim();
+}
+// A run-on processing note ("lot of five ... part number ... 18 lb 12x12x12")
+// is not a buyer sentence. Pull the condition facts out of it.
+function isDictationDump(clause){
+  var s = String(clause || '');
+  if(s.length > 80 && /\b(part number|lot of|sku)\b/i.test(s)) return true;
+  if(s.length > 70 && hasShippingWords(s) && /\b(sealed|damage|written|dock|station|box)\b/i.test(s)) return true;
+  return false;
+}
+function factsFromClause(clause){
+  var out = [];
+  var s = String(clause || '');
+  if(/\b(?:has\s+)?(?:an?\s+)?["']?x["']?\s+written\s+on\s+(?:the\s+)?box\b/i.test(s)){
+    pushFact(out, 'An X is written on the box');
+  }
+  var boxHas = s.match(/\b(?:the\s+)?box\s+has\s+((?:light|minor|some|slight|heavy)\s+)?((?:cosmetic)\s+)?(damage|wear|scuffs?|scratches?|dents?|marks?)\b/i);
+  if(boxHas){
+    var adj = String(boxHas[1] || '').replace(/\s+/g, ' ').trim();
+    var cosmetic = String(boxHas[2] || '').replace(/\s+/g, ' ').trim();
+    var kind = String(boxHas[3] || '').toLowerCase();
+    if(!(kind === 'wear' && !adj && !cosmetic)){
+      pushFact(out, 'The box has ' + [adj, cosmetic, kind].filter(Boolean).join(' '));
+    }
+  } else if(/\blight cosmetic damage\b/i.test(s)){
+    pushFact(out, 'The box has light cosmetic damage');
+  }
+  if(/\bwith\s+(?:a\s+)?power\s+supply\b/i.test(s) && !/\b(?:no|without|missing)\s+(?:a\s+)?power\s+supply\b/i.test(s)){
+    pushFact(out, 'Power supply is included');
+  }
+  return out;
+}
 function boxDamageSentence(notes){
   var parts = String(notes || '').split(/[.;\n]+/).map(function(p){ return p.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
   var hits = [];
+  var seenPart = {};
   parts.forEach(function(p){
+    var partKey = p.toLowerCase();
+    if(seenPart[partKey]) return;
+    seenPart[partKey] = 1;
     var low = p.toLowerCase();
     var wearOnly = /\b(shelf wear|box wear|box has wear|has wear|shows wear|showing wear|storage wear)\b/.test(low) && !/\bdamage/.test(low);
-    if(wearOnly) return;
-    if(/\b(crush\w*|dent\w*|torn|rips?|ripped|punctur\w*|stain\w*|creas\w*|split|hole|damaged|damage)\b/i.test(p)){
-      var bit = p.replace(/^(and|but)\s+/i, '');
-      bit = bit.charAt(0).toUpperCase() + bit.slice(1);
-      if(!/[.!?]$/.test(bit)) bit += '.';
-      hits.push(bit);
+    var facts = factsFromClause(p);
+    if(wearOnly && !/\bwritten\s+on\b/.test(low)){
+      facts.forEach(function(f){ pushFact(hits, f); });
+      return;
     }
+    if(isDictationDump(p)){
+      facts.forEach(function(f){ pushFact(hits, f); });
+      return;
+    }
+    facts.forEach(function(f){ pushFact(hits, f); });
+    if(facts.length) return;
+    if(!/\b(crush\w*|dent\w*|torn|rips?|ripped|punctur\w*|stain\w*|creas\w*|split|hole|damaged|damage|written\s+on)\b/i.test(p)) return;
+    var cleaned = stripShippingWords(p);
+    if(!cleaned || cleaned.length > 90) return;
+    if(/\b(lot of|part number|per seller)\b/i.test(cleaned)) return;
+    pushFact(hits, cleaned);
   });
   return hits.join(' ');
+}
+function scrubBuyerPlain(text){
+  var parts = String(text || '').split(/(?<=[.!?])\s+|\n+/);
+  var hits = [];
+  parts.forEach(function(p){
+    var raw = p.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if(!raw) return;
+    if(isDictationDump(raw)){
+      factsFromClause(raw).forEach(function(f){ pushFact(hits, f); });
+      return;
+    }
+    var cleaned = stripShippingWords(raw);
+    if(!cleaned || !/[a-z]/i.test(cleaned)) return;
+    pushFact(hits, cleaned);
+  });
+  return hits.join(' ');
+}
+function scrubBuyerHtml(html){
+  var s = String(html || '');
+  if(!s) return s;
+  if(!/<(?:p|li|h3)\b/i.test(s)) return scrubBuyerPlain(s);
+  var seen = [];
+  s = s.replace(/<(p)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, function(_, tag, attrs, inner){
+    var next = scrubBuyerPlain(inner);
+    if(!next) return '';
+    var key = factKey(next);
+    for(var i = 0; i < seen.length; i++){
+      if(seen[i] === key || (key && seen[i].indexOf(key) >= 0)) return '';
+    }
+    if(key) seen.push(key);
+    return '<' + tag + (attrs || '') + '>' + next + '</' + tag + '>';
+  });
+  // Spec lines stay as written. Only a shipping weight or box size is removed.
+  s = s.replace(/<(li)(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, function(_, tag, attrs, inner){
+    var next = stripShippingWords(String(inner).replace(/<[^>]+>/g, ' ')).replace(/\s{2,}/g, ' ').trim();
+    if(!next || !/[a-z]/i.test(next)) return '';
+    return '<' + tag + (attrs || '') + '>' + next + '</' + tag + '>';
+  });
+  return s;
 }
 
 function sealedConditionText(notes, pack){
@@ -525,9 +639,30 @@ function ensureSealedTitle(title, pack){
 var AS_IS_RE = /\bas[\s\-]?is\b/i;
 var AS_IS_LEAD = 'This item is being sold as-is.';
 
+function joinUniqueNotes(parts){
+  var out = [];
+  var seen = [];
+  (parts || []).forEach(function(part){
+    var s = String(part || '').replace(/\s+/g, ' ').trim();
+    if(!s) return;
+    var low = s.toLowerCase();
+    for(var i = 0; i < seen.length; i++){
+      if(seen[i] === low || seen[i].indexOf(low) >= 0) return;
+    }
+    for(var j = seen.length - 1; j >= 0; j--){
+      if(low.indexOf(seen[j]) >= 0 && low !== seen[j]){
+        seen.splice(j, 1);
+        out.splice(j, 1);
+      }
+    }
+    seen.push(low);
+    out.push(s);
+  });
+  return out.join('\n');
+}
 function sellerNotesBlob(record, extraNotes){
   var meta = (record && record.meta) || {};
-  return [extraNotes, meta.voice_transcript, meta.notes, meta.test_notes].filter(Boolean).join('\n');
+  return joinUniqueNotes([extraNotes, meta.voice_transcript, meta.notes, meta.test_notes]);
 }
 
 function isAsIsRecord(record, extraNotes){
@@ -628,6 +763,8 @@ function applyTextRules(listing, decision, notes, asIs, record, extraNotes){
   applyAsIsLead(listing, asIs && !(pack.sealed && !pack.opened && decision.id === 1000));
   // Working line goes after the as-is lead so an as-is item still starts with it.
   if(record) applyWorkingLine(listing, decision, record, extraNotes);
+  if(listing.condition_box) listing.condition_box = scrubBuyerPlain(listing.condition_box);
+  if(listing.description_html) listing.description_html = scrubBuyerHtml(listing.description_html);
   return listing;
 }
 
@@ -782,7 +919,7 @@ function applyToListing(listing, decision, notes){
 function noteBlob(record, extraNotes){
   var meta = (record && record.meta) || {};
   var listing = (record && record.listing) || {};
-  return [extraNotes, meta.voice_transcript, meta.notes, meta.test_notes, listing.notes].filter(Boolean).join('\n');
+  return joinUniqueNotes([extraNotes, meta.voice_transcript, meta.notes, meta.test_notes, listing.notes]);
 }
 
 // A grade letter counts only when someone picked it (processor buttons or a spoken
@@ -979,6 +1116,199 @@ function publishBlockReasons(record){
   return [conditionBlockReason, weightBlockReason, boxBlockReason, photoBlockReason, priceBlockReason].map(function(fn){
     return fn(record);
   }).filter(Boolean);
+}
+
+var LOT_COUNT_WORDS = { one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10, eleven:11, twelve:12 };
+function expandLotCountWords(text){
+  var s = String(text || '').toLowerCase();
+  Object.keys(LOT_COUNT_WORDS).forEach(function(w){
+    s = s.replace(new RegExp('\\b' + w + '\\b', 'g'), String(LOT_COUNT_WORDS[w]));
+  });
+  return s;
+}
+function stripLotMeasureNoise(text){
+  return String(text || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|oz|ounces?)\b/gi, ' ')
+    .replace(/\b\d+\s*x\s*\d+\s*x\s*\d+\b/gi, ' ')
+    .replace(/\bpart\s+numbers?\s+[a-z0-9-]+\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function lotCountsIn(text, kind){
+  var s = expandLotCountWords(stripLotMeasureNoise(text));
+  var found = [];
+  var re = kind === 'x'
+    ? /\b(\d+)\s*x\b/g
+    : /(?:lot|bundle|set|pack)s?\s+of\s+(\d+)/g;
+  var m;
+  while((m = re.exec(s))){
+    var n = parseInt(m[1], 10);
+    if(n > 0 && n < 100) found.push(n);
+  }
+  return found;
+}
+function oneCount(nums){
+  var uniq = [];
+  (nums || []).forEach(function(n){ if(uniq.indexOf(n) < 0) uniq.push(n); });
+  if(uniq.length === 1) return uniq[0];
+  return 0;
+}
+function noteLotCount(record){
+  record = record || {};
+  var meta = record.meta || {};
+  var listing = record.listing || {};
+  var text = [meta.notes, meta.test_notes, meta.voice_transcript].filter(Boolean).join('\n');
+  var fromNote = oneCount(lotCountsIn(text, 'lot'));
+  var stored = (listing.is_lot && parseInt(listing.lot_quantity, 10) > 1) ? parseInt(listing.lot_quantity, 10) : 0;
+  if(fromNote > 1) return fromNote;
+  return stored > 1 ? stored : 0;
+}
+function describedLotCount(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var text = [listing.description_html, listing.condition_box].filter(Boolean).join('\n');
+  var fromLot = oneCount(lotCountsIn(text, 'lot'));
+  if(fromLot > 1) return fromLot;
+  var fromX = oneCount(lotCountsIn(text, 'x').filter(function(n){ return n > 1; }));
+  return fromX > 1 ? fromX : 0;
+}
+function recordWeightLbs(record){
+  record = record || {};
+  var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || null;
+  if(tier && ((Number(tier.rawLbs) > 0) || (Number(tier.rawOz) > 0))){
+    return (Number(tier.rawLbs) || 0) + (Number(tier.rawOz) || 0) / 16;
+  }
+  var mp = record.manual_package;
+  if(mp && ((Number(mp.lbs) > 0) || (Number(mp.oz) > 0))){
+    return (Number(mp.lbs) || 0) + (Number(mp.oz) || 0) / 16;
+  }
+  var meta = record.meta || {};
+  if((Number(meta.scale_lbs) > 0) || (Number(meta.scale_oz) > 0)){
+    return (Number(meta.scale_lbs) || 0) + (Number(meta.scale_oz) || 0) / 16;
+  }
+  return 0;
+}
+function modelTokensOf(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var spec = listing.item_specifics || {};
+  var blob = [spec.Model, spec.MPN, record.visionData && record.visionData.model, listing.title].filter(Boolean).join(' ');
+  var parts = blob.match(/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g) || [];
+  var out = {};
+  parts.forEach(function(p){
+    var clean = p.replace(/-/g, '').toLowerCase();
+    if(clean.length >= 4 && /\d/.test(clean) && /[a-z]/.test(clean)) out[clean] = 1;
+  });
+  return Object.keys(out);
+}
+function sameModelRecord(a, b){
+  var as = modelTokensOf(a);
+  var bs = modelTokensOf(b);
+  for(var i = 0; i < as.length; i++){
+    if(bs.indexOf(as[i]) >= 0) return true;
+  }
+  return false;
+}
+function unitWeightLbs(record, siblings){
+  record = record || {};
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var direct = Number(listing.unit_weight_lbs || meta.unit_weight_lbs);
+  if(direct > 0.2) return direct;
+  var best = 0;
+  var bestN = 0;
+  (siblings || []).forEach(function(sib){
+    if(!sib || String(sib.sku) === String(record.sku)) return;
+    if(!sameModelRecord(record, sib)) return;
+    var w = recordWeightLbs(sib);
+    var sibListing = sib.listing || {};
+    var n = (sibListing.is_lot && parseInt(sibListing.lot_quantity, 10) > 1) ? parseInt(sibListing.lot_quantity, 10) : 1;
+    if(!(w > 0) || !(n > 0)) return;
+    if(n >= bestN){ bestN = n; best = w / n; }
+  });
+  return best;
+}
+function weightFitCount(record, siblings){
+  var mine = recordWeightLbs(record);
+  var unit = unitWeightLbs(record, siblings);
+  if(!(mine > 0) || !(unit > 0.2)) return 0;
+  var guess = mine / unit;
+  var rounded = Math.round(guess);
+  if(rounded < 1 || rounded > 48) return 0;
+  if(Math.abs(guess - rounded) > 0.4) return 0;
+  return rounded;
+}
+function lotCountFlagText(src){
+  var bits = [];
+  if(src.note) bits.push('Note says ' + src.note);
+  if(src.described) bits.push('photos/description say ' + src.described);
+  if(src.weight) bits.push('weight fits ~' + src.weight);
+  return bits.join(', ');
+}
+function lotCountMismatch(record, siblings){
+  record = record || {};
+  var src = {
+    note: noteLotCount(record),
+    described: describedLotCount(record),
+    weight: weightFitCount(record, siblings)
+  };
+  var values = [];
+  ['note', 'described', 'weight'].forEach(function(k){
+    if(src[k] > 0 && values.indexOf(src[k]) < 0) values.push(src[k]);
+  });
+  if(values.length < 2) return null;
+  var choice = record.listing && record.listing.lot_count_choice;
+  if(choice && Number(choice.count) > 0
+      && Number(choice.note) === src.note
+      && Number(choice.described) === src.described
+      && Number(choice.weight) === src.weight){
+    return null;
+  }
+  values.sort(function(a, b){ return a - b; });
+  return {
+    note: src.note || 0,
+    described: src.described || 0,
+    weight: src.weight || 0,
+    choices: values,
+    text: lotCountFlagText(src)
+  };
+}
+function retitleForLotCount(title, count){
+  var t = String(title || '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/\blot of\s+\d+\b/ig, ' ').replace(/\s+/g, ' ').trim();
+  var n = parseInt(count, 10);
+  if(n > 1) t = ('Lot of ' + n + ' ' + t).replace(/\s+/g, ' ').trim();
+  if(t.length > 80) t = t.slice(0, 80).trim();
+  return t;
+}
+function acceptLotCount(record, count, flag){
+  record = record || {};
+  record.listing = record.listing || {};
+  record.meta = record.meta || {};
+  var n = parseInt(count, 10);
+  flag = flag || null;
+  if(!flag || !flag.choices || flag.choices.indexOf(n) < 0){
+    return { ok: false, error: 'Pick one of the counts on the card.' };
+  }
+  var listing = record.listing;
+  var price = listing.suggested_price;
+  var description = listing.description_html;
+  listing.is_lot = n > 1;
+  listing.lot_quantity = n > 1 ? n : 1;
+  record.meta.is_lot = listing.is_lot;
+  record.meta.lot_quantity = listing.lot_quantity;
+  if(listing.title) listing.title = retitleForLotCount(listing.title, n);
+  listing.description_html = description;
+  listing.suggested_price = price;
+  listing.lot_count_choice = {
+    count: n,
+    note: flag.note || 0,
+    described: flag.described || 0,
+    weight: flag.weight || 0,
+    at: new Date().toISOString()
+  };
+  return { ok: true, count: n };
 }
 
 // Grade-derived conditions still go through the category's allowed list.
@@ -1219,6 +1549,8 @@ module.exports = {
   priorTestResultText: priorTestResultText,
   workingLineFor: workingLineFor,
   sealedConditionText: sealedConditionText,
+  scrubBuyerPlain: scrubBuyerPlain,
+  scrubBuyerHtml: scrubBuyerHtml,
   openBoxConditionText: openBoxConditionText,
   ensureSealedTitle: ensureSealedTitle,
   matchSkuPrefix: matchSkuPrefix,
@@ -1241,6 +1573,9 @@ module.exports = {
   genericCategoryBlock: genericCategoryBlock,
   categoryNotice: categoryNotice,
   publishBlockReasons: publishBlockReasons,
+  lotCountMismatch: lotCountMismatch,
+  acceptLotCount: acceptLotCount,
+  recordWeightLbs: recordWeightLbs,
   publishConditionId: publishConditionId,
   getItemReadXml: getItemReadXml,
   summarizeGetItem: summarizeGetItem,

@@ -2280,6 +2280,17 @@ test('pricing rules have a read-only page', has("req.url.split('?')[0]==='/prici
     test('audit JSON normalizes to fail', norm.verdict === 'fail' && norm.suggested_price === 30 && norm.reasons[0] === 'lot priced as one unit');
     test('an unknown audit verdict becomes warn', box.norm({ verdict: 'maybe' }).verdict === 'warn');
     test('audit prompt covers price, lot, quantity, and missing parts', (function(){ var p = box.prompt(card); return /price versus comps/.test(p) && /priced as a lot/.test(p) && /quantity versus lot/.test(p) && /missing or not-included/.test(p); })());
+    var auditRec = { listing: { suggested_price: 75, title: 'Dell WD19S Dock', unit_median_price: 75, model_estimate: 75, no_sold_data: true, avg_sold_price: null, price_low: null, price_high: null, ai_suggested_price: 75, active_comps: [{ title: 'Cooling Fan for Dell WD19S', total: 12.95, reject: 'accessory' }] }, meta: {} };
+    var auditPrompt = box.prompt(auditRec);
+    test('audit sees the model estimate, comp titles, and that there are no solds', /No sold data: yes/.test(auditPrompt) && /Model estimate: 75/.test(auditPrompt) && /Cooling Fan for Dell WD19S/.test(auditPrompt) && /Avg sold: none/.test(auditPrompt) && /none \/ none/.test(auditPrompt));
+    var askCapped = sample(75, 12.95, 12.95, 'docks', 'B', 1);
+    askCapped.listing.price_basis = 'no_solds_new_ceiling';
+    var trained = [];
+    for(var t = 0; t < 5; t++) trained.push(sample(92, 100, 100, 'laptops', 'B', 1));
+    trained.push(askCapped);
+    var mixedRules = box.rules(trained);
+    var laptopBucket = mixedRules.buckets.filter(function(b){ return b.category === 'laptops' && b.grade === 'B'; })[0];
+    test('ask-capped fallback prices do not train pricing rules', laptopBucket && laptopBucket.n === 5 && !mixedRules.buckets.some(function(b){ return b.category === 'docks'; }));
     test('publish path does not read the audit verdict', ex('createEbayListing').indexOf('audit.verdict') < 0 && ex('createEbayListing').indexOf('does not block AddItem') >= 0);
     var soldRows = [];
     for(var s = 0; s < 5; s++) soldRows.push({ published_price: 100, sale: { sold_price: 50 }, ebay_category_name: 'soldcat', meta: { grade: 'A' }, listing: { ai_suggested_price: 100, is_lot: false, lot_quantity: 1, ai_snapshot: { avg_sold_price: 100, category_name: 'soldcat', grade: 'A' } } });
@@ -2333,6 +2344,13 @@ section('ACCESS, BACKUP, LEARNING');
   }
   var ideas = access.weeklySuggestions(rows, now);
   test('weekly note suggests the repeated markdown', ideas.length === 1 && /Grade B monitors/.test(ideas[0].text) && /apply -10%/.test(ideas[0].text));
+  var askRows = rows.concat([
+    { ebay_category_name:'docks', meta:{grade:'B'}, listing:{ price_basis:'no_solds_new_ceiling', is_lot:false, lot_quantity:1, ai_suggested_price:12.95, price_history:[{ at:'2026-11-18T00:00:00.000Z', from:12.95, to:75, by:'operator' }] } },
+    { ebay_category_name:'docks', meta:{grade:'B'}, listing:{ price_basis:'no_solds_new_ceiling', is_lot:false, lot_quantity:1, ai_suggested_price:12.95, price_history:[{ at:'2026-11-18T00:00:00.000Z', from:12.95, to:75, by:'operator' }] } },
+    { ebay_category_name:'docks', meta:{grade:'B'}, listing:{ price_basis:'no_solds_new_ceiling', is_lot:false, lot_quantity:1, ai_suggested_price:12.95, price_history:[{ at:'2026-11-18T00:00:00.000Z', from:12.95, to:75, by:'operator' }] } }
+  ]);
+  var ideasWithAsks = access.weeklySuggestions(askRows, now);
+  test('ask-capped drafts do not become a pricing suggestion', ideasWithAsks.length === 1 && /monitors/.test(ideasWithAsks[0].text));
   test('buyer PIN is not hardcoded', !has('1090') && has('XRT_ROLE'));
   test('backup route is documented in the server', has("reqPath === '/api/backup'") && has('xrt-backup-'));
 
@@ -2359,6 +2377,8 @@ section('ACCESS, BACKUP, LEARNING');
   };
   var fromHist = access.rowsFromRecord(sampleRec);
   test('answer key uses human price edits and skips rule moves', fromHist.length === 2 && fromHist[0].final_price === 90 && fromHist[0].reason === 'heavy wear' && fromHist[0].delta_pct === -10 && fromHist[1].who === 'publish');
+  var askGroundedRec = { sku: 3193, listing: { price_basis: 'no_solds_new_ceiling', ai_suggested_price: 12.95, price_history: [{ at: '2026-12-09T00:00:00.000Z', from: 12.95, to: 75, by: 'kendall' }] } };
+  test('answer key skips prices that were grounded on active asks', access.rowsFromRecord(askGroundedRec).length === 0);
   var merged = access.mergeAnswerKey(fromHist, [sampleRec]);
   test('backfill does not duplicate rows', merged.length === fromHist.length);
   var freshListing = { sku: 7, ebay_category_name: 'monitors', meta: { grade: 'B' }, listing: { ai_suggested_price: 88, suggested_price: 88, is_lot: false, lot_quantity: 1 } };
@@ -2787,6 +2807,64 @@ section('SEALED / OPEN-BOX CONDITION AND READ-ONLY LOOKUP');
     var d = cond.resolveCondition({ notes: 'factory sealed. Corner is crushed.' });
     return d.id === 1000 && /Corner is crushed/.test(cond.sealedConditionText('factory sealed. Corner is crushed.', d.pack));
   })());
+  var note3191 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12';
+  var closer3191 = 'Please see pictures for condition and what\'s included. Only the items shown are included.';
+  function lot3191(extra){
+    return {
+      sku: '3191',
+      listing: {
+        title: 'Lot of 5 Dell WD19S Docking Station',
+        condition_box: 'The model wrote a clean condition and this should not survive as the raw note.',
+        description_html: '<h3>Overview</h3><p>Five Dell WD19S docks.</p><h3>Condition</h3><p>' + note3191 + (extra || '') + '</p><h3>Testing Notes</h3><p>Untested. No testing was performed.</p><p>' + closer3191 + '</p>',
+        condition_id: 3000,
+        is_lot: true,
+        lot_quantity: 5
+      },
+      meta: { grade: 'B', grade_explicit: false, notes: note3191, voice_transcript: note3191 }
+    };
+  }
+  var rec3191 = lot3191();
+  var dec3191 = cond.applyRecord(rec3191, note3191);
+  var again3191 = cond.applyRecord(rec3191, note3191);
+  test('3191 sealed lot stays New, says Sealed, and does not say untested', dec3191.id === 1000 && again3191.id === 1000 && /\bSealed\b/.test(rec3191.listing.title) && !cond.hasUntestedWording(blob(rec3191.listing)));
+  test('3191 condition box is clean sentences, not the raw note twice', rec3191.listing.condition_box === 'Factory sealed. New old stock. An X is written on the box. The box has light cosmetic damage. Power supply is included.' && (rec3191.listing.condition_box.match(/Lot of five/gi) || []).length === 0 && !/\b18\s*lb\b/i.test(rec3191.listing.condition_box) && !/12x12x12/.test(rec3191.listing.condition_box) && !/part number/i.test(rec3191.listing.condition_box) && (rec3191.listing.condition_box.match(/cosmetic damage/gi) || []).length === 1);
+  test('3191 description keeps the X and the closing line, without the dictation or the weight', (function(){
+    var html = rec3191.listing.description_html;
+    return /An X is written on the box/.test(html) && html.indexOf(closer3191) > 0 && (html.match(/Please see pictures/g) || []).length === 1 && !/Lot of five Dell wd19s/i.test(html) && !/\b18\s*lb\b/i.test(html) && !/12x12x12/.test(html) && !/per seller notes/i.test(html);
+  })());
+  var sellerPhrase = lot3191(' per seller notes');
+  sellerPhrase.meta.notes = note3191 + ' per seller notes';
+  sellerPhrase.meta.voice_transcript = sellerPhrase.meta.notes;
+  cond.applyRecord(sellerPhrase, sellerPhrase.meta.notes);
+  test('3191 drops an internal per seller notes phrase', !/per seller notes/i.test(sellerPhrase.listing.condition_box + sellerPhrase.listing.description_html) && /An X is written on the box/.test(sellerPhrase.listing.condition_box));
+  var note3192 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12';
+  var rec3192 = {
+    sku: '3192',
+    listing: {
+      title: 'Lot of 5 Dell WD19S Docking Station Sealed',
+      description_html: '<h3>Overview</h3><p>Lot of 3 Dell WD19S docking stations. 3x Power supplies included.</p>',
+      condition_box: 'Factory sealed. New old stock.',
+      is_lot: true,
+      lot_quantity: 5,
+      suggested_price: 427.5,
+      item_specifics: { Brand: 'Dell', Model: 'WD19S' }
+    },
+    meta: { notes: note3192 },
+    shipping_tier: { rawLbs: 11, rawOz: 0 }
+  };
+  var sib3191 = {
+    sku: '3191',
+    listing: { title: 'Lot of 5 Dell WD19S Docking Station Sealed', is_lot: true, lot_quantity: 5, suggested_price: 859.7, item_specifics: { Model: 'WD19S' } },
+    shipping_tier: { rawLbs: 18, rawOz: 0 }
+  };
+  var flag3192 = cond.lotCountMismatch(rec3192, [sib3191]);
+  test('3192 lot count flag names the note, the description, and the weight', flag3192 && flag3192.text === 'Note says 5, photos/description say 3, weight fits ~3' && flag3192.choices.join(',') === '3,5' && rec3192.listing.lot_quantity === 5 && rec3192.listing.suggested_price === 427.5);
+  var picked3192 = cond.acceptLotCount(rec3192, 3, flag3192);
+  test('picking 3 updates the lot size and leaves the price and description alone', picked3192.ok === true && rec3192.listing.lot_quantity === 3 && rec3192.listing.is_lot === true && /Lot of 3/.test(rec3192.listing.title) && rec3192.listing.suggested_price === 427.5 && /Lot of 3 Dell WD19S/.test(rec3192.listing.description_html) && /3x Power supplies/.test(rec3192.listing.description_html) && cond.lotCountMismatch(rec3192, [sib3191]) === null);
+  test('a count that is not on the flag is refused', cond.acceptLotCount(rec3192, 4, flag3192).ok === false && rec3192.listing.lot_quantity === 3);
+  var agreed = { sku: '1', listing: { title: 'Lot of 2 Widgets', description_html: '<p>Lot of 2 widgets.</p>', is_lot: true, lot_quantity: 2, item_specifics: { Model: 'ZZ9' } }, meta: { notes: 'lot of two' }, shipping_tier: { rawLbs: 4, rawOz: 0 } };
+  var agreedSib = { sku: '2', listing: { title: 'Widget ZZ9', is_lot: false, lot_quantity: 1, item_specifics: { Model: 'ZZ9' } }, shipping_tier: { rawLbs: 2, rawOz: 0 } };
+  test('matching note, description, and weight do not raise a flag', cond.lotCountMismatch(agreed, [agreedSib]) === null);
   test('plain new without packaging is New other', cond.resolveCondition({ notes: 'unused, no box' }).id === 1500 && cond.resolveCondition({ notes: 'brand new' }).id === 1500);
   var crowded = cond.ensureSealedTitle('HP LaserJet Extra Words The Item With Photos And More Filler Text That Makes This Title Much Too Long For eBay', { nos: true, sealed: true });
   test('a long sealed title drops other words before Sealed', crowded.length <= 80 && /\bSealed\b/.test(crowded) && crowded.indexOf('Sealed') > crowded.length - 12);
@@ -4494,13 +4572,13 @@ section('SOLD COMPS, STICKERS, SEALED ACCESSORIES, BUNDLE CATEGORY');
     aiPrice: 100, conditionId: 3000, identityTokens: ['rc2000a'], solds: [], now: now,
     activeNew: [{ title: 'Research Concepts RC2000A New', url: 'https://www.ebay.com/itm/888', price: 80, freeShipping: true, condition: 'New', conditionId: '1000' }]
   });
-  test('no solds never prices above the lowest new listing and is low confidence', capped.suggested_price === 80 && capped.price_confidence === 'low' && capped.suggested_price <= 80);
+  test('no solds keeps the model estimate and does not drop to a lower new ask', capped.suggested_price === 100 && capped.price_confidence === 'low' && capped.no_sold_data === true && !(capped.avg_sold_price > 0) && !(capped.ceiling > 0 && capped.ceiling < capped.suggested_price));
   var askCap = pricing.groundPrice({
     aiPrice: 215, conditionId: 3000, identityTokens: ['1776w'], solds: [], now: now,
     activeNew: [],
     activeUsed: [{ title: 'Epson PowerLite 1776W', price: 159.89, freeShipping: true, condition: 'Used', conditionId: '3000' }]
   });
-  test('when sold comps cannot be read, the price stays at or under the lowest used asking price', askCap.suggested_price === 159.89 && askCap.price_confidence === 'low' && askCap.suggested_price < 179.99);
+  test('when sold comps cannot be read, a lower used ask does not pull the price down', askCap.suggested_price === 215 && askCap.price_confidence === 'low' && askCap.no_sold_data === true && askCap.used_comps.some(function(c){ return c.total === 159.89 && /1776W/.test(c.title); }));
   var underNew = pricing.groundPrice({
     aiPrice: 50, conditionId: 3000, identityTokens: ['rc2000a'], solds: [], now: now,
     activeNew: [{ title: 'Research Concepts RC2000A New', price: 80, freeShipping: true, condition: 'New', conditionId: '1000' }]
@@ -4567,6 +4645,51 @@ section('SOLD COMPS, STICKERS, SEALED ACCESSORIES, BUNDLE CATEGORY');
   var nonePrice = pricing.groundPrice({ aiPrice: 133, conditionId: 3000, identityTokens: ['wd19tb'], solds: [], lookup: { reason: 'no_sales_found' }, rawSoldCount: 0, now: now });
   var noneCard = pricing.compsHtml({ price_confidence: 'low', comps_reason: nonePrice.comps_reason, sold_comps: [] });
   test('a real empty sold search says no sales found', nonePrice.comps_reason === 'no_sales_found' && /No sales found/.test(nonePrice.price_note) && /No sales found/.test(noneCard));
+  test('browse comps are not sorted cheapest-first', has('/buy/browse/v1/item_summary/search?q=') && !has('sort=price'));
+  test('a plain dock title is not an accessory and a fan for that dock is', pricing.isAccessoryTitle('Dell WD19S Docking Station 130W', ['wd19s']) === false && pricing.isAccessoryTitle('Cooling Fan for Dell WD19S Dock', ['wd19s']) === true && pricing.isAccessoryTitle('Dell WD19S 180W Power Supply', ['wd19s']) === true);
+  var dockNew = [
+    { title: 'Cooling Fan for Dell WD19S Dock', url: 'https://www.ebay.com/itm/31931', price: 12.95, freeShipping: true, condition: 'New', conditionId: '1000' },
+    { title: 'USB Cable for Dell WD19S', url: 'https://www.ebay.com/itm/31932', price: 8.99, freeShipping: true, condition: 'New', conditionId: '1000' },
+    { title: 'Dell WD19S Dock Cover Case', url: 'https://www.ebay.com/itm/31933', price: 14.5, freeShipping: true, condition: 'New', conditionId: '1000' },
+    { title: 'Desk Mount for Dell WD19S Docking Station', url: 'https://www.ebay.com/itm/31934', price: 18, freeShipping: true, condition: 'New', conditionId: '1000' }
+  ];
+  var dockUsed = [
+    { title: 'Replacement Cooling Fan WD19S', url: 'https://www.ebay.com/itm/31935', price: 11, freeShipping: true, condition: 'Used', conditionId: '3000' },
+    { title: 'Dell WD19S Docking Station 130W', url: 'https://www.ebay.com/itm/31936', price: 89, freeShipping: true, condition: 'Used', conditionId: '3000' }
+  ];
+  var dockPrice = pricing.groundPrice({
+    aiPrice: 12.95, unitMedian: 75, conditionId: 3000, identityTokens: ['wd19s'], solds: [],
+    activeNew: dockNew, activeUsed: dockUsed, lookup: { reason: 'sold_lookup_blocked' }, now: now
+  });
+  test('WD19S accessories do not replace the $75 model estimate', dockPrice.suggested_price === 75 && dockPrice.price_basis === 'no_solds' && dockPrice.price_confidence === 'low' && dockPrice.no_sold_data === true && !(dockPrice.avg_sold_price > 0) && !(dockPrice.price_low > 0) && !(dockPrice.price_high > 0) && !(dockPrice.ceiling > 0 && dockPrice.ceiling < 75));
+  test('accessory titles are stored and a real dock ask is not the price', dockPrice.active_comps.some(function(c){ return /Cooling Fan for Dell WD19S/.test(c.title) && c.reject === 'accessory'; }) && dockPrice.active_comps.some(function(c){ return /USB Cable/.test(c.title); }) && dockPrice.active_comps.some(function(c){ return /Cover Case/.test(c.title); }) && dockPrice.active_comps.some(function(c){ return /Desk Mount/.test(c.title); }) && dockPrice.used_comps.some(function(c){ return /Docking Station 130W/.test(c.title) && c.total === 89; }) && dockPrice.suggested_price !== 12.95);
+  var dockRecord = { listing: { title: 'Dell WD19S Dock', suggested_price: 12.95, avg_sold_price: 12.95, price_low: 12.95, price_high: 12.95, unit_median_price: 75, condition_id: 3000, item_specifics: { Model: 'WD19S' } }, meta: {}, visionData: {} };
+  pricing.applyGroundedPrice(dockRecord, { sold: [], activeNew: dockNew, activeUsed: dockUsed, lookup: { reason: 'sold_lookup_blocked' } }, now);
+  test('saved listing keeps the model price, comp titles, and no fake sold range', dockRecord.listing.suggested_price === 75 && dockRecord.listing.model_estimate === 75 && dockRecord.listing.no_sold_data === true && dockRecord.listing.avg_sold_price == null && dockRecord.listing.price_low == null && dockRecord.listing.price_high == null && dockRecord.listing.price_basis === 'no_solds' && dockRecord.listing.active_comps.length >= 5 && dockRecord.listing.price_is_fallback !== false);
+  var cordLot = pricing.groundPrice({
+    aiPrice: 15.99, lotCompMedian: 180, isLot: true, lotQty: 9, conditionId: 3000, identityTokens: ['cp8841'], solds: [],
+    activeNew: [{ title: 'Lot of 5 Handset Cords for Cisco CP-8841 IP Phone', url: 'https://www.ebay.com/itm/31901', price: 15.99, freeShipping: true, condition: 'New', conditionId: '1000' }],
+    lookup: { reason: 'sold_lookup_blocked' }, now: now
+  });
+  test('a handset-cord pack does not price a lot of 9 phones', cordLot.suggested_price === pricing.modelEstimate({ isLot: true, lotQty: 9, lotCompMedian: 180 }) && cordLot.suggested_price === 171 && cordLot.suggested_price !== 15.99 && cordLot.active_comps.some(function(c){ return /Handset Cords/.test(c.title) && c.reject === 'accessory'; }));
+  var sealedLot = pricing.groundPrice({
+    aiPrice: 75, lotCompMedian: 904.95, unitMedian: 75, isLot: true, lotQty: 5, conditionId: 1000, sealed: true, identityTokens: ['wd19s'], solds: [],
+    activeUsed: [
+      { title: 'Dell WD19S Docking Station', url: 'https://www.ebay.com/itm/31911', price: 75, freeShipping: true, condition: 'Used', conditionId: '3000' },
+      { title: 'Lot of 5 Dell WD19S Docks Used', url: 'https://www.ebay.com/itm/31912', price: 400, freeShipping: true, condition: 'Used', conditionId: '3000' }
+    ],
+    lookup: { reason: 'sold_lookup_blocked' }, now: now
+  });
+  test('a sealed lot of 5 stays on the lot median, not a single used $75 ask', sealedLot.suggested_price === pricing.modelEstimate({ isLot: true, lotQty: 5, lotCompMedian: 904.95 }) && sealedLot.suggested_price === 859.7 && sealedLot.suggested_price !== 75 && sealedLot.active_comps.some(function(c){ return c.title === 'Dell WD19S Docking Station' && c.total === 75 && c.reject === 'lot_size'; }) && sealedLot.active_comps.some(function(c){ return /Lot of 5/.test(c.title) && c.reject === 'used_on_new'; }) && !(sealedLot.ceiling > 0 && sealedLot.ceiling < sealedLot.suggested_price));
+  var switchPrice = pricing.groundPrice({
+    aiPrice: 17.09, unitMedian: 110, conditionId: 3000, identityTokens: ['c2960'], solds: [],
+    activeNew: [
+      { title: 'AC Power Cord for Cisco C2960 Switch', price: 9.95, freeShipping: true, condition: 'New', conditionId: '1000' },
+      { title: 'Mounting Bracket for Cisco C2960', price: 17.09, freeShipping: true, condition: 'New', conditionId: '1000' }
+    ],
+    now: now
+  });
+  test('switch cords and a bracket do not replace the model estimate', switchPrice.suggested_price === 110 && switchPrice.active_comps.length === 2 && switchPrice.active_comps.every(function(c){ return c.reject === 'accessory'; }));
 })();
 
 section('SHIPPING POLICY FROM WEIGHT');
@@ -4684,6 +4807,10 @@ section('BUYER COPY RULES');
     test('the closer is not added twice', (again.match(/Please see pictures/g) || []).length === 1);
     var cond = box.finish('Scratches on the bezel. Untested.', 'used, untested', { closer: false });
     test('a used condition note keeps untested and does not grow the closing sentence', /untested/i.test(cond) && cond.indexOf(closer) < 0);
+    var note3191 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12 per seller notes';
+    var rewritten = box.finish('<p>' + note3191 + '. ' + note3191 + '</p>', note3191);
+    test('3191 dictation is not pasted into buyer copy, and the closing line is added once', rewritten.indexOf(closer) > 0 && (rewritten.match(/Please see pictures/g) || []).length === 1 && !/Lot of five Dell wd19s/i.test(rewritten) && !/\b18\s*lb\b/i.test(rewritten) && !/12x12x12/.test(rewritten) && !/per seller notes/i.test(rewritten) && /An X is written on the box/.test(rewritten) && (rewritten.match(/cosmetic damage/gi) || []).length === 1);
+  test('a lot-count mismatch is on the card and blocks list and schedule', has('function lotCountFlagHtml(') && has('function pickLotCount(') && has('id="lotcount_') && has('data-list-block') && exFn('createEbayListing').indexOf('lotCountMismatch') > 0 && exFn('createEbayListing').indexOf('Pick the count on the listing card before listing') > 0);
   } catch(e){
     test('buyer copy finisher', false);
     console.log('    ERROR:', e.message);

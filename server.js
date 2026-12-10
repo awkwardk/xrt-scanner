@@ -1367,6 +1367,7 @@ function buildPricingRules(records){
   var groups = {};
   (records || []).forEach(function(rec){
     var listing = (rec && rec.listing) || {};
+    if(listing.price_basis === 'no_solds_new_ceiling' || listing.price_ask_grounded) return;
     var ai = moneyPrice(listing.ai_suggested_price);
     var published = moneyPrice(rec && rec.published_price);
     var sold = moneyPrice(rec && rec.sale && rec.sale.sold_price);
@@ -1486,8 +1487,9 @@ function settleNewAiPrice(record, source){
   return record;
 }
 // Read sold comps (Marketplace Insights, then the public sold-search page) and
-// active new listings (Browse). The model’s web-search price is only a hint.
-// groundPrice replaces it. A person’s price override is left alone.
+// active listings (Browse, best match — not cheapest first). Sold comps set
+// the price. With no sold comps, the model's estimate stays and asks are saved
+// for review only. A person’s price override is left alone.
 var COMPS_APP_TOKEN = null;
 function appEbayToken(scope, callback){
   if(!EBAY_APP_ID || !EBAY_CERT_ID){ callback(new Error('no app credentials')); return; }
@@ -1661,7 +1663,7 @@ function lookupPricingEvidence(sku, queries, callback){
       done();
     });
     function takeBrowse(attempt, filterName, bucket){
-      ebayCall('GET', '/buy/browse/v1/item_summary/search?q=' + encodeURIComponent(q.q) + '&limit=20&sort=price&filter=' + encodeURIComponent(filterName), null, function(e, status, body){
+      ebayCall('GET', '/buy/browse/v1/item_summary/search?q=' + encodeURIComponent(q.q) + '&limit=20&filter=' + encodeURIComponent(filterName), null, function(e, status, body){
         if(!finished){
           attempt.status = e ? 0 : status;
           if(e){
@@ -1783,8 +1785,24 @@ function buildAuditPrompt(record){
     'Is lot: ' + (!!listing.is_lot) + ', lot size: ' + (listing.lot_quantity || 1),
     'Suggested price: ' + (listing.suggested_price || ''),
     'Original AI price: ' + (listing.ai_suggested_price == null ? 'unknown' : listing.ai_suggested_price),
-    'Avg sold: ' + (snap.avg_sold_price || listing.avg_sold_price || ''),
-    'Price low/high: ' + (snap.price_low || listing.price_low || '') + ' / ' + (snap.price_high || listing.price_high || ''),
+    'No sold data: ' + (listing.no_sold_data ? 'yes' : 'no'),
+    'Model estimate: ' + (listing.model_estimate || listing.unit_median_price || snap.unit_median_price || ''),
+    'Model unit median: ' + (listing.unit_median_price || snap.unit_median_price || ''),
+    'Model lot median: ' + (listing.lot_comp_median || snap.lot_comp_median || ''),
+    'Avg sold: ' + (listing.no_sold_data ? 'none' : (snap.avg_sold_price || listing.avg_sold_price || '')),
+    'Price low/high: ' + (listing.no_sold_data ? 'none / none' : ((snap.price_low || listing.price_low || '') + ' / ' + (snap.price_high || listing.price_high || ''))),
+    'Active comp titles: ' + (function(){
+      var rows = [];
+      function add(list){ (list || []).forEach(function(c){ if(c && c.title) rows.push(c); }); }
+      add(listing.active_comps);
+      if(!rows.length){ add(listing.new_comps); add(listing.used_comps); add(listing.sold_comps); }
+      return rows.slice(0, 16).map(function(c){
+        var bit = String(c.title);
+        if(c.total > 0) bit += ' $' + c.total;
+        if(c.reject) bit += ' (' + c.reject + ')';
+        return bit;
+      }).join('; ');
+    })(),
     'Price note: ' + (listing.price_note || snap.price_note || ''),
     'Category: ' + (record.ebay_category_name || snap.category_name || ''),
     'Seller notes: ' + [meta.notes, meta.test_notes].filter(Boolean).join(' | '),
@@ -5042,6 +5060,19 @@ function conditionSubmitView(record){
   var valid = cachedConditionIds(record);
   return resolvePublishCondition(record, valid);
 }
+function lotCountFlagHtml(record, siblings, skuStr){
+  var flag = conditionPolicy.lotCountMismatch(record, siblings || []);
+  if(!flag) return '';
+  var buttons = (flag.choices || []).map(function(n){
+    return '<button type="button" onclick="pickLotCount(\'' + skuStr + '\',' + n + ')" style="display:block;width:100%;max-width:100%;box-sizing:border-box;margin-top:8px;padding:14px 12px;border:none;border-radius:8px;background:#e65100;color:#fff;font-size:16px;font-weight:bold;cursor:pointer;">Use ' + n + '</button>';
+  }).join('');
+  return '<div id="lotcount_' + skuStr + '" data-list-block="' + escHtml(flag.text) + '" style="background:#fff3e0;border:1px solid #e65100;color:#bf360c;padding:12px;border-radius:8px;margin:0 0 12px;font-size:16px;line-height:1.45;overflow-wrap:anywhere;max-width:100%;box-sizing:border-box;">'
+    + '<div style="font-weight:bold;">Lot count doesn\'t match</div>'
+    + '<div style="margin-top:4px;">' + escHtml(flag.text) + '. Pick the right count. Nothing is changed until you do.</div>'
+    + buttons
+    + '<div id="lotcountmsg_' + skuStr + '" style="font-weight:bold;margin-top:6px;"></div>'
+    + '</div>';
+}
 function listingHoldHtml(record, skuStr){
   var reasons = conditionPolicy.publishBlockReasons(record);
   var note = conditionPolicy.categoryNotice(record);
@@ -7704,6 +7735,20 @@ const server = http.createServer(function(req, res) {
         try { var wmp = path.join(pDir, 'meta.json'); if(fs.existsSync(wmp)){ var wm = JSON.parse(fs.readFileSync(wmp,'utf8')); wm.weight = wdisp; wm.weightLbs = wtierP.rawLbs; wm.weightOzPart = wtierP.rawOz; wm.noWeightFlag = false; wm.shipping_tier = wtierP; wm.scale_warning = false; wm.selected_box = pRec.listing.selected_box; fs.writeFileSync(wmp, JSON.stringify(wm, null, 2)); } } catch(e){}
         console.log('[LISTING] SKU ' + pSku + ' weight updated — tier ' + wtierP.tier + ', box ' + wtierP.boxSize + ', policy ' + wtierP.shippingPolicyId + ' confirmed');
         finishPatch({ weight: wdisp, weight_lbs: wtierP.rawLbs, weight_oz: wtierP.rawOz, tier: wtierP.tier, box_size: wtierP.boxSize, box_dimensions: wtierP.boxSize, shipping_policy_id: String(wtierP.shippingPolicyId), final_lbs: wtierP.finalLbs, final_oz: wtierP.finalOz });
+        return;
+      }
+      if(parsed.lot_count_choice !== undefined){
+        var chosenCount = parseInt(parsed.lot_count_choice, 10);
+        var lotSiblings = [];
+        try { lotSiblings = readItemRecords(); } catch(e){ lotSiblings = []; }
+        var lotFlagNow = conditionPolicy.lotCountMismatch(pRec, lotSiblings);
+        var picked = conditionPolicy.acceptLotCount(pRec, chosenCount, lotFlagNow);
+        if(!picked.ok){
+          sendJSON(res, 400, { success:false, error: picked.error || 'Pick one of the counts on the card.' });
+          return;
+        }
+        console.log('[LISTING] SKU ' + pSku + ' lot count set to ' + picked.count + ' by the operator');
+        finishPatch({ lot_quantity: pRec.listing.lot_quantity, is_lot: pRec.listing.is_lot, title: pRec.listing.title, suggested_price: pRec.listing.suggested_price });
         return;
       }
       if(parsed.audit_ack === true){
@@ -11453,6 +11498,7 @@ function finishBuyerCopy(html, notes, opts){
     return sentence;
   }
   function filterText(text){
+    try { text = require('./xrt-condition').scrubBuyerPlain(text); } catch(scrubErr){}
     var bits = String(text || '').split(/(?<=[.!?])\s+/);
     var kept = [];
     bits.forEach(function(bit){
@@ -12463,6 +12509,11 @@ function createEbayListing(sku, callback, scheduleTime){
     callback(new Error('Cannot list — fix these first: ' + publishBlocks.join(' ')));
     return;
   }
+  var lotFlag = conditionPolicy.lotCountMismatch(record, readItemRecords());
+  if(lotFlag){
+    callback(new Error(lotFlag.text + '. Pick the count on the listing card before listing.'));
+    return;
+  }
   // Universal Value Sanitizer (Error 240 prevention) — clean stored title/specifics before anything
   // else runs, so every downstream check (validateForPublish, buildAddItemXml) sees clean data.
   sanitizeListingData(record);
@@ -12862,6 +12913,18 @@ function createEbayListing(sku, callback, scheduleTime){
 // loadListings always scans item folders and assembles fresh from each
 // items/[sku]/listing.json, then writes the listings.json cache. This means
 // listings survive partial /tmp wipes as long as item folders exist.
+function readItemRecords(){
+  var itemsDir = path.join(DATA_DIR, 'items');
+  var out = [];
+  try {
+    fs.readdirSync(itemsDir).forEach(function(f){
+      var lp = path.join(itemsDir, f, 'listing.json');
+      if(!fs.existsSync(lp)) return;
+      try { out.push(JSON.parse(fs.readFileSync(lp, 'utf8'))); } catch(e){}
+    });
+  } catch(e){}
+  return out;
+}
 function loadListings(){
   var itemsDir = path.join(DATA_DIR, 'items');
   var out = [];
@@ -13354,8 +13417,9 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
         + '<button onclick="scheduleEbay(\''+skuStr+'\')" style="padding:8px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:bold;background:#6a1b9a;color:#fff;">Schedule</button>';
     }
 
+    var lotFlag = conditionPolicy.lotCountMismatch(r, listings);
     // FIX 3: bulk-select checkbox — only on listings not yet posted to eBay AND not gated
-    var selectBox = (!r.ebay_item_id) ?
+    var selectBox = (!r.ebay_item_id && !lotFlag) ?
       '<input type="checkbox" class="bulkSel" value="'+skuStr+'" onchange="updateBulkCount()" style="width:18px;height:18px;cursor:pointer;flex:0 0 auto;" title="Select for bulk listing">' :
       (!r.ebay_item_id ? '<span class="gatelock" title="Blocked by Checker — resolve findings to enable bulk listing" style="font-size:15px;flex:0 0 auto;opacity:0.85;">&#128274;</span>' : '');
 
@@ -13404,6 +13468,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
       +pkgEntry
       +'<div style="padding:14px 16px;">'
       +listingHoldHtml(r, skuStr)
+      +lotCountFlagHtml(r, listings, skuStr)
       +conditionSubmitHtml(r, skuStr)
       +'<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">'
       +'<div id="liststate_'+skuStr+'" data-state="" style="display:none;flex:1 0 100%;min-width:0;max-width:100%;box-sizing:border-box;margin:0;padding:8px 10px;border-radius:6px;border:1px solid transparent;font-size:14px;font-weight:bold;line-height:1.35;"></div>'
@@ -13468,7 +13533,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function clearAll(){var typed=prompt("Type CLEAR to hide every listing from this page. Photos and records stay on disk.");if(typed!=="CLEAR")return;fetch("/api/clear-listings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:"CLEAR"})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){location.reload();}else{alert((d&&d.error)||"Clear failed");}}).catch(function(){alert("Clear failed");});}'
     +'function listStateEl(sku, btn){var el=document.getElementById("liststate_"+sku);if(el)return el;if(!btn)btn=document.getElementById("ebaybtn_"+sku);if(!btn||!btn.parentNode)return null;el=document.createElement("div");el.id="liststate_"+sku;el.setAttribute("data-state","");el.style.cssText="display:none;flex:1 0 100%;min-width:0;max-width:100%;box-sizing:border-box;margin:0 0 4px;padding:8px 10px;border-radius:6px;border:1px solid transparent;font-size:14px;font-weight:bold;line-height:1.35;";btn.parentNode.insertBefore(el, btn);return el;}function setItemListState(sku, kind, text, btn){var el=listStateEl(sku, btn);if(!el)return;el.setAttribute("data-state", kind||"");if(!kind){el.style.display="none";el.textContent="";return;}el.style.display="block";el.textContent=text||"";if(kind==="listing"){el.style.background="#e3f2fd";el.style.borderColor="#1565c0";el.style.color="#0d47a1";}else if(kind==="error"){el.style.background="#ffebee";el.style.borderColor="#c62828";el.style.color="#b71c1c";}else{el.style.background="#e8f5e9";el.style.borderColor="#2e7d32";el.style.color="#1b5e20";}}function isAuditListError(msg){return /audit failed|I checked this/i.test(String(msg||""));}var bulkRun=null;function paintBulkProgress(text){var prog=document.getElementById("bulkProgress");if(!prog)return;prog.setAttribute("data-busy","1");prog.style.cssText="flex:1 0 100%;min-width:0;max-width:100%;box-sizing:border-box;font-size:15px;font-weight:bold;color:#0d47a1;background:#e3f2fd;border:1px solid #1565c0;border-radius:6px;padding:8px 10px;line-height:1.35;";prog.textContent=text;}function paintBulkResult(){var prog=document.getElementById("bulkProgress");if(!prog||!bulkRun||bulkRun.running)return;var fails=bulkRun.fails||[];var verb=bulkRun.verb||"List";prog.removeAttribute("data-busy");prog.style.cssText="flex:1 0 100%;min-width:0;max-width:100%;box-sizing:border-box;font-size:14px;font-weight:bold;line-height:1.4;border-radius:6px;padding:8px 10px;border:1px solid "+(fails.length?"#c62828":"#2e7d32")+";background:"+(fails.length?"#ffebee":"#e8f5e9")+";color:"+(fails.length?"#b71c1c":"#1b5e20")+";";var tail=fails.length?(", "+fails.length+" failed ("+fails.map(function(f){return f.sku+": "+f.error;}).join("; ")+")"):"";var extra=(!fails.length&&bulkRun.cleared&&bulkRun.cleared.length)?(". "+bulkRun.cleared.join(", ")+" checked — good to list."):"";prog.textContent=verb+"ed "+bulkRun.ok+" items successfully"+tail+extra;}function clearAuditListError(sku){var el=document.getElementById("liststate_"+sku);if(el&&el.getAttribute("data-state")==="error"&&isAuditListError(el.textContent))setItemListState(sku,"","");if(!bulkRun||!bulkRun.fails)return;var before=bulkRun.fails.length;bulkRun.fails=bulkRun.fails.filter(function(f){return String(f.sku)!==String(sku)||!isAuditListError(f.error);});if(before===bulkRun.fails.length)return;if(!bulkRun.cleared)bulkRun.cleared=[];if(bulkRun.cleared.indexOf(String(sku))<0)bulkRun.cleared.push(String(sku));paintBulkResult();}function setListButtonBusy(btn, scheduleTime){if(!btn||btn.tagName!=="BUTTON")return;btn.disabled=true;btn.style.opacity="0.9";btn.style.cursor="wait";btn.textContent="";var spin=document.createElement("span");spin.className="xrt-spin";spin.setAttribute("aria-hidden","true");btn.appendChild(spin);btn.appendChild(document.createTextNode(scheduleTime?"Scheduling…":"Listing…"));}function restoreListButton(btn, label){if(!btn||btn.tagName!=="BUTTON")return;btn.disabled=false;btn.style.opacity="1";btn.style.cursor="pointer";btn.textContent=label||"Retry";}function setBulkButtonsBusy(scheduleTime){var btn=document.getElementById("listSelectedBtn");var sbtn=document.getElementById("scheduleSelectedBtn");[btn,sbtn].forEach(function(b){if(!b)return;b.disabled=true;b.style.opacity="0.85";b.style.cursor="wait";});var active=scheduleTime?sbtn:btn;setListButtonBusy(active, scheduleTime);}function showAuditCleared(sku, at, reasons){var el=document.getElementById("audit_"+sku);if(!el)return;el.setAttribute("data-needs-ack","0");el.setAttribute("data-audit-fresh","1");el.style.cssText="flex:1 0 100%;min-width:0;max-width:100%;box-sizing:border-box;font-size:13px;color:#1b5e20;background:#e8f5e9;border:1px solid #2e7d32;border-radius:6px;padding:8px 10px;line-height:1.4;";while(el.firstChild)el.removeChild(el.firstChild);var badge=document.createElement("span");badge.textContent="AUDIT CHECKED";badge.style.cssText="background:#2e7d32;color:#fff;padding:2px 8px;border-radius:4px;font-weight:bold;margin-right:6px;";el.appendChild(badge);if(reasons){var why=document.createElement("span");why.style.color="#333";why.textContent=String(reasons).replace(/[.\\s]+$/,"")+". ";el.appendChild(why);el.appendChild(document.createElement("br"));}var when="";if(at){try{when=new Date(at).toLocaleString("en-US",{timeZone:"America/Los_Angeles",dateStyle:"medium",timeStyle:"short"});}catch(e){when="";}if(when==="Invalid Date")when="";}el.appendChild(document.createTextNode("You checked this"+(when?(" at "+when):"")+". Good to list."));clearAuditListError(sku);}function ackAudit(sku){var btn=document.getElementById("ackbtn_"+sku);if(btn){btn.disabled=true;btn.textContent="Saving…";}fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({audit_ack:true})}).then(function(r){return r.json();}).then(function(d){if(d&&d.success&&d.needs_ack!==true){var el=document.getElementById("audit_"+sku);var reasons=el?(el.getAttribute("data-audit-reasons")||""):"";var at=d.audit_ack&&d.audit_ack.at;showAuditCleared(sku, at, reasons);}else{if(btn){btn.disabled=false;btn.textContent="I checked this";}alert((d&&d.error)||"Could not save the check");}}).catch(function(){if(btn){btn.disabled=false;btn.textContent="I checked this";}alert("Network error");});}'
     +'function dlAll(sku,stems,safe){for(var i=0;i<stems.length;i++){(function(n){setTimeout(function(){var a=document.createElement("a");a.href="/api/photo/"+sku+"/"+stems[n];a.download=sku+"-"+safe+"-photo"+(n+1)+".jpg";document.body.appendChild(a);a.click();document.body.removeChild(a);},n*500);})(i);}}'
-    +'function ebayUserError(d){if(d&&d.usageLimit)return "eBay\'s daily limit is used up. Try again after 12:00 AM Pacific.";if(d&&d.stopped&&d.error)return d.error;var msg=(d&&d.error)||"failed";if(String(msg).indexOf("<")>=0)return "eBay did not accept this listing.";return msg;}'+'function listEbay(sku,scheduleTime){var gate=document.getElementById("audit_"+sku);if(gate&&gate.getAttribute("data-needs-ack")==="1"){alert("This audit failed. Tap I checked this, then list again.");return;}var hold=document.getElementById("listhold_"+sku);if(hold&&hold.getAttribute("data-list-block")){alert(hold.getAttribute("data-list-block"));return;}var b=document.getElementById("ebaybtn_"+sku);setListButtonBusy(b,!!scheduleTime);setItemListState(sku,"listing",scheduleTime?"Scheduling…":"Listing…",b);var doList=function(){var body={sku:parseInt(sku,10)};if(scheduleTime)body.scheduleTime=scheduleTime;fetch("/api/send-to-ebay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d.success){setItemListState(sku,"","");if(b){var a=document.createElement("a");a.id="ebaybtn_"+sku;a.href=d.listing_url||"#";a.target="_blank";a.textContent=d.scheduled?(d.status_message||"Scheduled"):"Listed \\u2713";a.style.cssText="padding:8px 16px;border-radius:4px;font-size:13px;font-weight:bold;background:"+(d.scheduled?"#6a1b9a":"#2e7d32")+";color:#fff;text-decoration:none;";if(b.parentNode)b.parentNode.replaceChild(a,b);}}else{var err=ebayUserError(d);setItemListState(sku,"error",err,b);restoreListButton(b,"Retry");alert(err);}}).catch(function(){setItemListState(sku,"error","Network error contacting server.",b);restoreListButton(b,"Retry");alert("Network error contacting server.");});};var cEl=document.getElementById("c_"+sku);var hEl=document.getElementById("h_"+sku);var flush={};if(cEl)flush.condition_box=cEl.value;if(hEl)flush.description_html=hEl.innerHTML;if(Object.keys(flush).length){fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(flush)}).then(doList).catch(doList);}else{doList();}}'
+    +'function pickLotCount(sku,n){var msg=document.getElementById("lotcountmsg_"+sku);if(msg)msg.textContent="Saving…";fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({lot_count_choice:n})}).then(function(r){return r.json();}).then(function(d){if(!d||!d.success){if(msg)msg.textContent=(d&&d.error)||"Could not save";return;}location.reload();}).catch(function(){if(msg)msg.textContent="Could not save";});}function ebayUserError(d){if(d&&d.usageLimit)return "eBay\'s daily limit is used up. Try again after 12:00 AM Pacific.";if(d&&d.stopped&&d.error)return d.error;var msg=(d&&d.error)||"failed";if(String(msg).indexOf("<")>=0)return "eBay did not accept this listing.";return msg;}'+'function listEbay(sku,scheduleTime){var gate=document.getElementById("audit_"+sku);if(gate&&gate.getAttribute("data-needs-ack")==="1"){alert("This audit failed. Tap I checked this, then list again.");return;}var hold=document.getElementById("listhold_"+sku);if(hold&&hold.getAttribute("data-list-block")){alert(hold.getAttribute("data-list-block"));return;}var lot=document.getElementById("lotcount_"+sku);if(lot&&lot.getAttribute("data-list-block")){alert(lot.getAttribute("data-list-block"));return;}var b=document.getElementById("ebaybtn_"+sku);setListButtonBusy(b,!!scheduleTime);setItemListState(sku,"listing",scheduleTime?"Scheduling…":"Listing…",b);var doList=function(){var body={sku:parseInt(sku,10)};if(scheduleTime)body.scheduleTime=scheduleTime;fetch("/api/send-to-ebay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d.success){setItemListState(sku,"","");if(b){var a=document.createElement("a");a.id="ebaybtn_"+sku;a.href=d.listing_url||"#";a.target="_blank";a.textContent=d.scheduled?(d.status_message||"Scheduled"):"Listed \\u2713";a.style.cssText="padding:8px 16px;border-radius:4px;font-size:13px;font-weight:bold;background:"+(d.scheduled?"#6a1b9a":"#2e7d32")+";color:#fff;text-decoration:none;";if(b.parentNode)b.parentNode.replaceChild(a,b);}}else{var err=ebayUserError(d);setItemListState(sku,"error",err,b);restoreListButton(b,"Retry");alert(err);}}).catch(function(){setItemListState(sku,"error","Network error contacting server.",b);restoreListButton(b,"Retry");alert("Network error contacting server.");});};var cEl=document.getElementById("c_"+sku);var hEl=document.getElementById("h_"+sku);var flush={};if(cEl)flush.condition_box=cEl.value;if(hEl)flush.description_html=hEl.innerHTML;if(Object.keys(flush).length){fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(flush)}).then(doList).catch(doList);}else{doList();}}'
     +'function scheduleEbay(sku){var inp=document.getElementById("sched_"+sku);var val=inp?inp.value:"";if(!val){alert("Pick a date/time first.");return;}var ms=Date.parse(val);if(isNaN(ms)||ms<=Date.now()){alert("Pick a future date/time.");return;}listEbay(sku,new Date(ms).toISOString());}'
     +'function loadQueue(){fetch("/api/queue-status").then(function(r){return r.json();}).then(function(d){var banner=document.getElementById("queueBanner");if(d.pending>0||d.processing){banner.style.display="block";banner.textContent=d.pending+" listing"+(d.pending===1?"":"s")+" generating...";}else{banner.style.display="none";}var fc=document.getElementById("failedItems");fc.innerHTML="";(d.failed||[]).forEach(function(f){var row=document.createElement("div");row.style.cssText="background:#ffebee;border:1px solid #c62828;color:#b71c1c;padding:8px 14px;border-radius:6px;margin-bottom:8px;font-size:13px;display:flex;align-items:center;gap:12px;";var span=document.createElement("span");span.style.flex="1";span.textContent="SKU "+f.sku+" failed: "+(f.error||"error")+" (after "+f.attempts+" attempts)";var btn=document.createElement("button");btn.textContent="Retry";btn.style.cssText="padding:6px 14px;border:none;border-radius:4px;background:#c62828;color:#fff;font-weight:bold;cursor:pointer;";btn.onclick=function(){retryListing(f.sku);};row.appendChild(span);row.appendChild(btn);fc.appendChild(row);});}).catch(function(){});}'
     +'function retryListing(sku){fetch("/api/retry-listing",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku:sku})}).then(function(){loadQueue();});}'
@@ -13492,7 +13557,7 @@ function generateListingsPage(listings, ebayStat, role, pageOpts){
     +'function markListed(sku,url,scheduled,statusMsg){var cb=document.querySelector(".bulkSel[value=\\""+sku+"\\"]");if(cb&&cb.parentNode){cb.parentNode.removeChild(cb);}var b=document.getElementById("ebaybtn_"+sku);if(b){var a=document.createElement("a");a.id="ebaybtn_"+sku;a.href=url||"#";a.target="_blank";a.textContent=scheduled?(statusMsg||"Scheduled"):"Listed \\u2713";a.style.cssText="padding:8px 16px;border-radius:4px;font-size:13px;font-weight:bold;background:"+(scheduled?"#6a1b9a":"#2e7d32")+";color:#fff;text-decoration:none;";if(b.parentNode)b.parentNode.replaceChild(a,b);}}'
     +'function fmtPacific(iso){try{return new Date(iso).toLocaleString("en-US",{timeZone:"America/Los_Angeles",dateStyle:"medium",timeStyle:"short"});}catch(e){return new Date(iso).toLocaleString();}}'
     +'function showBulkStop(prog, ok, rest, text){if(bulkRun)bulkRun.running=false;if(prog){prog.removeAttribute("data-busy");prog.style.cssText="flex:1 0 100%;min-width:0;max-width:100%;box-sizing:border-box;font-size:14px;font-weight:bold;line-height:1.4;border-radius:6px;padding:8px 10px;border:1px solid #c62828;background:#ffebee;color:#b71c1c;";prog.textContent=(ok?("Listed "+ok+". "):"")+text;}var det=document.getElementById("bulkDetail");var pre=document.getElementById("bulkDetailText");if(det&&pre){pre.textContent=rest.length?("Not tried: "+rest.join(", ")):"";det.open=false;det.style.display=rest.length?"block":"none";}}'
-+'function listSelected(scheduleTime){var boxes=Array.prototype.slice.call(document.querySelectorAll(".bulkSel:checked")).map(function(b){return {sku:b.value,pipeline:b.getAttribute("data-pipeline")||""};});if(!boxes.length)return;var verb=scheduleTime?"Schedule":"List";if(!confirm(verb+" "+boxes.length+" items on eBay"+(scheduleTime?(" for "+fmtPacific(scheduleTime)):"")+"?"))return;bulkRun={ok:0,fails:[],cleared:[],total:boxes.length,verb:verb,running:true};setBulkButtonsBusy(!!scheduleTime);paintBulkProgress((scheduleTime?"Scheduling ":"Listing ")+"1 of "+boxes.length);var idx=0,halt=null;function itemButton(item){return document.getElementById(item.pipeline?("ebtn_"+item.pipeline+"_"+item.sku):("ebaybtn_"+item.sku));}function noteFail(item,msg,started){bulkRun.fails.push({sku:item.sku,error:msg});setItemListState(item.sku,"error",msg,itemButton(item));if(started)restoreListButton(itemButton(item),"Retry");}function sendOne(item,done){var hold=document.getElementById("listhold_"+item.sku);if(hold&&hold.getAttribute("data-list-block")){noteFail(item,hold.getAttribute("data-list-block"),false);done();return;}var gate=document.getElementById("audit_"+item.sku);if(gate&&gate.getAttribute("data-needs-ack")==="1"){noteFail(item,"This audit failed. Tap \u201cI checked this\u201d on the card, then list again.",false);done();return;}var ib=itemButton(item);setListButtonBusy(ib,!!scheduleTime);setItemListState(item.sku,"listing",scheduleTime?"Scheduling…":"Listing…",ib);var post=function(){var body={sku:parseInt(item.sku,10)};if(scheduleTime)body.scheduleTime=scheduleTime;fetch("/api/send-to-ebay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){bulkRun.ok++;setItemListState(item.sku,"","");if(item.pipeline){markListedPipe(item.sku,item.pipeline,d.listing_url);}else{markListed(item.sku,d.listing_url,d.scheduled,d.status_message);}}else if(d&&(d.usageLimit||d.stopped)){halt=d;setItemListState(item.sku,"","");restoreListButton(itemButton(item),"List on eBay");}else{noteFail(item,ebayUserError(d),true);}}).catch(function(){noteFail(item,"network error",true);}).then(done);};if(item.pipeline){fetch("/api/listings/supersede/"+item.sku+"/"+item.pipeline,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({listed_pipeline:item.pipeline})}).then(function(r){return r.json();}).then(function(){post();}).catch(function(){post();});}else{post();}}function postNext(){if(halt){bulkRun.running=false;var rest=boxes.slice(idx).map(function(b){return b.sku;});showBulkStop(document.getElementById("bulkProgress"), bulkRun.ok, rest, ebayUserError(halt));updateBulkCount();return;}if(idx>=boxes.length){bulkRun.running=false;paintBulkResult();updateBulkCount();return;}var item=boxes[idx];idx++;paintBulkProgress((scheduleTime?"Scheduling ":"Listing ")+idx+" of "+boxes.length);sendOne(item,function(){if(halt){postNext();return;}setTimeout(postNext,2000);});}fetch("/api/send-to-ebay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({usageCheck:true,count:boxes.length})}).then(function(r){return r.json();}).then(function(gate){if(gate&&gate.ok===false){bulkRun.running=false;showBulkStop(document.getElementById("bulkProgress"), 0, boxes.map(function(b){return b.sku;}), gate.error||"Not enough eBay calls left for this. Try again after 12:00 AM Pacific.");updateBulkCount();return;}postNext();}).catch(function(){postNext();});}'
++'function listSelected(scheduleTime){var boxes=Array.prototype.slice.call(document.querySelectorAll(".bulkSel:checked")).map(function(b){return {sku:b.value,pipeline:b.getAttribute("data-pipeline")||""};});if(!boxes.length)return;var verb=scheduleTime?"Schedule":"List";if(!confirm(verb+" "+boxes.length+" items on eBay"+(scheduleTime?(" for "+fmtPacific(scheduleTime)):"")+"?"))return;bulkRun={ok:0,fails:[],cleared:[],total:boxes.length,verb:verb,running:true};setBulkButtonsBusy(!!scheduleTime);paintBulkProgress((scheduleTime?"Scheduling ":"Listing ")+"1 of "+boxes.length);var idx=0,halt=null;function itemButton(item){return document.getElementById(item.pipeline?("ebtn_"+item.pipeline+"_"+item.sku):("ebaybtn_"+item.sku));}function noteFail(item,msg,started){bulkRun.fails.push({sku:item.sku,error:msg});setItemListState(item.sku,"error",msg,itemButton(item));if(started)restoreListButton(itemButton(item),"Retry");}function sendOne(item,done){var hold=document.getElementById("listhold_"+item.sku);if(hold&&hold.getAttribute("data-list-block")){noteFail(item,hold.getAttribute("data-list-block"),false);done();return;}var lot=document.getElementById("lotcount_"+item.sku);if(lot&&lot.getAttribute("data-list-block")){noteFail(item,lot.getAttribute("data-list-block"),false);done();return;}var gate=document.getElementById("audit_"+item.sku);if(gate&&gate.getAttribute("data-needs-ack")==="1"){noteFail(item,"This audit failed. Tap \u201cI checked this\u201d on the card, then list again.",false);done();return;}var ib=itemButton(item);setListButtonBusy(ib,!!scheduleTime);setItemListState(item.sku,"listing",scheduleTime?"Scheduling…":"Listing…",ib);var post=function(){var body={sku:parseInt(item.sku,10)};if(scheduleTime)body.scheduleTime=scheduleTime;fetch("/api/send-to-ebay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d&&d.success){bulkRun.ok++;setItemListState(item.sku,"","");if(item.pipeline){markListedPipe(item.sku,item.pipeline,d.listing_url);}else{markListed(item.sku,d.listing_url,d.scheduled,d.status_message);}}else if(d&&(d.usageLimit||d.stopped)){halt=d;setItemListState(item.sku,"","");restoreListButton(itemButton(item),"List on eBay");}else{noteFail(item,ebayUserError(d),true);}}).catch(function(){noteFail(item,"network error",true);}).then(done);};if(item.pipeline){fetch("/api/listings/supersede/"+item.sku+"/"+item.pipeline,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({listed_pipeline:item.pipeline})}).then(function(r){return r.json();}).then(function(){post();}).catch(function(){post();});}else{post();}}function postNext(){if(halt){bulkRun.running=false;var rest=boxes.slice(idx).map(function(b){return b.sku;});showBulkStop(document.getElementById("bulkProgress"), bulkRun.ok, rest, ebayUserError(halt));updateBulkCount();return;}if(idx>=boxes.length){bulkRun.running=false;paintBulkResult();updateBulkCount();return;}var item=boxes[idx];idx++;paintBulkProgress((scheduleTime?"Scheduling ":"Listing ")+idx+" of "+boxes.length);sendOne(item,function(){if(halt){postNext();return;}setTimeout(postNext,2000);});}fetch("/api/send-to-ebay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({usageCheck:true,count:boxes.length})}).then(function(r){return r.json();}).then(function(gate){if(gate&&gate.ok===false){bulkRun.running=false;showBulkStop(document.getElementById("bulkProgress"), 0, boxes.map(function(b){return b.sku;}), gate.error||"Not enough eBay calls left for this. Try again after 12:00 AM Pacific.");updateBulkCount();return;}postNext();}).catch(function(){postNext();});}'
 +'function scheduleSelected(){var inp=document.getElementById("bulkScheduleTime");var val=inp?inp.value:"";if(!val){alert("Pick a date/time first.");return;}var ms=Date.parse(val);if(isNaN(ms)||ms<=Date.now()){alert("Pick a future date/time.");return;}listSelected(new Date(ms).toISOString());}'
     +'function savePhotoOrder(sku,order,strip){var msg=strip.parentNode.querySelector(".lp-order-msg");fetch("/api/listings/"+sku,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({photo_order:order})}).then(function(r){return r.json();}).then(function(d){if(d.success){if(msg){msg.style.color="#2e7d32";msg.textContent="Order saved";setTimeout(function(){msg.textContent="";},1500);}}else{if(msg){msg.style.color="#c62828";msg.textContent=d.error||"Save failed";}}}).catch(function(){if(msg){msg.style.color="#c62828";msg.textContent="Network error";}});}'
     +'function reverseCardPhotoOrder(sku,btn){var strip=btn.nextElementSibling;if(!strip||!strip.classList||!strip.classList.contains("lp-photostrip"))return;var thumbs=Array.prototype.slice.call(strip.querySelectorAll(".lp-thumb"));thumbs.reverse().forEach(function(t){strip.appendChild(t);});var order=thumbs.map(function(x){return x.getAttribute("data-stem");});savePhotoOrder(sku,order,strip);}'
