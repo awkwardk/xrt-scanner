@@ -11498,7 +11498,7 @@ function finishBuyerCopy(html, notes, opts){
     return sentence;
   }
   function filterText(text){
-    try { text = require('./xrt-condition').scrubBuyerPlain(text); } catch(scrubErr){}
+    try { text = require('./xrt-condition').scrubBuyerPlain(text, notes); } catch(scrubErr){}
     var bits = String(text || '').split(/(?<=[.!?])\s+/);
     var kept = [];
     bits.forEach(function(bit){
