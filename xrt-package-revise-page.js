@@ -36,7 +36,7 @@ function html(cfg){
     + '<h1>Revise package</h1>'
     + '<p class="muted" style="margin:0 0 12px">Changes only the package weight, box dimensions, and shipping policy of live listings. Title, price, photos, condition, and quantity are never sent. Nothing goes to eBay until you check listings and confirm. 3099-B1 and 3100-B1 are blocked. A light item stays off Heavy Calculated.</p>'
     + '<div class="card"><h2>1. Preview</h2>'
-    + '<p class="muted" style="margin:0">Reading a listing uses one eBay call. A preview revises nothing. The new policy is chosen from the packed weight: Ground Advantage at 6 lb or less, FedEx above 6 lb through 15 lb, Heavy Calculated only above 15 lb.</p>'
+    + '<p class="muted" style="margin:0">Reading a listing uses one eBay call. A preview revises nothing. The new policy is chosen from the packed weight: Ground Advantage at 6 lb or less, FedEx above 6 lb through 20 lb, Heavy Calculated only above 20 lb.</p>'
     + '<button class="btn" id="previewAll" type="button">Preview every active listing</button>'
     + '<div class="lbl">Or name listings (SKUs or item numbers)</div>'
     + '<textarea id="namedBox" rows="2" placeholder="0735, 2024-F1"></textarea>'

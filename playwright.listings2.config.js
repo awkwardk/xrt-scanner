@@ -13,7 +13,7 @@ if (!process.env.TEST_WORKER_INDEX && process.env.XRT_L2_SEEDED !== '1') {
   fs.rmSync(dataDir, { recursive: true, force: true });
   F.seedDataDir(dataDir);
   fs.writeFileSync(path.join(dataDir, 'ebay-tokens.json'), JSON.stringify({ access_token: 'fake-access-token-not-real', refresh_token: 'fake-refresh-token-not-real', expires_at: Date.now() + 86400000, scope: 'test' }));
-  fs.writeFileSync(path.join(dataDir, 'listings2-settings.json'), JSON.stringify({ reese_can_list: false, live_send: true }));
+  fs.writeFileSync(path.join(dataDir, 'listings2-settings.json'), JSON.stringify({ reese_can_list: false, live_send: true, live_send_on_at: new Date().toISOString() }));
   process.env.XRT_L2_SEEDED = '1';
 }
 process.env.XRT_L2_DATA_DIR = dataDir;

@@ -383,3 +383,46 @@ test('specifics over 65 characters are split on their commas, as the old publish
   rec.listing.item_specifics.Ports = 'x'.repeat(70);
   assert.ok(review(rec).attention.some(function (a) { return a.code === 'spec_long' && a.blocking; }));
 });
+
+// ───────── 10. round 3: live switch safety, offers left off ─────────
+test('live sending turns itself off after two hours, and settings are written atomically', function () {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrt-l2-s-'));
+  const t0 = Date.now();
+  assert.equal(L.readL2Settings(dir, t0).live_send, false, 'off by default');
+  const on = L.writeL2Settings(dir, { live_send: true, live_send_on_at: new Date(t0).toISOString() }, t0);
+  assert.equal(on.live_send, true);
+  assert.equal(on.live_send_expires_at, new Date(t0 + 2 * 3600 * 1000).toISOString());
+  assert.equal(L.readL2Settings(dir, t0 + 119 * 60 * 1000).live_send, true, 'still on at 1 h 59 min');
+  assert.equal(L.readL2Settings(dir, t0 + 2 * 3600 * 1000 + 1000).live_send, false, 'off after two hours');
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'listings2-settings.json'), 'utf8'));
+  assert.equal(saved.live_send, false, 'and the off is saved, so it cannot come back on');
+  assert.equal(L.readL2Settings(dir, t0 + 60 * 1000).live_send, false);
+  // an "on" with no time stamp (an old file) is not trusted
+  fs.writeFileSync(path.join(dir, 'listings2-settings.json'), JSON.stringify({ live_send: true }));
+  assert.equal(L.readL2Settings(dir).live_send, false);
+  // atomic: no temp files are left behind, and the file is always whole JSON
+  for (let i = 0; i < 20; i++) L.writeL2Settings(dir, { reese_can_list: i % 2 === 0, live_send: false });
+  assert.deepEqual(fs.readdirSync(dir).filter(function (f) { return /tmp/.test(f); }), []);
+  assert.doesNotThrow(function () { JSON.parse(fs.readFileSync(path.join(dir, 'listings2-settings.json'), 'utf8')); });
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'xrt-listings2.js'), 'utf8'), /fs\.renameSync\(tmp, file\)/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+test('a category that does not allow auto-accept goes out with Best Offer on and no auto-accept amount, and the card says so', function () {
+  const rec = F.buildRecord(3185);
+  const settings = { unsupported_categories: [String(rec.listing.category_id)] };
+  const p = L.buildPayload(rec, { settings: settings });
+  assert.equal(p.best_offer.enabled, true);
+  assert.equal(p.best_offer.auto_accept_price, null);
+  assert.equal(p.best_offer.left_off, true);
+  assert.equal(p.best_offer.would_be, 59.99);
+  const xml = L.payloadToAddItemXml(p, {}, {});
+  assert.match(xml, /<BestOfferEnabled>true<\/BestOfferEnabled>/);
+  assert.ok(!/BestOfferAutoAcceptPrice/.test(xml));
+  const rv = L.reviewRecord(rec, { siblings: [], settings: settings });
+  assert.match(rv.offer_left_off, /will be left off.*does not allow it in this category/);
+  assert.equal(L.reviewRecord(rec, { siblings: [], settings: {} }).offer_left_off, '');
+  const sent = L.withOfferLeftOff(L.buildPayload(rec, { settings: {} }));
+  assert.equal(sent.best_offer.auto_accept_price, null);
+  assert.equal(sent.best_offer.would_be, 59.99);
+  assert.ok(!/BestOfferAutoAcceptPrice/.test(L.revisePriceXml('1', 400, null)));
+});

@@ -345,3 +345,43 @@ test('Kendall: Check item specifics with eBay fills only from facts and shows wh
   control({});
   await ctx.close();
 });
+
+test('Kendall: a clear "Live sending ON" banner shows while the switch is on, with the time it turns off, and goes away when it is off', async ({ browser }) => {
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage();
+  await page.goto('/listings2');
+  const banner = page.locator('#livebanner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText('Live sending ON');
+  await expect(banner).toContainText('turns off by itself at');
+  await expect(banner).toContainText('min)');
+  const box = await banner.boundingBox();
+  const top = await page.locator('.top').boundingBox();
+  expect(box.y).toBeLessThan(top.y + 1);                                   // above the title bar and filters, first thing on the page
+  await banner.getByRole('button', { name: 'Turn off' }).click();
+  await expect(banner).toBeHidden();
+  await page.reload();
+  await expect(page.locator('#livebanner')).toBeHidden();
+  // turn it back on from Tools (asks first): the banner returns
+  await page.locator('#tools').click();
+  await page.locator('#livesw').click();
+  await page.getByRole('button', { name: 'Turn on' }).click();
+  await expect(page.locator('#livebanner')).toBeVisible();
+  await ctx.close();
+});
+
+test('Kendall: when eBay refuses auto-accept in a category, the card says the offer was left off', async ({ browser }) => {
+  control({ unsupported_offer: true });
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage();
+  await page.goto('/listings2');
+  const c = card(page, 3186);
+  await c.getByRole('button', { name: 'List on eBay' }).first().click();
+  await page.locator('#ok').click();
+  await expect(c.locator('.status')).toContainText('Listed');
+  await expect(c.locator('#offeroff_3186')).toContainText('Auto-accept was left off');
+  await expect(c.locator('#offeroff_3186')).toContainText('does not allow it in this category');
+  await expect(c).not.toContainText('Auto-accepts offers of');
+  control({});
+  await ctx.close();
+});

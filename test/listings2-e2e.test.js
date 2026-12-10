@@ -210,7 +210,7 @@ test('the item is re-read from disk right before sending (unit: a record listed 
     lock: function (sku) { const rec = L.readRecord(dir, sku); rec.ebay_item_id = '123456789012'; L.writeRecord(dir, rec); return function () {}; },   // someone else lists it after our check
     sender: function () { sent++; }
   };
-  fs.writeFileSync(path.join(dir, 'listings2-settings.json'), JSON.stringify({ live_send: true }));
+  fs.writeFileSync(path.join(dir, 'listings2-settings.json'), JSON.stringify({ live_send: true, live_send_on_at: new Date().toISOString() }));
   L.publish(dir, 3185, 'admin', {}, ctx, function (out) {
     assert.equal(out.ok, false);
     assert.match(out.error, /Already listed/);
@@ -482,4 +482,85 @@ test('the protected SKUs are never sent from this page', async function (t) {
   assert.equal(r.success, false);
   assert.match(r.error, /protected/);
   assert.equal(srv.callsNamed('AddItem').length, 0);
+});
+
+test('Best Offer not allowed in a category: remembered once, retried once without auto-accept, and the card says the offer was left off', async function (t) {
+  const srv = await startServer({ seed: function (d) { F.seedDataDir(d, [3185, 3187]); }, policies: true, control: { unsupported_offer: true } });
+  t.after(function () { srv.stop(); });
+  await srv.liveOn();
+  const settingsFile = path.join(srv.dataDir, 'seller-settings.json');
+  assert.ok(!fs.existsSync(settingsFile) || !(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).unsupported_categories || []).length);
+  const r = await srv.kendall('POST', '/api/listings2/3185/publish', {});
+  assert.equal(r.success, true, JSON.stringify(r));
+  const adds = srv.callsNamed('AddItem');
+  assert.equal(adds.length, 2, 'asked once with the auto-accept, once without');
+  assert.match(adds[0].body, /BestOfferAutoAcceptPrice/);
+  assert.ok(!/BestOfferAutoAcceptPrice/.test(adds[1].body));
+  assert.match(adds[1].body, /<BestOfferEnabled>true<\/BestOfferEnabled>/, 'offers stay open');
+  assert.ok(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).unsupported_categories.includes('51268'), 'the category is remembered in the same list the old publish uses');
+  assert.equal(r.offer_left_off, true);
+  const rec = srv.record(3185);
+  assert.equal(rec.l2.sent.payload.best_offer.auto_accept_price, null, 'the saved copy says what was really sent');
+  const card = (await srv.kendall('GET', '/api/listings2/review/3185')).review;
+  assert.match(card.offer_left_off, /Auto-accept was left off/);
+  // the next item in the same category goes out without it the first time
+  const before = srv.callsNamed('AddItem').length;
+  const pv = await srv.kendall('POST', '/api/listings2/3187/preview', {});
+  assert.equal(pv.payload.best_offer.auto_accept_price, null);
+  assert.match((await srv.kendall('GET', '/api/listings2/review/3187')).review.offer_left_off, /will be left off/);
+  assert.equal((await srv.kendall('POST', '/api/listings2/3187/publish', {})).success, true);
+  assert.equal(srv.callsNamed('AddItem').length, before + 1, 'one call, no retry needed');
+  // Send new price: the price goes, the auto-accept is left off, no confirm call
+  await srv.kendall('POST', '/api/listings2/3187/edit', { fields: { price: 90 } });
+  const sp = await srv.kendall('POST', '/api/listings2/3187/send-price', {});
+  assert.equal(sp.success, true, JSON.stringify(sp));
+  assert.equal(sp.offer_left_off, true);
+  const fixed = srv.callsNamed('ReviseFixedPriceItem');
+  assert.equal(fixed.length, 1);
+  assert.equal(tag(fixed[0].body, 'StartPrice'), '90.00');
+  assert.ok(!/BestOfferAutoAcceptPrice/.test(fixed[0].body));
+  assert.equal(srv.callsNamed('ReviseItem').length, 0);
+});
+
+test('Best Offer refusal on Send new price: retried once without the auto-accept and remembered', async function (t) {
+  const srv = await startServer({ seed: function (d) { F.seedDataDir(d, [3185]); }, policies: true });
+  t.after(function () { srv.stop(); });
+  await srv.liveOn();
+  assert.equal((await srv.kendall('POST', '/api/listings2/3185/publish', {})).success, true);
+  srv.setControl({ unsupported_offer: true });
+  await srv.kendall('POST', '/api/listings2/3185/edit', { fields: { price: 100 } });
+  const sp = await srv.kendall('POST', '/api/listings2/3185/send-price', {});
+  assert.equal(sp.success, true, JSON.stringify(sp));
+  assert.equal(sp.offer_left_off, true);
+  const fixed = srv.callsNamed('ReviseFixedPriceItem');
+  assert.equal(fixed.length, 3 - 1, 'first with auto-accept (refused), then once without');
+  assert.match(fixed[0].body, /BestOfferAutoAcceptPrice/);
+  assert.ok(!/BestOfferAutoAcceptPrice/.test(fixed[1].body));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(srv.dataDir, 'seller-settings.json'), 'utf8')).unsupported_categories.includes('51268'));
+  assert.match((await srv.kendall('GET', '/api/listings2/review/3185')).review.offer_left_off, /Auto-accept was left off/);
+});
+
+test('live sending expires after two hours even if nobody turns it off, and it was an atomic write', async function (t) {
+  const srv = await startServer({ seed: function (d) { F.seedDataDir(d, [3185]); }, policies: true });
+  t.after(function () { srv.stop(); });
+  const file = path.join(srv.dataDir, 'listings2-settings.json');
+  // turned on three hours ago
+  fs.writeFileSync(file, JSON.stringify({ reese_can_list: false, live_send: true, live_send_on_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() }));
+  const list = await srv.kendall('GET', '/api/listings2');
+  assert.equal(list.settings.live_send, false);
+  const off = await srv.kendall('POST', '/api/listings2/3185/publish', {});
+  assert.equal(off.success, false);
+  assert.match(off.error, /switched off/);
+  assert.equal(srv.callsNamed('AddItem').length, 0);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).live_send, false, 'the expiry is saved');
+  // turned on now: a fresh two hours, shown as an expiry time
+  const on = await srv.kendall('POST', '/api/listings2/settings', { live_send: true });
+  assert.equal(on.settings.live_send, true);
+  const exp = Date.parse(on.settings.live_send_expires_at) - Date.now();
+  assert.ok(exp > 119 * 60 * 1000 && exp <= 120 * 60 * 1000, 'about two hours: ' + exp);
+  // turning it on again while it is on does not extend it
+  const first = JSON.parse(fs.readFileSync(file, 'utf8')).live_send_on_at;
+  await srv.kendall('POST', '/api/listings2/settings', { live_send: true });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).live_send_on_at, first);
+  assert.deepEqual(fs.readdirSync(srv.dataDir).filter(function (f) { return /listings2-settings.*tmp/.test(f); }), []);
 });

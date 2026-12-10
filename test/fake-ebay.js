@@ -6,7 +6,7 @@
 //   FAKE_EBAY_LOG      file that receives one JSON line per call (call name, path, body with no credentials)
 //   FAKE_EBAY_CONTROL  JSON file read on every call to steer replies:
 //     { add: 'ok' | 'reject', add_error: {code, short, long}, add_401_once: bool, revise_item: 'ok' | 'fail',
-//       revise_fixed: 'ok' | 'fail', aspects: [...], policies_missing_payment: bool }
+//       revise_fixed: 'ok' | 'fail', unsupported_offer: bool (AddItem / ReviseFixedPriceItem refuse a BestOfferAutoAcceptPrice), aspects: [...], policies_missing_payment: bool }
 const fs = require('fs');
 const https = require('https');
 const { EventEmitter } = require('events');
@@ -61,12 +61,16 @@ function reply(opts, body) {
   if (p.indexOf('/ws/api.dll') === 0) {
     if (call === 'GetApiAccessRules') return { status: 200, headers: {}, body: xmlResp('Success', '') };
     if (call === 'UploadSiteHostedPictures') return { status: 200, headers: {}, body: xmlResp('Success', '<SiteHostedPictureDetails><FullURL>https://i.ebayimg.com/images/g/hosted/s-l1600.jpg</FullURL></SiteHostedPictureDetails>') };
+    const offerRefused = c.unsupported_offer && /BestOfferAutoAcceptPrice/.test(text);
+    const offerErr = errXml({ code: '21916690', short: 'Best Offer auto-accept not allowed.', long: 'Auto-accept (BestOfferAutoAcceptPrice) is not allowed for this category.' });
     if (call === 'AddItem') {
+      if (offerRefused) return { status: 200, headers: {}, body: xmlResp('Failure', offerErr) };
       if (c.add_401_once && !sent401) { sent401 = true; return { status: 401, headers: {}, body: '' }; }
       if (c.add === 'reject') return { status: 200, headers: {}, body: xmlResp('Failure', errXml(c.add_error || { code: '21916883', short: 'Invalid condition.', long: 'Invalid condition id 1500 for the selected primary category.' })) };
       itemCounter++;
       return { status: 200, headers: {}, body: xmlResp('Success', '<ItemID>11000000' + String(1000 + itemCounter) + '</ItemID>') };
     }
+    if (call === 'ReviseFixedPriceItem' && offerRefused) return { status: 200, headers: {}, body: xmlResp('Failure', offerErr) };
     if (call === 'ReviseFixedPriceItem') return c.revise_fixed === 'fail'
       ? { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '21916664', short: 'Revise refused.', long: 'The price change was refused by the fake eBay.' })) }
       : { status: 200, headers: {}, body: xmlResp('Success', '<ItemID>ok</ItemID>') };

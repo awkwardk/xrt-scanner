@@ -20,6 +20,9 @@ var CSS = [
   '.top{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #d9dce1;padding:8px 12px}',
   '.toprow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px}',
   '.toprow b{font-weight:700}',
+  '.livebanner{display:none;background:#fff1d6;color:#7a4a00;border-top:1px solid #e3c88d;border-bottom:1px solid #e3c88d;padding:8px 12px;align-items:center;justify-content:space-between;gap:8px;font-weight:700}',
+  '.livebanner.on{display:flex}',
+  '.livebanner button{min-height:44px;background:#fff;border-color:#d9b36a;flex:0 0 auto}',
   '.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}',
   '.chip{min-height:44px;border-radius:22px;padding:0 12px}',
   '.chip.on{background:#1d2125;color:#fff;border-color:#1d2125}',
@@ -108,6 +111,21 @@ var CLIENT = String(function () {
     });
   }
   function find(sku) { return state.items.filter(function (i) { return String(i.sku) === String(sku); })[0]; }
+
+  // A clear banner at the top while live sending is on. It turns itself off after two hours (the server enforces that).
+  function paintBanner() {
+    var b = document.getElementById('livebanner'); if (!b) return;
+    var on = !!state.settings.live_send;
+    b.classList.toggle('on', on);
+    if (!on) return;
+    var left = state.settings.live_send_expires_at ? Math.max(0, Math.round((Date.parse(state.settings.live_send_expires_at) - Date.now()) / 60000)) : 0;
+    var t = state.settings.live_send_expires_at ? new Date(state.settings.live_send_expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    document.getElementById('livetext').textContent = 'Live sending ON. List on eBay puts real listings on eBay. It turns off by itself at ' + t + ' (' + left + ' min).';
+    var off = document.getElementById('liveoff'); if (off) off.style.display = ROLE === 'admin' ? '' : 'none';
+  }
+  setInterval(function () { if (state.settings.live_send && Date.parse(state.settings.live_send_expires_at) <= Date.now()) load(); else paintBanner(); }, 30000);
+  var liveoffBtn = document.getElementById('liveoff');
+  if (liveoffBtn) liveoffBtn.onclick = function () { api('POST', '/api/listings2/settings', { live_send: false }).then(function () { load(); }); };
 
   function chips() {
     var c = state.counts, defs = [['all', 'All'], ['needs_attention', 'Needs attention'], ['ready_for_kendall', 'Ready for Kendall'], ['ready', 'Ready'], ['listed', 'Listed']];
@@ -215,7 +233,7 @@ var CLIENT = String(function () {
     var inc = it.included.length ? it.included.map(esc).join(', ') : 'nothing listed';
     var notInc = it.not_included.length ? it.not_included.map(esc).join(', ') : 'nothing listed';
     var priceNote = it.price.note ? ' <span class="lab">' + esc(it.price.note) + '</span>' : '';
-    var accept = it.auto_accept.amount != null ? '<div>' + esc(it.auto_accept.text) + '</div><div class="lab">' + esc(it.auto_accept.source_text) + '</div>' : '<div class="lab">No auto-accept until there is a price.</div>';
+    var accept = it.offer_left_off ? '<div id="offeroff_' + it.sku + '">' + esc(it.offer_left_off) + '</div><div class="lab">' + esc(it.auto_accept.source_text) + ' (not sent)</div>' : it.auto_accept.amount != null ? '<div>' + esc(it.auto_accept.text) + '</div><div class="lab">' + esc(it.auto_accept.source_text) + '</div>' : '<div class="lab">No auto-accept until there is a price.</div>';
     var editable = it.status !== 'listed' || ROLE === 'admin';
     var E = function (what) { return editable ? '<button class="edit" data-edit="' + what + '" data-sku="' + it.sku + '">edit</button>' : ''; };
     var priceEdit = ROLE === 'admin' ? E('price') : '';
@@ -249,6 +267,7 @@ var CLIENT = String(function () {
     $('#barbtn').textContent = 'List selected (' + n + ')';
     var rs = document.getElementById('reesestate'); if (rs) rs.textContent = state.settings.reese_can_list ? 'On' : 'Off';
     var ls = document.getElementById('livestate'); if (ls) ls.textContent = state.settings.live_send ? 'On' : 'Off';
+    paintBanner();
   }
 
   // ───── sheets (one small window for each edit, preview, confirm) ─────
@@ -433,6 +452,7 @@ function renderPage(opts) {
   var role = opts.role === 'admin' ? 'admin' : 'staff';
   return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
     + '<title>XRT Listings</title><style>' + CSS + '</style></head><body>'
+    + '<div id="livebanner" class="livebanner" role="status"><span id="livetext"></span><button id="liveoff" type="button">Turn off</button></div>'
     + '<div class="top"><div class="toprow"><b id="count">Listings</b><div class="menu"><button id="tools" type="button">Tools</button><div class="menubox" id="toolsbox">' + tools(role) + '</div></div></div>'
     + '<div class="chips" id="chips"></div></div>'
     + '<div class="wrap"><div id="list"><div class="empty">Loading...</div></div></div>'

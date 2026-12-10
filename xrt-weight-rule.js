@@ -16,7 +16,8 @@ const POLICY = {
   FEDEX: { id: '272434338015', name: 'FedEx 6lbs or more' },
   HEAVY: { id: '272360974015', name: 'Heavy Calculated' }
 };
-const GA_MAX_OZ = 96;       // 6 lb
+const POLY_MAX_OZ = 10;     // poly mailer cutoff (scale weight)
+const GA_MAX_OZ = 96;       // 6 lb (packed)
 const FEDEX_MAX_OZ = 320;   // 20 lb
 
 function num(v) { const n = parseFloat(v); return isFinite(n) ? n : 0; }
@@ -30,7 +31,7 @@ function weightText(totalOz) { const w = lbOz(totalOz); return w.lbs + ' lb ' + 
 function packedWeight(scaleOz) {
   scaleOz = num(scaleOz);
   let padOz, rule, packedOz, poly = false;
-  if (scaleOz <= 10) { padOz = 4; rule = '10 oz or less (poly mailer): +4 oz'; packedOz = scaleOz + 4; poly = true; }
+  if (scaleOz <= POLY_MAX_OZ) { padOz = 4; rule = '10 oz or less (poly mailer): +4 oz'; packedOz = scaleOz + 4; poly = true; }
   else {
     if (scaleOz <= 96) { padOz = 16; rule = 'over 10 oz to 6 lb: +1 lb'; }
     else if (scaleOz <= 320) { padOz = 32; rule = 'over 6 lb to 20 lb: +2 lb'; }
@@ -45,4 +46,4 @@ function bandForPackedOz(packedOz) {
   const why = packedOz > FEDEX_MAX_OZ ? 'over 20 lb' : (packedOz > GA_MAX_OZ ? 'over 6 lb through 20 lb' : '6 lb or less');
   return { id: p.id, name: p.name, band: why, reason: 'Packed ' + weightText(packedOz) + ' is ' + why + ', so ' + p.name };
 }
-module.exports = { POLICY, GA_MAX_OZ, FEDEX_MAX_OZ, packedWeight, bandForPackedOz, lbOz, weightText };
+module.exports = { POLICY, POLY_MAX_OZ, GA_MAX_OZ, FEDEX_MAX_OZ, packedWeight, bandForPackedOz, lbOz, weightText };

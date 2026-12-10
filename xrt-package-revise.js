@@ -15,9 +15,9 @@ var PACE_MS = 1500;
 var READ_PACE_MS = 400;
 var LOG_MAX = 5000;
 var PROTECTED_NOTE = 'Blocked. SKUs 3099-B1 and 3100-B1 are never changed from this page.';
-var GA_ID = '272423749015';
-var FEDEX_ID = '272434338015';
-var HEAVY_ID = '272360974015';
+var GA_ID = weightRule.POLICY.GA.id;
+var FEDEX_ID = weightRule.POLICY.FEDEX.id;
+var HEAVY_ID = weightRule.POLICY.HEAVY.id;
 
 function str(v){ return v == null ? '' : String(v); }
 function digits(v){ return str(v).replace(/\D/g, ''); }

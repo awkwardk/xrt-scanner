@@ -7,6 +7,7 @@
 // only the SKU folders named by the caller. It does not overwrite photo files
 // that are already on disk. Nothing here revises a live listing by itself.
 var tradingUsage = require('./xrt-trading-usage');
+var weightRule = require('./xrt-weight-rule');
 
 var MARKDOWN_PERCENTS = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80];
 
@@ -2484,9 +2485,9 @@ function xmlBlocks(xml, name){
 }
 function policyNameForId(id){
   id = String(id || '').replace(/\D/g, '');
-  if(id === '272434338015') return 'FedEx 6lbs or more';
-  if(id === '272360974015') return 'Heavy Calculated';
-  if(id === '272423749015') return 'GA 6lbs or less';
+  if(id === weightRule.POLICY.FEDEX.id) return weightRule.POLICY.FEDEX.name;
+  if(id === weightRule.POLICY.HEAVY.id) return weightRule.POLICY.HEAVY.name;
+  if(id === weightRule.POLICY.GA.id) return weightRule.POLICY.GA.name;
   return '';
 }
 function packBoxes(length, width, height, count){
@@ -2548,8 +2549,8 @@ function carrierFor(item){
   item = item || {};
   var id = String(item.policyId || '').replace(/\D/g, '');
   var blob = [item.policyName, item.service, item.shippingService, policyNameForId(id)].join(' ').toLowerCase();
-  if(id === '272434338015' || id === '272360974015' || /fedex|ups/.test(blob)) return 'parcel';
-  if(id === '272423749015' || /\bga\b|ground advantage|usps|postal|priority mail|first class|6lbs or less/.test(blob)) return 'usps';
+  if(id === weightRule.POLICY.FEDEX.id || id === weightRule.POLICY.HEAVY.id || /fedex|ups/.test(blob)) return 'parcel';
+  if(id === weightRule.POLICY.GA.id || /\bga\b|ground advantage|usps|postal|priority mail|first class|6lbs or less/.test(blob)) return 'usps';
   return 'parcel';
 }
 function domesticShipMode(item){
@@ -3070,8 +3071,8 @@ function auditHasCard(app){
 function auditDefaultBox(weightLb){
   var oz = Math.round((parseFloat(weightLb) || 0) * 16);
   if(oz <= 15) return '12x8x8';
-  if(oz <= 96) return '15x12x10';
-  if(oz <= 240) return '22x13x15';
+  if(oz <= weightRule.GA_MAX_OZ) return '15x12x10';
+  if(oz <= weightRule.FEDEX_MAX_OZ) return '22x13x15';
   return '24x18x18';
 }
 function auditSameBox(length, width, height, spec){
@@ -3107,7 +3108,8 @@ function packageAuditRow(listItem, parsed, app){
   var limit = policyWeightLimitLb(policy);
   if(weightLb > 0 && limit > 0 && weightLb > limit + 0.02) flags.push('over_policy');
   var kind = auditPolicyKind(policy);
-  if(weightLb > 0 && weightLb <= 15.02 && kind === 'heavy') flags.push('light_on_heavy');
+  // the weight on eBay is the packed weight; Heavy Calculated is over 20 lb packed
+  if(weightLb > 0 && weightLb <= weightRule.FEDEX_MAX_OZ / 16 + 0.02 && kind === 'heavy') flags.push('light_on_heavy');
   if(weightLb > 0 && weightLb <= 6.02 && kind === 'fedex') flags.push('light_on_fedex');
   if(weightLb > 6.02 && kind === 'ga') flags.push('ga_over');
   var vol = (length > 0 && width > 0 && height > 0) ? length * width * height : 0;
@@ -3292,7 +3294,7 @@ function packageAuditFlagText(flags){
     weight_missing: 'weight missing',
     over_policy: 'over the policy limit',
     ga_over: 'GA listing over 6 lb',
-    light_on_heavy: '15 lb or less on Heavy Calculated',
+    light_on_heavy: '20 lb or less on Heavy Calculated',
     light_on_fedex: '6 lb or less on FedEx',
     default_box: 'box is the weight-band default (never measured)',
     dims_missing: 'dimensions missing'

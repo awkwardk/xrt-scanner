@@ -613,7 +613,7 @@ function attentionReasons(record, ctx) {
 }
 
 // Reasons only Kendall can clear, because only Kendall sets prices. They do not stop Reese sending an item for
-// approval, and they do not stop Kendall approving it (she sees the reason on the card and decides).
+// approval, and they do not stop Kendall approving it (he sees the reason on the card and decides).
 var PRICE_CODES = ['price_estimate', 'audit', 'sold_check', 'lot_price'];
 function nonPriceReasons(reasons) { return reasons.filter(function (r) { return PRICE_CODES.indexOf(r.code) < 0; }); }
 function effectiveStatus(record, reasons) {
@@ -635,6 +635,14 @@ function conditionLabel(id) {
   return hit ? hit.label : String(cond.conditionChoiceLabel(id) || '').replace(/\s*\(\d+\)\s*$/, '');
 }
 
+/** The plain card line when the auto-accept is not (or was not) sent. '' when it is sent as normal. */
+function offerLeftOffText(record, ctx) {
+  var sent = record.l2 && record.l2.sent && record.l2.sent.payload;
+  var line = 'Auto-accept was left off. eBay does not allow it in this category, so offers are open but nothing is accepted automatically.';
+  if (sent && sent.best_offer && sent.best_offer.left_off) return line;
+  if (!record.ebay_item_id && offerFor(record, autoAcceptFor(record, ctx && ctx.settings), ctx).left_off) return line.replace('was left off', 'will be left off');
+  return '';
+}
 function reviewRecord(record, ctx) {
   ctx = ctx || {};
   record = record || {};
@@ -663,6 +671,7 @@ function reviewRecord(record, ctx) {
       amount: round2(num(listing.suggested_price)), set_by: pi.setBy, is_estimate: pi.isEstimate, note: pi.note,
       adjusted_note: pi.adjusted, estimate_from: pi.estimateFrom, history: pi.history
     },
+    offer_left_off: offerLeftOffText(record, ctx),
     auto_accept: {
       amount: accept.amount, percent: accept.pct, source: accept.source,
       text: accept.amount != null ? ('Auto-accepts offers of ' + money(accept.amount) + ' or more.') : '',
@@ -713,6 +722,14 @@ function reviewRecord(record, ctx) {
  * ONE package, built only from the saved listing. Nothing is rewritten, truncated, defaulted or
  * guessed. No accept_price / decline_price is read. No auto-decline is ever sent.
  */
+/** The offer part of the package. A category eBay has already refused auto-accept for (settings.unsupported_categories,
+ *  the same list the old publish keeps) goes out with Best Offer on and no auto-accept amount. */
+function offerFor(record, accept, ctx) {
+  var cat = String(record.ebay_category_id || (record.listing || {}).category_id || '');
+  var st = ops.normalizeSettings((ctx && ctx.settings) || {});
+  if (cat && st.unsupported_categories.indexOf(cat) >= 0) return { enabled: true, auto_accept_price: null, left_off: true, would_be: accept.amount };
+  return { enabled: true, auto_accept_price: accept.amount };
+}
 function buildPayload(record, ctx) {
   ctx = ctx || {};
   var listing = record.listing || {};
@@ -736,7 +753,7 @@ function buildPayload(record, ctx) {
     shipping_policy_id: pkg.band ? pkg.band.id : '',
     shipping_policy_name: pkg.band ? pkg.band.name : '',
     package: packed ? { weight_lbs: packed.lbs, weight_oz: packed.oz, packed_oz: pkg.packedOz, length: pkg.box ? pkg.box.l : null, width: pkg.box ? pkg.box.w : null, height: pkg.box ? pkg.box.h : null } : null,
-    best_offer: { enabled: true, auto_accept_price: accept.amount },
+    best_offer: offerFor(record, accept, ctx),
     return_profile_id: cond.returnProfileIdFor(condId, String(listing.grade || (record.meta && record.meta.grade) || '').toUpperCase())
   };
 }
@@ -806,16 +823,35 @@ function readAll(dataDir) {
   return out;
 }
 function l2SettingsPath(dataDir) { return path.join(dataDir, 'listings2-settings.json'); }
-/** Two switches, both off by default and both Kendall-only: Reese listing his own Ready items, and live sending to eBay. */
-function readL2Settings(dataDir) {
+var LIVE_SEND_MAX_MS = 2 * 60 * 60 * 1000;   // live sending turns itself off after two hours
+/** Write a file atomically: a temp file in the same folder, then a rename, so a crash never leaves half a file. */
+function writeFileAtomic(file, text) {
+  var tmp = file + '.tmp-' + process.pid + '-' + Date.now();
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+/**
+ * Two switches, both off by default and both Kendall-only: Reese listing his own Ready items, and live sending to eBay.
+ * Live sending carries the time it was turned on and expires after two hours; reading the settings past that time
+ * turns it off and saves that, so an old "on" can never be picked up later.
+ */
+function readL2Settings(dataDir, now) {
+  now = now || Date.now();
   var s = {};
   try { s = JSON.parse(fs.readFileSync(l2SettingsPath(dataDir), 'utf8')); } catch (e) { s = {}; }
-  return { reese_can_list: s.reese_can_list === true, live_send: s.live_send === true };
+  var onAt = Date.parse(s.live_send_on_at || '');
+  var live = s.live_send === true && isFinite(onAt) && (now - onAt) < LIVE_SEND_MAX_MS && onAt <= now + 60000;
+  if (s.live_send === true && !live) {
+    try { writeFileAtomic(l2SettingsPath(dataDir), JSON.stringify({ reese_can_list: s.reese_can_list === true, live_send: false, live_send_on_at: null, live_send_expired_at: new Date(now).toISOString() }, null, 2)); } catch (e) { /* ignore */ }
+  }
+  return { reese_can_list: s.reese_can_list === true, live_send: live,
+    live_send_on_at: live ? new Date(onAt).toISOString() : null, live_send_expires_at: live ? new Date(onAt + LIVE_SEND_MAX_MS).toISOString() : null };
 }
-function writeL2Settings(dataDir, s) {
-  var clean = { reese_can_list: s.reese_can_list === true, live_send: s.live_send === true };
-  fs.writeFileSync(l2SettingsPath(dataDir), JSON.stringify(clean, null, 2));
-  return clean;
+function writeL2Settings(dataDir, s, now) {
+  now = now || Date.now();
+  var clean = { reese_can_list: s.reese_can_list === true, live_send: s.live_send === true, live_send_on_at: s.live_send === true ? (s.live_send_on_at || new Date(now).toISOString()) : null };
+  writeFileAtomic(l2SettingsPath(dataDir), JSON.stringify(clean, null, 2));
+  return readL2Settings(dataDir, now);
 }
 // eBay's last rejection per SKU lives beside the listing, never inside it, so a failed send changes nothing on the record.
 function errorsPath(dataDir) { return path.join(dataDir, 'listings2-send-errors.json'); }
@@ -825,13 +861,13 @@ function readErrors(dataDir) {
 function setError(dataDir, sku, message, kind) {
   var all = readErrors(dataDir);
   all[String(sku)] = { at: new Date().toISOString(), message: String(message || '').slice(0, 1500), kind: kind || 'list' };
-  try { fs.writeFileSync(errorsPath(dataDir), JSON.stringify(all, null, 2)); } catch (e) { /* ignore */ }
+  try { writeFileAtomic(errorsPath(dataDir), JSON.stringify(all, null, 2)); } catch (e) { /* ignore */ }
 }
 function clearError(dataDir, sku) {
   var all = readErrors(dataDir);
   if (!all[String(sku)]) return;
   delete all[String(sku)];
-  try { fs.writeFileSync(errorsPath(dataDir), JSON.stringify(all, null, 2)); } catch (e) { /* ignore */ }
+  try { writeFileAtomic(errorsPath(dataDir), JSON.stringify(all, null, 2)); } catch (e) { /* ignore */ }
 }
 
 // ───────────────────────── edits (who may change what) ─────────────────────────
@@ -1079,6 +1115,12 @@ function canList(record, role, l2settings, ctx) {
 }
 
 function moneyText2(n) { return round2(num(n)).toFixed(2); }
+/** What was really sent, when the sender had to leave the auto-accept off (eBay said this category does not allow it). */
+function withOfferLeftOff(payload) {
+  var c = JSON.parse(JSON.stringify(payload));
+  c.best_offer = { enabled: true, auto_accept_price: null, left_off: true, would_be: payload.best_offer && payload.best_offer.auto_accept_price != null ? payload.best_offer.auto_accept_price : (payload.best_offer && payload.best_offer.would_be) };
+  return c;
+}
 
 /**
  * Publish: check, build one package from saved data, send (or dry run), save a copy of what was sent.
@@ -1125,12 +1167,13 @@ function publish(dataDir, sku, role, opts, ctx, done) {
         rec.published_at = at;
         rec.published_price = round2(num(payload.price));
         rec.l2 = rec.l2 || {};
-        rec.l2.sent = { at: at, by: who(role), payload: payload, ebay_item_id: result.itemId };
+        var sentPayload = result.offerLeftOff ? withOfferLeftOff(payload) : payload;
+        rec.l2.sent = { at: at, by: who(role), payload: sentPayload, ebay_item_id: result.itemId };
         rec.l2.history = (rec.l2.history || []).concat([{ at: at, field: 'listed', from: '', to: 'item ' + result.itemId, by: who(role) }]);
         writeRecord(dataDir, rec);
         clearError(dataDir, sku);
         if (typeof ctx.onListed === 'function') { try { ctx.onListed(rec); } catch (e) { /* learning rebuild must never undo a listing */ } }
-        finish({ ok: true, item_id: result.itemId, payload: payload });
+        finish({ ok: true, item_id: result.itemId, payload: sentPayload, offer_left_off: !!result.offerLeftOff });
       } catch (e) { finish({ ok: false, status: 500, error: 'Listed on eBay (item ' + (result && result.itemId) + ') but saving failed: ' + e.message }); }
     });
   } catch (e) { finish({ ok: false, status: 500, error: String(e.message || e) }); }
@@ -1208,7 +1251,7 @@ function handleRequest(req, res, ctx) {
     var items = all.map(function (r) { return reviewRecord(r, c); });
     var l2s = readL2Settings(dataDir);
     var settings = ops.normalizeSettings(c.settings);
-    send(res, 200, { success: true, role: role, who: who(role), settings: { accept_pct: settings.best_offer_accept_pct, reese_can_list: l2s.reese_can_list, live_send: l2s.live_send }, counts: counts(items), items: items });
+    send(res, 200, { success: true, role: role, who: who(role), settings: { accept_pct: settings.best_offer_accept_pct, reese_can_list: l2s.reese_can_list, live_send: l2s.live_send, live_send_expires_at: l2s.live_send_expires_at }, counts: counts(items), items: items });
     return true;
   }
   if (req.method === 'GET' && (m = u.match(/^\/api\/listings2\/review\/([0-9A-Za-z_-]+)$/))) {
@@ -1223,7 +1266,11 @@ function handleRequest(req, res, ctx) {
       if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
       var cur = readL2Settings(dataDir);
       if (body.reese_can_list !== undefined) cur.reese_can_list = body.reese_can_list === true;
-      if (body.live_send !== undefined) cur.live_send = body.live_send === true;
+      if (body.live_send !== undefined) {
+        var turnOn = body.live_send === true;
+        if (turnOn && !cur.live_send) cur.live_send_on_at = new Date().toISOString();       // a fresh two hours
+        cur.live_send = turnOn;
+      }
       send(res, 200, { success: true, settings: writeL2Settings(dataDir, cur) });
     });
     return true;
@@ -1246,12 +1293,13 @@ function handleRequest(req, res, ctx) {
         var fresh = readRecord(dataDir, spSku) || spRec;
         var at = new Date().toISOString();
         fresh.l2 = fresh.l2 || {};
-        fresh.l2.sent = { at: at, by: who(role), payload: spPayload, ebay_item_id: fresh.ebay_item_id };
+        var spSent = info && info.offerLeftOff ? withOfferLeftOff(spPayload) : spPayload;
+        fresh.l2.sent = { at: at, by: who(role), payload: spSent, ebay_item_id: fresh.ebay_item_id };
         fresh.published_price = round2(num(spPayload.price));
-        fresh.l2.history = (fresh.l2.history || []).concat([{ at: at, field: 'sent price and offers', from: '', to: moneyText2(spPayload.price) + ' / auto-accept ' + moneyText2(spPayload.best_offer.auto_accept_price), by: who(role) }]);
+        fresh.l2.history = (fresh.l2.history || []).concat([{ at: at, field: 'sent price and offers', from: '', to: moneyText2(spPayload.price) + (spSent.best_offer.auto_accept_price != null ? ' / auto-accept ' + moneyText2(spSent.best_offer.auto_accept_price) : ' / auto-accept left off'), by: who(role) }]);
         writeRecord(dataDir, fresh);
         clearError(dataDir, spSku);
-        send(res, 200, { success: true, warning: (info && info.warning) || '', review: reviewRecord(fresh, c2()) });
+        send(res, 200, { success: true, warning: (info && info.warning) || '', offer_left_off: !!(info && info.offerLeftOff), review: reviewRecord(fresh, c2()) });
       });
     } catch (e) { spRelease(); send(res, 500, { success: false, error: String(e.message || e) }); }
     return true;
@@ -1284,7 +1332,7 @@ function handleRequest(req, res, ctx) {
         // Preview and Publish go through the same function. Preview sends nothing.
         publish(dataDir, sku, role, { dryRun: kind === 'preview' || body.dry_run === true }, c2(), function (out) {
           if (!out.ok) { send(res, out.status || 400, { success: false, error: out.error, blocks: out.blocks, ebay_reason: out.ebay_reason, payload: out.payload }); return; }
-          send(res, 200, { success: true, dry_run: !!out.dry_run, item_id: out.item_id, payload: out.payload });
+          send(res, 200, { success: true, dry_run: !!out.dry_run, item_id: out.item_id, payload: out.payload, offer_left_off: !!out.offer_left_off });
         });
         return;
       }
@@ -1328,8 +1376,8 @@ module.exports = {
   autoAcceptFor: autoAcceptFor, draftPrice: draftPrice, isAccessoryComp: isAccessoryComp, priceInfo: priceInfo,
   lintDescription: lintDescription, includedLists: includedLists, specificsReport: specificsReport, specificsForPayload: specificsForPayload,
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,
-  buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml, revisePriceXml: revisePriceXml,
+  buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml, revisePriceXml: revisePriceXml, withOfferLeftOff: withOfferLeftOff,
   applyEdit: applyEdit, applyAction: applyAction, proposeChange: proposeChange, canList: canList, publish: publish,
-  readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings,
+  readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings, writeFileAtomic: writeFileAtomic, LIVE_SEND_MAX_MS: LIVE_SEND_MAX_MS,
   readErrors: readErrors, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
 };
