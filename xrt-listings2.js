@@ -982,7 +982,7 @@ function shortText(t) {
 function lc(o) { var out = {}; Object.keys(o || {}).forEach(function (k) { out[k.toLowerCase()] = { name: k, value: String(o[k] == null ? '' : o[k]).replace(/\s+/g, ' ').trim() }; }); return out; }
 function baselineOf(record) {
   var l2 = record.l2 || {};
-  var sent = l2.sent && l2.sent.payload ? { kind: 'sent', at: l2.sent.at, p: l2.sent.payload } : null;
+  var sent = l2.sent && l2.sent.payload ? { kind: 'sent', at: l2.sent.at, p: l2.sent.payment_profile_id && !l2.sent.payload.payment_profile_id ? Object.assign({}, l2.sent.payload, { payment_profile_id: l2.sent.payment_profile_id }) : l2.sent.payload } : null;
   var snap = l2.ebay_snapshot ? { kind: 'snapshot', at: l2.ebay_snapshot.at, p: l2.ebay_snapshot } : null;
   if (sent && snap) return Date.parse(snap.at) >= Date.parse(sent.at) ? snap : sent;
   return sent || snap || null;
@@ -1041,7 +1041,11 @@ function liveChanges(record, ctx) {
 }
 function returnLabel(id) { id = String(id); return id === cond.RETURN_PROFILE_NO_RETURNS ? 'No returns (As Is)' : id === cond.RETURN_PROFILE_30_DAY ? 'Free 30 day returns' : id; }
 /** The return profile the listing has on eBay must be known before a shipping revise (it is sent with it). */
-function profilesUnknown(base) { return !base || !base.p || !base.p.return_profile_id; }
+function profilesUnknown(base) {
+  if (!base || !base.p || !base.p.return_profile_id) return 'return';
+  if (!base.p.payment_profile_id) return 'payment';
+  return null;
+}
 /**
  * After Update on eBay: the new baseline is the OLD baseline with only the fields that revise actually sent replaced by their
  * sent values. Everything else keeps what we knew about eBay, so a real difference in an unsent field is never hidden.
@@ -1552,6 +1556,7 @@ function publish(dataDir, sku, role, opts, ctx, done) {
         rec.l2 = rec.l2 || {};
         var sentPayload = result.offerLeftOff ? withOfferLeftOff(payload) : payload;
         rec.l2.sent = { at: at, by: who(role), payload: sentPayload, ebay_item_id: result.itemId };
+        if (result.paymentProfileId) rec.l2.sent.payment_profile_id = String(result.paymentProfileId);   // the payment policy that actually went out
         rec.l2.history = (rec.l2.history || []).concat([{ at: at, field: 'listed', from: '', to: 'item ' + result.itemId, by: who(role) }]);
         writeRecord(dataDir, rec);
         clearError(dataDir, sku);
@@ -1697,7 +1702,11 @@ function handleRequest(req, res, ctx) {
         var at = new Date().toISOString();
         fresh.l2 = fresh.l2 || {};
         var spSent = info && info.offerLeftOff ? withOfferLeftOff(spPayload) : spPayload;
-        fresh.l2.sent = { at: at, by: who(role), payload: spSent, ebay_item_id: fresh.ebay_item_id };
+        // Send price changes price (and auto-accept) only: record just those fields, so nothing else is claimed about eBay.
+        var spBase = baselineOf(fresh);
+        var spMerged = spBase ? applySentFields(spBase, spSent, ['price', 'accept']) : { price: spSent.price, best_offer: spSent.best_offer };
+        if (spBase && spBase.kind === 'snapshot') { spMerged.at = at; spMerged.source = 'GetItem+price'; fresh.l2.ebay_snapshot = spMerged; }
+        else fresh.l2.sent = { at: at, by: who(role), payload: spMerged, ebay_item_id: fresh.ebay_item_id };
         fresh.published_price = round2(num(spPayload.price));
         fresh.l2.history = (fresh.l2.history || []).concat([{ at: at, field: 'sent price and offers', from: '', to: moneyText2(spPayload.price) + (spSent.best_offer.auto_accept_price != null ? ' / auto-accept ' + moneyText2(spSent.best_offer.auto_accept_price) : ' / auto-accept left off'), by: who(role) }]);
         writeRecord(dataDir, fresh);
@@ -1761,8 +1770,9 @@ function handleRequest(req, res, ctx) {
       if (!lcU.baseline) { send(res, 409, { success: false, error: 'Not compared with eBay yet. Tap Compare with eBay first, so the app knows what is live.' }); return; }
       if (!lcU.changes.length) { send(res, 409, { success: false, error: 'Nothing differs from the eBay listing.' }); return; }
       var lines = updateLines(recU, lcU.changes);
-      if (lcU.changes.some(function (c) { return c.field === 'shipping'; }) && profilesUnknown(baselineOf(recU))) {
-        send(res, 409, { success: false, error: 'Not sent. The return policy this listing has on eBay is not known yet. Tap Compare with eBay again, then try Update on eBay.' }); return;
+      var unknownProfile = lcU.changes.some(function (c) { return c.field === 'shipping'; }) ? profilesUnknown(baselineOf(recU)) : null;
+      if (unknownProfile) {
+        send(res, 409, { success: false, error: 'Not sent. The ' + unknownProfile + ' policy this listing has on eBay is not known yet. Compare with eBay again, then try Update on eBay.' }); return;
       }
       if (body.confirm !== true) { send(res, 200, { success: true, sent: false, lines: lines, changes: lcU.changes }); return; }   // the question, nothing sent
       var wantFields = lcU.changes.map(function (c) { return c.field; }).sort().join(',');

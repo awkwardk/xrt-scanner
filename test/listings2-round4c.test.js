@@ -67,7 +67,14 @@ test('old listings page repairPhotos(): Yes shows the results (no "Could not rep
   // wrong PIN
   page = runPage(fn, 'repairPhotos', { confirmAnswer: true, answers: [{ success: false, error: "Enter Kendall's PIN to repair photos." }] });
   await flush();
-  assert.deepEqual(page.alerts, ["Enter Kendall's PIN to repair photos."]);
+  // changed on purpose (round 4d): an error always says nothing was sent
+  assert.deepEqual(page.alerts, ["Enter Kendall's PIN to repair photos. Nothing was sent."]);
+  // the dry run itself returns an error (e.g. eBay's daily limit): show THAT, not "No listings need photos"
+  page = runPage(fn, 'repairPhotos', { confirmAnswer: true, answers: [{ results: [], usageLimit: true, error: "eBay's daily limit is used up." }] });
+  await flush();
+  assert.equal(page.confirms.length, 0);
+  assert.deepEqual(page.alerts, ["eBay's daily limit is used up. Nothing was sent."]);
+  assert.ok(!/No listings need/.test(page.alerts[0]));
 });
 
 test('server side: fix sealed Approve all, /api/repair-photos and /api/photo-repair refuse with 409 (and a count) unless confirmed:true', async function (t) {
@@ -188,6 +195,88 @@ test('3099-B1 and 3100-B1 are skipped by every bulk path: auto-accept sync and p
 test('the old publish path (createEbayListing) and the shared guard refuse protected SKUs', function () {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(src, /function createEbayListing\(sku, callback, scheduleTime\)\{\s*if\(l2Protected\(sku\)\)/);
-  assert.match(src, /protectedItemSku\(record\.sku\)/);
-  assert.match(src, /ops\.protectedItemSku\(it\.sku\)/);
+  assert.match(src, /l2Protected\(record\.sku\)/);
+  assert.match(src, /l2Protected\(it\.sku\)/);
+  assert.ok(!/protectedItemSku/.test(src + fs.readFileSync(path.join(__dirname, '..', 'xrt-seller-ops.js'), 'utf8')), 'no copied rule left');
+});
+
+test('POST /api/condition-fix/apply (Approve all): 409 with the count and NOTHING sent unless confirmed:true', async function (t) {
+  const item = '<Item><ItemID>800741233759</ItemID><Title>Cisco Catalyst Switch</Title><SKU>1830</SKU><Seller><UserID>xtremeco-recytech</UserID></Seller><ConditionID>1000</ConditionID><ConditionDescription></ConditionDescription><Description>Brand new in box.</Description><SellingStatus><ListingStatus>Active</ListingStatus><QuantitySold>0</QuantitySold></SellingStatus><Quantity>1</Quantity><PrimaryCategory><CategoryID>177</CategoryID></PrimaryCategory></Item>';
+  const srv = await startServer({ policies: true, control: { getitem_xml: { '800741233759': item } }, seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const r = await srv.kendall('POST', '/api/condition-fix/apply', { all: true });
+  assert.equal(r.__status, 409, JSON.stringify(r).slice(0, 300));
+  assert.equal(r.needs_confirm, true);
+  assert.ok(r.count >= 1, 'the count comes from the real ready list');
+  assert.match(r.header, /^This will change \d+ live eBay listings?$/);
+  assert.equal(srv.calls().filter(function (c) { return /^Revise/.test(c.call || ''); }).length, 0, 'nothing was sent');
+  assert.equal((await srv.reese('POST', '/api/condition-fix/apply', { all: true })).__status, 403, 'Reese cannot');
+});
+
+test('/api/ops/repair-photos?apply=1 is 409 with the count unless confirmed=1; the dry run stays open', async function (t) {
+  const srv = await startServer({ policies: true, seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const get = async function (q) {
+    const r = await fetch(srv.base + '/api/ops/repair-photos' + q, { headers: { 'X-Backup-Token': 'test-only-token' } });
+    const j = await r.json(); j.__status = r.status; return j;
+  };
+  const dry = await get('');
+  assert.equal(dry.__status, 200); assert.equal(dry.apply, false);
+  const apply = await get('?apply=1');
+  assert.equal(apply.__status, 409); assert.equal(apply.needs_confirm, true);
+  assert.match(apply.header, /^This will change \d+ live eBay listings?$/);
+  assert.equal(srv.calls().filter(function (c) { return /^Revise/.test(c.call || ''); }).length, 0);
+  const noTok = await fetch(srv.base + '/api/ops/repair-photos?apply=1');
+  assert.equal(noTok.status, 401);
+});
+
+test('shipping Update is refused (nothing sent) when the PAYMENT profile on eBay is not known; the confirm and the sender use the same payment id', async function (t) {
+  const srv = await startServer({ policies: true, seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  await srv.liveOn();
+  const rec = srv.record(3185); rec.ebay_item_id = '110000001185';
+  const sent = L.buildPayload(rec, { settings: {} }); sent.shipping_policy_id = '272423749015'; sent.shipping_policy_name = 'GA';   // return known, payment NOT
+  rec.l2 = { sent: { at: '2026-12-01T00:00:00Z', payload: sent } };
+  fs.writeFileSync(path.join(srv.dataDir, 'items', '3185', 'listing.json'), JSON.stringify(rec));
+  const q = await srv.kendall('POST', '/api/listings2/3185/update', { confirm: false });
+  assert.equal(q.__status, 409); assert.match(q.error, /payment policy .* not known/); assert.match(q.error, /Compare with eBay again/);
+  const yes = await srv.kendall('POST', '/api/listings2/3185/update', { confirm: true, fields: ['shipping'] });
+  assert.equal(yes.__status, 409);
+  assert.equal(srv.callsNamed('ReviseFixedPriceItem').length, 0);
+  // same payment id: the sender takes it from the payload the confirm was built with, and refuses when there is none
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /go\(payload\.payment_profile_id \|\| null\)/);
+  assert.ok(!/fetchEbayPolicies\(function\(pe, p2\)\{ go\(/.test(src), 'no second payment-policy source in the sender');
+});
+
+test('publish remembers the payment policy that went out; Send price records ONLY price and auto-accept into the baseline', async function (t) {
+  const srv = await startServer({ policies: true, seed: function (d) { F.seedDataDir(d, [3183]); } });
+  t.after(function () { srv.stop(); });
+  await srv.liveOn();
+  assert.equal((await srv.kendall('POST', '/api/listings2/3183/publish', {})).success, true);
+  let rec = srv.record(3183);
+  assert.ok(rec.l2.sent.payment_profile_id, 'the payment policy that went out is saved with the sent copy');
+  // the app's price moves; the saved copy also says the title was something else (a field Send price does not send)
+  rec.l2.sent.payload.title = 'OLD TITLE ON EBAY';
+  rec.listing.suggested_price = 321;
+  fs.writeFileSync(path.join(srv.dataDir, 'items', '3183', 'listing.json'), JSON.stringify(rec));
+  const r = await srv.kendall('POST', '/api/listings2/3183/send-price', {});
+  assert.equal(r.success, true, JSON.stringify(r));
+  rec = srv.record(3183);
+  assert.equal(rec.l2.sent.payload.price, 321);
+  assert.equal(rec.l2.sent.payload.title, 'OLD TITLE ON EBAY', 'a field Send price did not send keeps its old baseline value');
+  assert.ok(L.baselineOf(rec).p.payment_profile_id, 'and the baseline still knows the payment policy');
+});
+
+test('photo repair excludes protected SKUs by the shared check, including the bare 3099 / 3100 forms', function () {
+  assert.equal(ops.pictureRepairExcluded('3099'), true);
+  assert.equal(ops.pictureRepairExcluded('3100-B1'), true);
+  assert.equal(ops.pictureRepairExcluded('4000', { listing: { custom_sku: '3099-B1' } }), true);
+  assert.equal(ops.pictureRepairExcluded('4000'), false);
+});
+
+test('no code path writes back a stale whole settings object (the sync switch could be flipped back)', function () {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const writes = src.split('\n').filter(function (l) { return /writeSellerSettings\(/.test(l) && !/^function writeSellerSettings/.test(l); });
+  writes.forEach(function (l) { assert.ok(/readSellerSettings\(\)|\(st\)|\(latest\)/.test(l), 'writes a freshly read object: ' + l.trim()); });
 });

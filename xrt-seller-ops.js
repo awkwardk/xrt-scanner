@@ -1,4 +1,5 @@
 'use strict';
+var packageRevise = require('./xrt-package-revise');   // the one protected-SKU check (3099/3099-B1/3100/3100-B1)
 // Seller tools: best-offer auto-accept, stale stock, orders, markdown drafts,
 // payouts, promoted-listing suggestions, and a read-only multi-quantity
 // shipping check. No network here — callers pass in a client.
@@ -116,16 +117,11 @@ function liveSettingsChange(oldS, newS){
     syncOn: !oldS.auto_sync && newS.auto_sync
   };
 }
-/** 3099-B1 and 3100-B1 are never changed by any bulk path (same names the package revise and condition fix refuse). */
-function protectedItemSku(sku){
-  var s = String(sku == null ? '' : sku).trim().toUpperCase();
-  return s === '3099-B1' || s === '3100-B1' || s === '3099' || s === '3100';
-}
 function bestOfferPlan(items, settings){
   settings = normalizeSettings(settings);
   var unsupported = settings.unsupported_categories || [];
   return (items || []).filter(function(item){
-    if(protectedItemSku(item.sku)) return false;
+    if(packageRevise.isProtectedSku(item.sku)) return false;
     var cat = String(item.categoryId || '');
     if(cat && unsupported.indexOf(cat) >= 0) return false;
     return !!acceptPriceFor({ itemId: item.itemId, price: item.price, best_offer_accept_pct: item.best_offer_accept_pct, listing: { suggested_price: item.price } }, settings);
@@ -271,7 +267,7 @@ function markdownPlan(items, settings, now){
   var decide = [];
   var held = [];
   (items || []).forEach(function(item){
-    if(protectedItemSku(item.sku)) return;
+    if(packageRevise.isProtectedSku(item.sku)) return;
     var days = ageDays(item.startTime, now);
     var tier = tierForAge(days, settings.markdown_tiers);
     if(!tier) return;
@@ -1006,7 +1002,7 @@ function runBestOfferSync(items, settings, client, cb, onProgress){
     }
     var item = items[i++];
     var cat = String(item.categoryId || '');
-    if(protectedItemSku(item.sku)){
+    if(packageRevise.isProtectedSku(item.sku)){
       var prot = { itemId: item.itemId, kind: 'protected', reason: '3099-B1 and 3100-B1 are left alone' };
       skipped.push(prot);
       report(prot);
@@ -1324,7 +1320,7 @@ function settingsPageHtml(settings, role, run){
       + '<script>'
       + 'document.getElementById("addTier").onclick=function(){var d=document.createElement("div");d.style.cssText="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;";d.innerHTML="<input name=\\"start\\" style=\\"width:70px;padding:8px;\\"><input name=\\"end\\" placeholder=\\"open\\" style=\\"width:70px;padding:8px;\\"><input name=\\"pct\\" placeholder=\\"decide\\" style=\\"width:80px;padding:8px;\\"><button type=\\"button\\" data-remove=\\"new\\" style=\\"padding:8px 12px;\\">Remove</button>";document.getElementById("tiers").appendChild(d);};'
       + 'document.getElementById("tiers").onclick=function(ev){var btn=ev.target;while(btn&&btn!==this&&(!btn.getAttribute||btn.getAttribute("data-remove")==null))btn=btn.parentNode;if(!btn||btn===this)return;var row=btn.parentNode;if(row&&row.parentNode)row.parentNode.removeChild(row);};'
-      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,supplies_per_order:f.supplies_per_order.value,auto_sync:f.auto_sync.checked,markdown_tiers:tiers,item_overrides:overs};var m0=document.getElementById("settingsMsg");m0.style.color="#555";m0.textContent="Counting the live listings this changes...";fetch("/api/best-offer/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(pv){var m=document.getElementById("settingsMsg");if(!pv.success){m.style.color="#c62828";m.textContent=pv.error||"Could not count the live listings. Nothing was saved or sent.";return;}if(pv.needs_confirm){if(!confirm(pv.header+"\\n\\n"+pv.why+" Save the settings?")){m.style.color="#555";m.textContent="Nothing was saved or sent.";return;}body.confirmed=true;}return fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?(pv.needs_confirm?"Saved. Active listings are being updated.":"Saved."):(d.error||"Could not save");});}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
+      + 'document.getElementById("settingsForm").onsubmit=function(ev){ev.preventDefault();var f=ev.target;var tiers=[];var rows=document.getElementById("tiers").children;for(var i=0;i<rows.length;i++){var ins=rows[i].querySelectorAll("input");if(!ins.length)continue;var pct=ins[2].value.trim();tiers.push({start_day:ins[0].value,end_day:ins[1].value,percent_off:pct===""?null:pct,action:pct===""?"decide":"markdown"});}var overs={};f.overrides.value.split(/\\n/).forEach(function(line){var b=line.trim().split(/\\s+/);if(b[0]&&b[1])overs[b[0]]=b[1];});var body={best_offer_accept_pct:f.best_offer_accept_pct.value,floor_pct:f.floor_pct.value,min_threshold:f.min_threshold.value,photo_keep_days:f.photo_keep_days.value,snapshot_keep_days:f.snapshot_keep_days.value,supplies_per_order:f.supplies_per_order.value,auto_sync:f.auto_sync.checked,markdown_tiers:tiers,item_overrides:overs};var m0=document.getElementById("settingsMsg");m0.style.color="#555";m0.textContent="Counting the live listings this changes...";fetch("/api/best-offer/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(pv){var m=document.getElementById("settingsMsg");if(!pv.success){m.style.color="#c62828";m.textContent=pv.error||"Could not count the live listings. Nothing was saved or sent.";return;}if(pv.needs_confirm){if(!confirm(pv.header+"\\n\\n"+pv.why+" Save the settings?")){m.style.color="#555";m.textContent="Nothing was saved or sent.";return;}body.confirmed=true;}return fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){m.style.color=d.success?"#1b5e20":"#c62828";m.textContent=d.success?("Saved."+(pv.offer?" Active listings are being updated.":"")+(pv.syncOn?" Automatic sync starts at the next scheduled run.":"")):(d.error||"Could not save");});}).catch(function(){document.getElementById("settingsMsg").textContent="Network error";});};'
       + '</script>';
   var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Supplies estimate: $' + moneyText(s.supplies_per_order) + ' per order</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
@@ -1568,7 +1564,6 @@ module.exports = {
   pullActiveListings: pullActiveListings,
   runBestOfferSync: runBestOfferSync,
   liveCountHeader: liveCountHeader,
-  protectedItemSku: protectedItemSku,
   bestOfferPlan: bestOfferPlan,
   liveSettingsChange: liveSettingsChange,
   syncAutoAccept: syncAutoAccept,
@@ -1655,7 +1650,7 @@ module.exports = {
 
 function pictureRepairExcluded(sku, rec){
   var names = [String(sku || ''), String(rec && rec.sku || ''), String(rec && rec.listing && rec.listing.custom_sku || '')];
-  return names.indexOf('3099-B1') >= 0 || names.indexOf('3100-B1') >= 0;
+  return names.some(function(n){ return n && packageRevise.isProtectedSku(n); });   // the shared check: 3099, 3099-B1, 3100, 3100-B1
 }
 function photoRepairSkuList(records, now){
   var ids = [];

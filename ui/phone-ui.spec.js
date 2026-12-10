@@ -122,6 +122,7 @@ async function applyResult(page, el, result) {
   return response;
 }
 async function tap(page, control, step) {
+  if (step.check) await page.locator(step.check).check();
   if (step.fill) {
     for (let i = 0; i < step.fill.length; i++) {
       await page.locator(step.fill[i].selector).fill(pin(step.fill[i].value));

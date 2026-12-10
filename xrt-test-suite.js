@@ -2518,10 +2518,15 @@ section('SELLER OPS — server timers do not crash');
   process.env.DATA_DIR = dir;
   process.env.PORT = '0';
   var calls = [];
+  var revises = [];
+  var onRevise = null;
   var origRequest = https.request;
   https.request = function(options, cb){
     var urlPath = options.path || '';
     calls.push(urlPath);
+    var hdrs = options.headers || {};
+    var callName = hdrs['X-EBAY-API-CALL-NAME'] || hdrs['x-ebay-api-call-name'] || '';
+    if(/^Revise/.test(callName)){ revises.push(callName); if(onRevise) onRevise(); }
     var res = new (require('events').EventEmitter)();
     res.statusCode = 200;
     res.headers = { location: 'https://api.ebay.com/sell/marketing/v1/item_price_markdown/PROMO1' };
@@ -2533,25 +2538,48 @@ section('SELLER OPS — server timers do not crash');
   };
   var crashed = null;
   var saved = false;
-  var offCalls = -1, onCalls = -1, offLogged = false;
+  var retryRevises = -1, raceFlag = null;
+  var offReads = false, offRevises = -1, offLogged = false, offCache = null, offDrafts = false, onRevises = -1;
+  var activeFile = path.join(dir, 'active-listings.json');
   try {
     var app = require('./server');
+    // a price that changed since the last read (90 -> 100), so the auto-accept step has something to do
+    fs.writeFileSync(activeFile, JSON.stringify({ at: 'x', items: [{ itemId: '1001', price: 90 }] }));
     var logged = []; var origLog = console.log; console.log = function(){ logged.push(Array.prototype.join.call(arguments, ' ')); };
-    app.weeklySellerOps();            // switch is OFF by default: not one call
+    app.weeklySellerOps();            // switch is OFF by default: reads and drafts run, no revise
     console.log = origLog;
-    offCalls = calls.length; offLogged = logged.some(function(l){ return l.indexOf('weekly: skipped, switch off') >= 0; });
+    offReads = calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; });
+    offRevises = revises.length;
+    offLogged = logged.some(function(l){ return l.indexOf('auto-accept revise skipped, switch off') >= 0; });
+    try { offCache = JSON.parse(fs.readFileSync(activeFile, 'utf8')); } catch(e){}
+    offDrafts = fs.existsSync(path.join(dir, 'markdown-drafts.json'));
+    // the deferred-offer retry runs with the switch OFF (it only finishes changes that were already confirmed)
+    var before = revises.length;
+    fs.writeFileSync(path.join(dir, 'offer-run.json'), JSON.stringify({ state: 'finished', waiting: [{ itemId: '1001', kind: 'sale', retryAfter: '2020-01-01T00:00:00.000Z' }] }));
+    app.retryDeferredOffers();
+    retryRevises = revises.length - before;
     fs.writeFileSync(path.join(dir, 'seller-settings.json'), JSON.stringify({ auto_sync: true }));
-    app.weeklySellerOps();            // switch ON: it reads eBay
-    onCalls = calls.length;
+    fs.writeFileSync(activeFile, JSON.stringify({ at: 'x', items: [{ itemId: '1001', price: 90 }] }));
+    app.weeklySellerOps();            // switch ON: the revise step runs too
+    onRevises = revises.length;
     app.applyAutoAcceptAll(function(err){ saved = !err; });
+    // the race: Kendall turns the switch OFF while an auto-accept run is in flight. The run must not write the old value back.
+    fs.writeFileSync(path.join(dir, 'seller-settings.json'), JSON.stringify({ auto_sync: true }));
+    onRevise = function(){ fs.writeFileSync(path.join(dir, 'seller-settings.json'), JSON.stringify({ auto_sync: false, best_offer_accept_pct: 66 })); onRevise = null; };
+    app.applyAutoAcceptAll(function(){});
+    onRevise = null;
+    try { raceFlag = JSON.parse(fs.readFileSync(path.join(dir, 'seller-settings.json'), 'utf8')); } catch(e){}
   } catch(err){
     crashed = err;
   } finally {
     https.request = origRequest;
   }
   test('weekly job and Settings save run against fake eBay', !crashed && saved && calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; }) && fs.existsSync(path.join(dir, 'offer-run.json')));
-  test('(round 4c) automatic sync switch OFF: the weekly run makes zero eBay calls and logs "skipped, switch off"', offCalls === 0 && offLogged);
-  test('(round 4c) automatic sync switch ON: the weekly run reads eBay', onCalls > 0);
+  // changed on purpose (round 4d): the switch used to stop the whole weekly run; now it only stops the step that changes listings
+  test('(round 4d) sync switch OFF: active listings are still read and refreshed, markdown drafts still built, ZERO revise calls, and it logs "skipped, switch off"', offReads && offRevises === 0 && offLogged && offCache && offCache.items && offCache.items[0].price === 100 && offDrafts);
+  test('(round 4d) the deferred-offer retry runs with the switch OFF', retryRevises > 0);
+  test('(round 4d) a settings Save made while an auto-accept run is in flight is not undone by the run (switch and percent stay as saved)', raceFlag && raceFlag.auto_sync === false && raceFlag.best_offer_accept_pct === 66);
+  test('(round 4d) sync switch ON: the auto-accept revise step runs', onRevises > 0);
   if(crashed) console.log('    crash: ' + crashed.message);
 })();
 

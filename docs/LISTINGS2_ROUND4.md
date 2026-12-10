@@ -51,3 +51,13 @@ Existing tests changed on purpose (their old expectations were the removed behav
 - Settings Save only reads eBay and asks for the count when the auto-accept percent, an item override, or the automatic sync switch (turning it on) changed. Other settings save with no eBay call.
 - **Automatic auto-accept sync** (Settings, admin, default OFF). Off: the 6-hourly and startup `weeklySellerOps` and the 15-minute deferred-offer retry make no eBay calls and log "skipped, switch off". Note `weeklySellerOps` also refreshed markdown drafts and the promoted report, so those pause while it is off. Turning it on needs the N confirm. Manual price changes and Update on eBay still send auto-accept as before.
 - Bug hunt fixes: 3099-B1/3100-B1 are now skipped by the auto-accept sync/plan, markdown plan/confirm/approve and `schedulePriceRevise`, and refused by the old publish (`createEbayListing`); unhandled rejections on the Settings, Markdown and /listings2 Update/Compare scripts; Cancel messages on the markdown and photo pages.
+
+## Round 4d (same PR)
+
+- `GET /api/ops/repair-photos?apply=1` is 409 with the count unless `confirmed=1`. Dry runs stay open.
+- The "Automatic auto-accept sync" switch now only stops the revise step of `weeklySellerOps` (logs "auto-accept revise skipped, switch off"). The active-listings refresh, the weekly markdown drafts and the promoted report always run. The 15-minute deferred-offer retry always runs (it only finishes changes already confirmed). Prices that change while the switch is off are not re-sent when it is turned on, because the refresh consumes them.
+- `applyAutoAcceptAll`, `schedulePriceRevise` and the old publish re-read settings before writing and change only the unsupported-categories key, so they cannot undo a Settings Save.
+- Settings messages: switch only on -> "Saved. Automatic sync starts at the next scheduled run."; confirm header "This can change N live eBay listings on each automatic run".
+- Payment policy: the confirm and the sender use the same id (`payload.payment_profile_id`, from `readEbayPolicies`). The id that actually went out at publish is saved with the sent copy. A shipping Update is refused with "Compare with eBay again" when the baseline lacks the return or the payment profile.
+- Protected SKUs: the copied `protectedItemSku` is gone; bulk paths use `packageRevise.isProtectedSku` / `l2Protected`; photo repair's own exact-match copy now uses the same check.
+- Send price now records only price and auto-accept in the baseline (it used to record the whole payload).

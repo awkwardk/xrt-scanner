@@ -128,6 +128,7 @@ function reply(opts, body) {
     }
     if (call === 'GetItem') {
       const gid = tagOf(text, 'ItemID');
+      if (!LIVE[gid] && c.getitem_xml && c.getitem_xml[gid]) return { status: 200, headers: {}, body: xmlResp('Success', c.getitem_xml[gid]) };
       if (!LIVE[gid]) return { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '17', short: 'Item not found.', long: 'The item cannot be found.' })) };
       return { status: 200, headers: {}, body: xmlResp('Success', liveItemXml(gid, LIVE[gid])) };
     }

@@ -51,6 +51,16 @@
       ]
     },
     {
+      "id": "settings-save-sync-on",
+      "page": "/settings",
+      "name": "Turn the automatic auto-accept sync on",
+      "prepare": { "routes": [{ "url": "**/api/best-offer/preview", "method": "POST", "json": { "success": true, "needs_confirm": true, "offer": false, "syncOn": true, "count": 4, "header": "This can change 4 live eBay listings on each automatic run", "why": "The automatic sync runs every 6 hours." } }] },
+      "acceptConfirm": "This can change 4 live eBay listings on each automatic run",
+      "steps": [
+        { "check": "#settingsForm input[name='auto_sync']", "selector": "#settingsForm button[type='submit']", "result": { "kind": "text", "selector": "#settingsMsg", "contains": "Saved. Automatic sync starts at the next scheduled run.", "request": { "url": "/api/settings", "method": "POST" }, "json": { "success": true } } }
+      ]
+    },
+    {
       "id": "settings-check-listing-photos",
       "page": "/settings",
       "selector": "#photoRepair #photoCheckBtn",

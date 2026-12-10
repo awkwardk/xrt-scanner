@@ -262,6 +262,36 @@ test('live listing: edits stay in the app, the card says "changed in app, not on
   await ctx.close();
 });
 
+test('network failure on Update on eBay: the sheet says so (nothing stuck on "Sending..."), and no revise was sent', async ({ browser }) => {
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage();
+  const errs = [];
+  page.on('pageerror', function (e) { errs.push(String(e)); });
+  await page.goto('/listings2');
+  const c = card(page, 9102);
+  await c.locator('[data-edit="price"]').click();
+  await page.locator('#f1').fill('281');
+  await page.locator('#ok').click();
+  await expect(c.getByRole('button', { name: 'Update on eBay' })).toBeVisible();
+  const before = revises().length;
+  // the question itself cannot reach the server
+  await page.route('**/api/listings2/9102/update', function (route) { route.abort(); });
+  await c.getByRole('button', { name: 'Update on eBay' }).click();
+  await expect(page.locator('#updmsg')).toContainText('Could not reach the server. Nothing was sent.');
+  await page.locator('#cancel').click();
+  // the Yes cannot get an answer: say so, tell him to Compare first
+  await page.unroute('**/api/listings2/9102/update');
+  await page.route('**/api/listings2/9102/update', function (route) {
+    if (JSON.parse(route.request().postData() || '{}').confirm === true) route.abort(); else route.continue();
+  });
+  await c.getByRole('button', { name: 'Update on eBay' }).click();
+  await page.getByRole('button', { name: 'Yes, change the live listing' }).click();
+  await expect(page.locator('#updmsg')).toContainText('cannot say whether eBay took the change');
+  expect(revises().length).toBe(before);
+  expect(errs).toEqual([]);
+  await ctx.close();
+});
+
 test('one-tap Use n: a confirmation on a listed item, none on an unlisted one; Live issues chip and cards', async ({ browser }) => {
   const ctx = await login(browser, '1111');
   const page = await ctx.newPage();
