@@ -1,0 +1,136 @@
+{
+  "success": true,
+  "sku": 3183,
+  "listing": {
+    "title": "Lot of 5 Dell WD19TB Thunderbolt USB-C Docking Stations with Cables",
+    "condition_box": "Used condition. Tested and working. Features normal cosmetic scuffs from prior office use. Includes five docking stations with attached Thunderbolt cables; AC power adapters are not included. I have 2 lots available currently.",
+    "description_html": "<h3>Overview</h3><p>This listing is for a lot of five Dell WD19TB Thunderbolt USB-C docking stations designed to expand connectivity for compatible laptops and workstations. These units provide robust port expansion for multi-display setups and peripheral integration.</p><p>I have 2 lots available currently.</p><h3>What's Included</h3><ul><li>Five (5) Dell WD19TB docking stations</li><li>Five (5) attached Thunderbolt cables</li></ul><h3>Condition</h3><p>Good used condition with minor scuffs and surface wear from normal office use. The chassis plastics are intact and clean.</p><h3>Testing Notes</h3><p>Tested and confirmed fully functional. Power adapters and power cables are not included.</p><h3>Specifications</h3><ul><li>Brand: Dell</li><li>Model: WD19TB</li><li>Type: Docking Station</li><li>Ports: Thunderbolt 3 (USB-C), DisplayPort, HDMI, USB-A 3.1, Ethernet (RJ-45), Audio Out</li><li>Color: Black</li></ul>",
+    "item_specifics": {
+      "Brand": "Dell",
+      "Model": "WD19TB",
+      "Type": "Docking Station",
+      "Compatible Brand": "For Dell, Universal",
+      "Color": "Black",
+      "Ports": "DisplayPort, Ethernet (RJ-45), HDMI, USB 3.0, USB-C, Thunderbolt 3"
+    },
+    "condition_id": 3000,
+    "parts_repair": false,
+    "custom_sku": "3183-G5",
+    "avg_sold_price": 133,
+    "price_low": 133,
+    "price_high": 133,
+    "suggested_price": 99.99,
+    "accept_price": 106.4,
+    "decline_price": 79.8,
+    "shipping_policy": "FedEx 6lbs or more",
+    "shipping_profile_id": "272434338015",
+    "listed_weight": 10,
+    "listed_weight_unit": "lbs",
+    "box_dimensions": "12x10x14",
+    "polymailer": false,
+    "package_length": 12,
+    "package_width": 10,
+    "package_height": 14,
+    "selected_box": "12x10x14 (from 15x12x10)",
+    "box_pick_path": "stock",
+    "box_pick_label": "saved box 15x12x10",
+    "shipping_weight": 160,
+    "package_dimensions": "12x10x14",
+    "category_id": 3709,
+    "primary_category_id": 3709,
+    "is_lot": true,
+    "lot_quantity": 5,
+    "quantity": 1,
+    "unit_median_price": 30,
+    "lot_comp_median": 140,
+    "price_basis": "no_solds",
+    "price_note": "No sold comps in the last 90 days and no comparable new listing. Low confidence — check this price before listing.",
+    "grade": "B",
+    "sold_comps": [],
+    "new_comps": [],
+    "price_confidence": "override",
+    "comp_ceiling": null,
+    "ai_suggested_price": 133,
+    "ai_snapshot": {
+      "at": "2026-12-09T15:03:16.571Z",
+      "suggested_price": 133,
+      "avg_sold_price": 133,
+      "price_low": 133,
+      "price_high": 133,
+      "unit_median_price": 30,
+      "lot_comp_median": 140,
+      "price_note": "No sold comps in the last 90 days and no comparable new listing. Low confidence — check this price before listing.",
+      "is_lot": true,
+      "lot_quantity": 5,
+      "quantity": 1,
+      "grade": "B",
+      "category_id": 3709,
+      "category_name": "Laptop Docking Stations",
+      "includes": "",
+      "missing": [],
+      "title": "Lot of 5 Dell WD19TB Thunderbolt USB-C Docking Stations with Cables",
+      "condition_box": "Used condition. Tested and working. Features normal cosmetic scuffs from prior office use. Includes five docking stations with attached Thunderbolt cables; AC power adapters are not included.",
+      "description_html": "<h3>Overview</h3><p>This listing is for a lot of five Dell WD19TB Thunderbolt USB-C docking stations designed to expand connectivity for compatible laptops and workstations. These units provide robust port expansion for multi-display setups and peripheral integration.</p><h3>What's Included</h3><ul><li>Five (5) Dell WD19TB docking stations</li><li>Five (5) attached Thunderbolt cables</li></ul><h3>Condition</h3><p>Good used condition with minor scuffs and surface wear from normal office use. The chassis plastics are intact and clean.</p><h3>Testing Notes</h3><p>Tested and confirmed fully functional. Power adapters and power cables are not included.</p><h3>Specifications</h3><ul><li>Brand: Dell</li><li>Model: WD19TB</li><li>Type: Docking Station</li><li>Ports: Thunderbolt 3 (USB-C), DisplayPort, HDMI, USB-A 3.1, Ethernet (RJ-45), Audio Out</li><li>Color: Black</li></ul>",
+      "item_specifics": {
+        "Brand": "Dell",
+        "Model": "WD19TB",
+        "Type": "Docking Station",
+        "Compatible Brand": "For Dell, Universal",
+        "Color": "Black",
+        "Ports": "DisplayPort, Ethernet (RJ-45), HDMI, USB 3.0, USB-C, Thunderbolt 3"
+      }
+    },
+    "price_rule": {
+      "label": "rule applied: no change",
+      "ratio": 1,
+      "n": 86,
+      "bucket": "everything / all / lot any",
+      "base": 133,
+      "source": "initial",
+      "at": "2026-12-09T15:03:16.572Z"
+    },
+    "audit": {
+      "verdict": "warn",
+      "suggested_price": 133,
+      "reasons": [
+        "Price is lower than recent avg/comp and seller notes mention no power adapters included"
+      ],
+      "fingerprint": "99.99||Lot of 5 Dell WD19TB Thunderbolt USB-C Docking Stations with Cables||880:<h3>Overview</h3><p>This listing is for a lot of five Dell WD19TB Thunderbolt USB-C docking stations designed to expand connectivity for compatible laptops and workstations. These units provide robust port expansion for multi-display setups||B||1||1||5||3709||Brand=Dell|Color=Black|Compatible Brand=For Dell, Universal|Model=WD19TB|Ports=DisplayPort, Ethernet (RJ-45), HDMI, USB 3.0, USB-C, Thunderbolt 3|Type=Docking Station||No sold comps in the last 90 days and no comparable new listing. Low confidence — check this price before listing.",
+      "at": "2026-12-09T16:21:15.403Z"
+    },
+    "price_history": [
+      {
+        "at": "2026-12-09T16:21:13.730Z",
+        "from": 133,
+        "to": 99.99,
+        "by": "kendall"
+      }
+    ],
+    "price_is_fallback": false,
+    "price_override": {
+      "price": 99.99,
+      "reason": "",
+      "at": "2026-12-09T16:21:13.730Z"
+    },
+    "edit_history": [
+      {
+        "at": "2026-12-09T16:30:02.806Z",
+        "field": "condition_box",
+        "from": "Used condition. Tested and working. Features normal cosmetic scuffs from prior office use. Includes five docking stations with attached Thunderbolt cables; AC power adapters are not included.",
+        "to": "Used condition. Tested and working. Features normal cosmetic scuffs from prior office use. Includes five docking stations with attached Thunderbolt cables; AC power adapters are not included. I have 2 lots available currently.",
+        "by": "operator"
+      },
+      {
+        "at": "2026-12-09T16:30:23.160Z",
+        "field": "description_html",
+        "from": "<h3>Overview</h3><p>This listing is for a lot of five Dell WD19TB Thunderbolt USB-C docking stations designed to expand connectivity for compatible laptops and workstations. These units provide robust port expansion for multi-display setups and peripheral integration.</p><h3>What's Included</h3><ul><li>Five (5) Dell WD19TB docking stations</li><li>Five (5) attached Thunderbolt cables</li></ul><h3>Condition</h3><p>Good used condition with minor scuffs and surface wear from normal office use. The ",
+        "to": "<h3>Overview</h3><p>This listing is for a lot of five Dell WD19TB Thunderbolt USB-C docking stations designed to expand connectivity for compatible laptops and workstations. These units provide robust port expansion for multi-display setups and peripheral integration.</p><p>I have 2 lots available currently.</p><h3>What's Included</h3><ul><li>Five (5) Dell WD19TB docking stations</li><li>Five (5) attached Thunderbolt cables</li></ul><h3>Condition</h3><p>Good used condition with minor scuffs and ",
+        "by": "operator"
+      }
+    ]
+  },
+  "gemini": null,
+  "sonnet": null,
+  "listed_pipeline": null,
+  "dual_pipeline": false
+}

@@ -1,0 +1,209 @@
+{
+  "success": true,
+  "sku": 3185,
+  "listing": {
+    "title": "Cisco Catalyst WS-C2960CX-8PC-L 8-Port PoE+ Managed Gigabit Switch",
+    "condition_box": "Used condition. Powers on successfully with status lights illuminated, showing minor scuffs and wear from previous use. Includes the switch unit only as shown.",
+    "description_html": "<h3>Overview</h3>\n<p>The Cisco Catalyst 2960-CX Series WS-C2960CX-8PC-L is a compact managed Gigabit Ethernet switch with 8 PoE+ ports.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Cisco WS-C2960CX-8PC-L switch unit.</li>\n</ul>\n<h3>Condition</h3>\n<p>Used condition with minor scuffs and surface wear on the chassis.</p>\n<h3>Testing Notes</h3>\n<p>Power tested only. The unit powers on and the status and system LEDs light. No further testing was performed.</p>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Cisco.</li>\n<li>Model: WS-C2960CX-8PC-L.</li>\n<li>Product Line: Catalyst 2960-CX.</li>\n<li>Ports: 8 x 10/100/1000 Ethernet PoE+ ports, 2 x 1G copper uplink ports, 2 x 1G SFP slots.</li>\n<li>Form Factor: Compact / Rack Mountable.</li>\n<li>Management: Fully Managed.</li>\n</ul>\n<p>Please see pictures for condition and what's included. Only the items shown are included.</p>",
+    "item_specifics": {
+      "Brand": "Cisco",
+      "Model": "WS-C2960CX-8PC-L",
+      "Type": "Ethernet Switch",
+      "Number of LAN Ports": "8"
+    },
+    "condition_id": 3000,
+    "parts_repair": false,
+    "custom_sku": "3185-G2",
+    "avg_sold_price": 17.09,
+    "price_low": 17.09,
+    "price_high": 17.09,
+    "suggested_price": 74.99,
+    "accept_price": 13.67,
+    "decline_price": 10.25,
+    "shipping_policy": "GA 6lbs or less",
+    "shipping_profile_id": "272423749015",
+    "listed_weight": 5,
+    "listed_weight_unit": "lbs",
+    "box_dimensions": "15x12x4",
+    "polymailer": false,
+    "package_length": 15,
+    "package_width": 12,
+    "package_height": 4,
+    "selected_box": "15x12x4 (from 15x12x10)",
+    "box_pick_path": "stock",
+    "box_pick_label": "Item 11x10x2 + 2in padding -> box 15x12x4 (cut from 15x12x10 stock)",
+    "shipping_weight": 89.5,
+    "package_dimensions": "15x12x4",
+    "category_id": 51268,
+    "primary_category_id": 51268,
+    "is_lot": false,
+    "lot_quantity": 1,
+    "quantity": 1,
+    "unit_median_price": 110,
+    "lot_comp_median": 0,
+    "grade": "B",
+    "sold_comps": [],
+    "new_comps": [
+      {
+        "title": "AC Power Cord For Cisco Catalyst WS-C2960CX-8PC-L 8 Port PoE Ethernet Switch",
+        "url": "https://www.ebay.com/itm/377230349731?_skw=Cisco+WS-C2960CX-8PC-L&hash=item57d4ae55a3:g:sfUAAeSw~qpqGUFu",
+        "item_id": "v1|377230349731|0",
+        "sold_date": "",
+        "price": 17.09,
+        "shipping": 0,
+        "total": 17.09,
+        "condition": "New",
+        "family": "new"
+      },
+      {
+        "title": "AC Power Cord For Cisco Catalyst WS-C2960CX-8PC-L 8 Port PoE Ethernet Switch",
+        "url": "https://www.ebay.com/itm/197932854546?_skw=Cisco+WS-C2960CX-8PC-L&hash=item2e15b7ad12:g:qmUAAeSwTklpNkN2",
+        "item_id": "v1|197932854546|0",
+        "sold_date": "",
+        "price": 15.99,
+        "shipping": 4.98,
+        "total": 20.97,
+        "condition": "New",
+        "family": "new"
+      },
+      {
+        "title": "AC Power Cord For Cisco Catalyst WS-C2960CX-8PC-L 8 Port PoE Ethernet Switch",
+        "url": "https://www.ebay.com/itm/227563390911?_skw=Cisco+WS-C2960CX-8PC-L&hash=item34fbd5c7bf:g:cr8AAeSw-~dqzH4~",
+        "item_id": "v1|227563390911|0",
+        "sold_date": "",
+        "price": 20.98,
+        "shipping": 0,
+        "total": 20.98,
+        "condition": "New",
+        "family": "new"
+      },
+      {
+        "title": "AC Power Cord For Cisco Catalyst WS-C2960CX-8PC-L 8 Port PoE Ethernet Switch",
+        "url": "https://www.ebay.com/itm/397189167993?_skw=Cisco+WS-C2960CX-8PC-L&hash=item5c7a51bb79:g:X5QAAeSwixlo-tUA",
+        "item_id": "v1|397189167993|0",
+        "sold_date": "",
+        "price": 14.99,
+        "shipping": 5.99,
+        "total": 20.98,
+        "condition": "New",
+        "family": "new"
+      },
+      {
+        "title": "1set NEW mounting bracket RCKMNT-19-CMPCT= FOR CISCO WS-C2960CX-8PC-L",
+        "url": "https://www.ebay.com/itm/204351790685?_skw=Cisco+WS-C2960CX-8PC-L&hash=item2f9450de5d:g:40EAAOSwkMJkdAMW",
+        "item_id": "v1|204351790685|0",
+        "sold_date": "",
+        "price": 49.17,
+        "shipping": 0,
+        "total": 49.17,
+        "condition": "New",
+        "family": "new"
+      }
+    ],
+    "price_confidence": "override",
+    "price_basis": "no_solds_new_ceiling",
+    "comps_reason": "sold_lookup_blocked",
+    "comp_ceiling": 17.09,
+    "price_note": "Sold lookup blocked. Lowest comparable new listing is $17.09 with shipping. Lowest current used asking price is $53.95 with shipping. Suggested price is not above that current ask. This is not the same as no sales. Low confidence — check this price before listing.",
+    "price_is_fallback": false,
+    "ai_suggested_price": 17.09,
+    "ai_snapshot": {
+      "at": "2026-12-09T19:48:32.515Z",
+      "suggested_price": 17.09,
+      "avg_sold_price": 17.09,
+      "price_low": 17.09,
+      "price_high": 17.09,
+      "unit_median_price": 110,
+      "lot_comp_median": null,
+      "price_note": "Sold lookup blocked. Lowest comparable new listing is $17.09 with shipping. Lowest current used asking price is $53.95 with shipping. Suggested price is not above that current ask. This is not the same as no sales. Low confidence — check this price before listing.",
+      "is_lot": false,
+      "lot_quantity": 1,
+      "quantity": 1,
+      "grade": "B",
+      "category_id": 51268,
+      "category_name": "Network Switches",
+      "includes": "",
+      "missing": [],
+      "title": "Cisco Catalyst WS-C2960CX-8PC-L 8-Port PoE+ Managed Gigabit Switch",
+      "condition_box": "Used condition. Powers on successfully with status lights illuminated, showing minor scuffs and wear from previous use. Includes the switch unit only as shown.",
+      "description_html": "<h3>Overview</h3>\n<p>The Cisco Catalyst 2960-CX Series WS-C2960CX-8PC-L is a compact, managed Gigabit Ethernet switch designed for enterprise deployments requiring reliable routing and power over Ethernet capabilities.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Cisco WS-C2960CX-8PC-L switch unit</li>\n</ul>\n<h3>Condition</h3>\n<p>Cosmetically in used condition with minor scuffs and surface wear visible across the chassis. The exterior housing shows light handling marks consistent with standard office or rack deployment.</p>\n<h3>Testing Notes</h3>\n<p>Power tested only. The unit successfully powers on with status and system LEDs illuminating as expected. No further functional testing was performed.</p>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Cisco</li>\n<li>Model: WS-C2960CX-8PC-L</li>\n<li>Product Line: Catalyst 2960-CX</li>\n<li>Ports: 8 x 10/100/1000 Ethernet PoE+ ports, 2 x 1G copper uplink ports, 2 x 1G SFP slots</li>\n<li>Form Factor: Compact / Rack Mountable</li>\n<li>Management: Fully Managed</li>\n</ul>\n<p>Please see pictures for condition and what's included. Only the items shown are included.</p>",
+      "item_specifics": {
+        "Brand": "Cisco",
+        "Model": "WS-C2960CX-8PC-L",
+        "Type": "Ethernet Switch",
+        "Number of LAN Ports": "8"
+      }
+    },
+    "price_rule": {
+      "label": "rule applied: no change",
+      "ratio": 1,
+      "n": 87,
+      "bucket": "everything / all / lot any",
+      "base": 17.09,
+      "source": "initial",
+      "at": "2026-12-09T19:48:32.516Z"
+    },
+    "audit": {
+      "verdict": "warn",
+      "suggested_price": 17.09,
+      "reasons": [
+        "Price based on lowest new listing due to blocked sold data; power tested only condition"
+      ],
+      "fingerprint": "17.09||Cisco Catalyst WS-C2960CX-8PC-L 8-Port PoE+ Managed Gigabit Switch||1109:<h3>Overview</h3>\n<p>The Cisco Catalyst 2960-CX Series WS-C2960CX-8PC-L is a compact, managed Gigabit Ethernet switch designed for enterprise deployments requiring reliable routing and power over Ethernet capabilities.</p>\n<h3>What's Includ||B||1||0||1||51268||Brand=Cisco|Model=WS-C2960CX-8PC-L|Number of LAN Ports=8|Type=Ethernet Switch||Sold lookup blocked. Lowest comparable new listing is $17.09 with shipping. Lowest current used asking price is $53.95 with shipping. Suggested price is not above that current ask. This is not the same as no sales. Low confidence — check this price before listing.",
+      "at": "2026-12-09T19:48:33.375Z"
+    },
+    "price_history": [
+      {
+        "at": "2026-12-10T06:10:15.648Z",
+        "from": 17.09,
+        "to": 110,
+        "by": "kendall"
+      },
+      {
+        "at": "2026-12-10T06:33:53.601Z",
+        "from": 110,
+        "to": 74.99,
+        "by": "kendall"
+      }
+    ],
+    "price_override": {
+      "price": 74.99,
+      "reason": "",
+      "at": "2026-12-10T06:33:53.601Z"
+    },
+    "edit_history": [
+      {
+        "at": "2026-12-10T06:10:15.648Z",
+        "field": "condition_box",
+        "from": "Used condition. Powers on successfully with status lights illuminated, showing minor scuffs and wear from previous use. Includes the switch unit only as shown.",
+        "to": "Used condition. Powers on successfully with status lights illuminated, showing minor scuffs and wear from previous use. A small white inventory sticker is on the front panel. Includes the switch unit only as shown.",
+        "by": "operator"
+      },
+      {
+        "at": "2026-12-10T06:10:15.648Z",
+        "field": "description_html",
+        "from": "<h3>Overview</h3>\n<p>The Cisco Catalyst 2960-CX Series WS-C2960CX-8PC-L is a compact, managed Gigabit Ethernet switch designed for enterprise deployments requiring reliable routing and power over Ethernet capabilities.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Cisco WS-C2960CX-8PC-L switch unit</li>\n</ul>\n<h3>Condition</h3>\n<p>Cosmetically in used condition with minor scuffs and surface wear visible across the chassis. The exterior housing shows light handling marks consistent with standard office o",
+        "to": "<h3>Overview</h3>\n<p>The Cisco Catalyst 2960-CX Series WS-C2960CX-8PC-L is a compact managed Gigabit Ethernet switch with 8 PoE+ ports.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Cisco WS-C2960CX-8PC-L switch unit</li>\n</ul>\n<h3>Condition</h3>\n<p>Used condition with minor scuffs and surface wear on the chassis. A small white inventory sticker is on the front panel.</p>\n<h3>Testing Notes</h3>\n<p>Power tested only. The unit powers on and the status and system LEDs light. No further testing was performe",
+        "by": "operator"
+      },
+      {
+        "at": "2026-12-10T06:33:53.602Z",
+        "field": "condition_box",
+        "from": "Used condition. Powers on successfully with status lights illuminated, showing minor scuffs and wear from previous use. A small white inventory sticker is on the front panel. Includes the switch unit only as shown.",
+        "to": "Used condition. Powers on successfully with status lights illuminated, showing minor scuffs and wear from previous use. Includes the switch unit only as shown.",
+        "by": "operator"
+      },
+      {
+        "at": "2026-12-10T06:33:53.602Z",
+        "field": "description_html",
+        "from": "<h3>Overview</h3>\n<p>The Cisco Catalyst 2960-CX Series WS-C2960CX-8PC-L is a compact managed Gigabit Ethernet switch with 8 PoE+ ports.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Cisco WS-C2960CX-8PC-L switch unit</li>\n</ul>\n<h3>Condition</h3>\n<p>Used condition with minor scuffs and surface wear on the chassis. A small white inventory sticker is on the front panel.</p>\n<h3>Testing Notes</h3>\n<p>Power tested only. The unit powers on and the status and system LEDs light. No further testing was performe",
+        "to": "<h3>Overview</h3>\n<p>The Cisco Catalyst 2960-CX Series WS-C2960CX-8PC-L is a compact managed Gigabit Ethernet switch with 8 PoE+ ports.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Cisco WS-C2960CX-8PC-L switch unit</li>\n</ul>\n<h3>Condition</h3>\n<p>Used condition with minor scuffs and surface wear on the chassis.</p>\n<h3>Testing Notes</h3>\n<p>Power tested only. The unit powers on and the status and system LEDs light. No further testing was performed.</p>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Cisco</l",
+        "by": "operator"
+      }
+    ]
+  },
+  "gemini": null,
+  "sonnet": null,
+  "listed_pipeline": null,
+  "dual_pipeline": false
+}
