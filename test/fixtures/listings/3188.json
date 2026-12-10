@@ -1,0 +1,112 @@
+{
+  "success": true,
+  "sku": 3188,
+  "listing": {
+    "title": "Smith Corona SD 700 Spell-Right Dictionary Memory Electronic Typewriter",
+    "condition_box": "Used condition with normal scuffs and wear from handling and storage. Keyboard works, but the ribbon needs adjustment. Please see pictures for condition and what's included.",
+    "description_html": "<h3>Overview</h3>\n<p>The Smith Corona SD 700 is an electronic memory typewriter equipped with a Spell-Right dictionary, designed for reliable office and personal typing tasks.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Smith Corona SD 700 Electronic Typewriter.</li>\n<li>Attached plastic lid.</li>\n</ul>\n<h3>Condition</h3>\n<p>Good used cosmetic condition with minor scuffs, wear, and light marks consistent with age and normal use. The housing and keyboard keys are intact.</p>\n<h3>Testing Notes</h3>\n<p>Keyboard was tested and functions properly. The ribbon needs adjustment.</p>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Smith Corona.</li>\n<li>Model: SD 700 (5P).</li>\n<li>Type: Electronic Typewriter.</li>\n<li>Features: Spell-Right Dictionary Memory.</li>\n</ul>\n<p>Please see pictures for condition and what's included. Only the items shown are included.</p>",
+    "item_specifics": {
+      "Brand": "Smith Corona",
+      "Model": "SD 700",
+      "Type": "Electronic Typewriter",
+      "MPN": "5P"
+    },
+    "condition_id": 3000,
+    "parts_repair": false,
+    "custom_sku": "3188-F4",
+    "avg_sold_price": 49.99,
+    "price_low": 49.99,
+    "price_high": 49.99,
+    "suggested_price": 49.99,
+    "accept_price": 39.99,
+    "decline_price": 29.99,
+    "shipping_policy": "FedEx 6lbs or more",
+    "shipping_profile_id": "272434338015",
+    "listed_weight": 14,
+    "listed_weight_unit": "lbs",
+    "box_dimensions": "24x20x8",
+    "polymailer": false,
+    "package_length": 24,
+    "package_width": 20,
+    "package_height": 8,
+    "selected_box": "24x20x8 (from 24x20x20)",
+    "box_pick_path": "stock",
+    "box_pick_label": "Item 17x16x4 + 4in padding -> box 24x20x8 (cut from 24x20x20 stock)",
+    "shipping_weight": 238.4,
+    "package_dimensions": "24x20x8",
+    "category_id": 165654,
+    "primary_category_id": 165654,
+    "is_lot": false,
+    "lot_quantity": 1,
+    "quantity": 1,
+    "unit_median_price": 53.98,
+    "lot_comp_median": 0,
+    "grade": "B",
+    "sold_comps": [],
+    "new_comps": [],
+    "price_confidence": "low",
+    "price_basis": "no_solds",
+    "comps_reason": "sold_lookup_blocked",
+    "comp_ceiling": null,
+    "price_note": "Sold lookup blocked. No comparable current listing either. This is not the same as no sales. Low confidence — check this price before listing.",
+    "ai_suggested_price": 49.99,
+    "ai_snapshot": {
+      "at": "2026-12-09T20:16:08.080Z",
+      "suggested_price": 49.99,
+      "avg_sold_price": 49.99,
+      "price_low": 49.99,
+      "price_high": 49.99,
+      "unit_median_price": 53.98,
+      "lot_comp_median": null,
+      "price_note": "Sold lookup blocked. No comparable current listing either. This is not the same as no sales. Low confidence — check this price before listing.",
+      "is_lot": false,
+      "lot_quantity": 1,
+      "quantity": 1,
+      "grade": "B",
+      "category_id": 165654,
+      "category_name": "Typewriters",
+      "includes": "",
+      "missing": [],
+      "title": "Smith Corona SD 700 Spell-Right Dictionary Memory Electronic Typewriter",
+      "condition_box": "Used condition with normal scuffs and wear from handling and storage. Keyboard works, but the ribbon needs adjustment per seller notes. Please see pictures for condition and what's included.",
+      "description_html": "<h3>Overview</h3>\n<p>The Smith Corona SD 700 is an electronic memory typewriter equipped with a Spell-Right dictionary, designed for reliable office and personal typing tasks.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Smith Corona SD 700 Electronic Typewriter</li>\n<li>Attached plastic lid</li>\n</ul>\n<h3>Condition</h3>\n<p>Good used cosmetic condition with minor scuffs, wear, and light marks consistent with age and normal use. The housing and keyboard keys are intact.</p>\n<h3>Testing Notes</h3>\n<p>Keyboard was tested and functions properly. The ribbon needs adjustment.</p>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Smith Corona</li>\n<li>Model: SD 700 (5P)</li>\n<li>Type: Electronic Typewriter</li>\n<li>Features: Spell-Right Dictionary Memory</li>\n</ul>\n<p>Please see pictures for condition and what's included. Only the items shown are included.</p>",
+      "item_specifics": {
+        "Brand": "Smith Corona",
+        "Model": "SD 700",
+        "Type": "Electronic Typewriter",
+        "MPN": "5P"
+      }
+    },
+    "price_rule": {
+      "label": "rule applied: no change",
+      "ratio": 1,
+      "n": 87,
+      "bucket": "everything / all / lot any",
+      "base": 49.99,
+      "source": "initial",
+      "at": "2026-12-09T20:16:08.080Z"
+    },
+    "audit": {
+      "verdict": "pass",
+      "suggested_price": 49.99,
+      "reasons": [
+        "Listing details and price align well with the provided data."
+      ],
+      "fingerprint": "49.99||Smith Corona SD 700 Spell-Right Dictionary Memory Electronic Typewriter||848:<h3>Overview</h3>\n<p>The Smith Corona SD 700 is an electronic memory typewriter equipped with a Spell-Right dictionary, designed for reliable office and personal typing tasks.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Smith Corona SD 700 Electr||B||1||0||1||165654||Brand=Smith Corona|MPN=5P|Model=SD 700|Type=Electronic Typewriter||Sold lookup blocked. No comparable current listing either. This is not the same as no sales. Low confidence — check this price before listing.",
+      "at": "2026-12-09T20:16:08.846Z"
+    },
+    "edit_history": [
+      {
+        "at": "2026-12-10T06:10:20.228Z",
+        "field": "condition_box",
+        "from": "Used condition with normal scuffs and wear from handling and storage. Keyboard works, but the ribbon needs adjustment per seller notes. Please see pictures for condition and what's included.",
+        "to": "Used condition with normal scuffs and wear from handling and storage. Keyboard works, but the ribbon needs adjustment. Please see pictures for condition and what's included.",
+        "by": "operator"
+      }
+    ]
+  },
+  "gemini": null,
+  "sonnet": null,
+  "listed_pipeline": null,
+  "dual_pipeline": false
+}

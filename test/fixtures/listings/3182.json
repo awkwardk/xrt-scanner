@@ -1,0 +1,92 @@
+{
+  "success": true,
+  "sku": 3182,
+  "listing": {
+    "title": "Pico Macom SSP-10/2150A Satellite Signal Processor Rackmount Unit",
+    "condition_box": "Used condition with scuffs and wear on the metal chassis and faceplate. Power tested and confirmed to power on. Includes processor unit only.",
+    "description_html": "<h3>Overview</h3>\n<p>The Pico Macom SSP-10/2150A is a professional-grade satellite power-conditioned distribution system designed to compactly combine LNB powering, signal separation, and amplification in a single rack space.</p>\n\n<h3>What's Included</h3>\n<ul>\n <li>Pico Macom SSP-10/2150A Satellite Signal Processor unit</li>\n</ul>\n\n<h3>Condition</h3>\n<p>Used condition with scuffs, scratches, and minor cosmetic wear across the metal chassis and black faceplate from previous rackmount use. The unit is structurally solid with intact rack ears.</p>\n\n<h3>Testing Notes</h3>\n<p>Power tested successfully; the unit powers on with front panel status LEDs illuminating. No further testing was performed. Power supply cord or external adapter not included.</p>\n\n<h3>Specifications</h3>\n<ul>\n <li>Brand: Pico Macom</li>\n <li>Model: SSP-10/2150A</li>\n <li>Type: Satellite Signal Processor / Distribution System</li>\n <li>Bandwidth: 950 to 2150 MHz</li>\n <li>Inputs: 2</li>\n <li>Outputs: 10</li>\n <li>Form Factor: 1U Rackmount</li>\n <li>Dimensions: 19\" (L) x 3\" (D) x 1.75\" (H)</li>\n <li>Weight: 6.5 lbs.</li>\n</ul>",
+    "item_specifics": {
+      "Brand": "Pico Macom",
+      "Model": "SSP-10/2150A",
+      "Type": "Satellite Signal Processor"
+    },
+    "condition_id": 3000,
+    "parts_repair": false,
+    "custom_sku": "3182-F3",
+    "avg_sold_price": 75,
+    "price_low": 59.99,
+    "price_high": 89.99,
+    "suggested_price": 69.99,
+    "accept_price": 60,
+    "decline_price": 50,
+    "shipping_policy": "GA 6lbs or less",
+    "shipping_profile_id": "272423749015",
+    "listed_weight": 3,
+    "listed_weight_unit": "lbs",
+    "box_dimensions": "22x13x4",
+    "polymailer": false,
+    "package_length": 22,
+    "package_width": 13,
+    "package_height": 4,
+    "selected_box": "22x13x4 (from 22x13x15)",
+    "shipping_weight": 58.5,
+    "package_dimensions": "22x13x4",
+    "category_id": 26261,
+    "primary_category_id": 26261,
+    "is_lot": false,
+    "lot_quantity": 1,
+    "quantity": 1,
+    "unit_median_price": 75,
+    "lot_comp_median": 0,
+    "grade": "B",
+    "ai_suggested_price": 69.99,
+    "ai_snapshot": {
+      "at": "2026-12-08T21:57:28.142Z",
+      "suggested_price": 69.99,
+      "avg_sold_price": 75,
+      "price_low": 59.99,
+      "price_high": 89.99,
+      "unit_median_price": 75,
+      "lot_comp_median": null,
+      "price_note": "",
+      "is_lot": false,
+      "lot_quantity": 1,
+      "quantity": 1,
+      "grade": "B",
+      "category_id": 26261,
+      "category_name": "Other Business & Industrial",
+      "includes": "",
+      "missing": [],
+      "title": "Pico Macom SSP-10/2150A Satellite Signal Processor Rackmount Unit",
+      "condition_box": "Used condition with scuffs and wear on the metal chassis and faceplate. Power tested and confirmed to power on. Includes processor unit only.",
+      "description_html": "<h3>Overview</h3>\n<p>The Pico Macom SSP-10/2150A is a professional-grade satellite power-conditioned distribution system designed to compactly combine LNB powering, signal separation, and amplification in a single rack space.</p>\n\n<h3>What's Included</h3>\n<ul>\n <li>Pico Macom SSP-10/2150A Satellite Signal Processor unit</li>\n</ul>\n\n<h3>Condition</h3>\n<p>Used condition with scuffs, scratches, and minor cosmetic wear across the metal chassis and black faceplate from previous rackmount use. The unit is structurally solid with intact rack ears.</p>\n\n<h3>Testing Notes</h3>\n<p>Power tested successfully; the unit powers on with front panel status LEDs illuminating. No further testing was performed. Power supply cord or external adapter not included.</p>\n\n<h3>Specifications</h3>\n<ul>\n <li>Brand: Pico Macom</li>\n <li>Model: SSP-10/2150A</li>\n <li>Type: Satellite Signal Processor / Distribution System</li>\n <li>Bandwidth: 950 to 2150 MHz</li>\n <li>Inputs: 2</li>\n <li>Outputs: 10</li>\n <li>Form Factor: 1U Rackmount</li>\n <li>Dimensions: 19\" (L) x 3\" (D) x 1.75\" (H)</li>\n <li>Weight: 6.5 lbs.</li>\n</ul>",
+      "item_specifics": {
+        "Brand": "Pico Macom",
+        "Model": "SSP-10/2150A",
+        "Type": "Satellite Signal Processor"
+      }
+    },
+    "price_rule": {
+      "label": "rule applied: no change",
+      "ratio": 1,
+      "n": 69,
+      "bucket": "everything / all / lot any",
+      "base": 69.99,
+      "source": "initial",
+      "at": "2026-12-08T21:57:28.143Z"
+    },
+    "audit": {
+      "verdict": "pass",
+      "suggested_price": 69.99,
+      "reasons": [
+        "Listing is accurate, priced well within market comps, and condition details match seller notes."
+      ],
+      "fingerprint": "69.99||Pico Macom SSP-10/2150A Satellite Signal Processor Rackmount Unit||1108:<h3>Overview</h3>\n<p>The Pico Macom SSP-10/2150A is a professional-grade satellite power-conditioned distribution system designed to compactly combine LNB powering, signal separation, and amplification in a single rack space.</p>\n\n<h3>What'||B||1||0||1||26261||Brand=Pico Macom|Model=SSP-10/2150A|Type=Satellite Signal Processor||",
+      "at": "2026-12-08T21:57:29.153Z"
+    }
+  },
+  "gemini": null,
+  "sonnet": null,
+  "listed_pipeline": null,
+  "dual_pipeline": false
+}

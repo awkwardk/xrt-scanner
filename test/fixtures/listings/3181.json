@@ -1,0 +1,95 @@
+{
+  "success": true,
+  "sku": 3181,
+  "listing": {
+    "title": "Peavey Architectural Acoustics UMA 150T II 4-Channel Mixer Amplifier",
+    "condition_box": "Used condition with minor scuffs and wear. Tested and working properly. Includes attached power cord.",
+    "description_html": "<h3>Overview</h3>\n<p>The Peavey Architectural Acoustics UMA 150T II is a versatile 4-channel mixer/amplifier designed for sound reinforcement, paging, and background music systems.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Peavey UMA 150T II mixer/amplifier with attached AC power cord</li>\n</ul>\n<h3>Condition</h3>\n<p>Shows minor cosmetic wear, scuffs, and light scratches consistent with normal use. The chassis and control knobs are intact and clean.</p>\n<h3>Testing Notes</h3>\n<p>Tested and confirmed to be fully functional, including successful power-on, proper operation of bass and treble controls, and clear audio output with no issues.</p>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Peavey</li>\n<li>Model: UMA 150T II</li>\n<li>Type: Mixer/Amplifier</li>\n<li>Power Output: 150 Watts</li>\n<li>Channels: 4 Mic/Line Inputs</li>\n</ul>",
+    "item_specifics": {
+      "Brand": "Peavey",
+      "Model": "UMA 150T II",
+      "Type": "Mixer Amplifier"
+    },
+    "condition_id": 3000,
+    "parts_repair": false,
+    "custom_sku": "3181-F4",
+    "avg_sold_price": 55,
+    "price_low": 35,
+    "price_high": 85,
+    "suggested_price": 49.99,
+    "accept_price": 45,
+    "decline_price": 40,
+    "shipping_policy": "GA 6lbs or less",
+    "shipping_profile_id": "272423749015",
+    "listed_weight": null,
+    "listed_weight_unit": "oz",
+    "box_dimensions": "",
+    "polymailer": false,
+    "package_length": null,
+    "package_width": null,
+    "package_height": null,
+    "selected_box": null,
+    "shipping_weight": null,
+    "package_dimensions": null,
+    "category_id": 163896,
+    "primary_category_id": 163896,
+    "is_lot": false,
+    "lot_quantity": 1,
+    "quantity": 1,
+    "unit_median_price": 55,
+    "lot_comp_median": 0,
+    "grade": "B",
+    "ai_suggested_price": 49.99,
+    "ai_snapshot": {
+      "at": "2026-12-08T21:46:29.073Z",
+      "suggested_price": 49.99,
+      "avg_sold_price": 55,
+      "price_low": 35,
+      "price_high": 85,
+      "unit_median_price": 55,
+      "lot_comp_median": null,
+      "price_note": "",
+      "is_lot": false,
+      "lot_quantity": 1,
+      "quantity": 1,
+      "grade": "B",
+      "category_id": 163896,
+      "category_name": "Amplifiers",
+      "includes": "",
+      "missing": [
+        "Peavey Electronics Corporation Model UMA 150T II tested, works well, bass and treble knobs work, sounds good, no issues",
+        "Peavey Electronics Corporation Model UMA 150T II tested, works well, bass and treble knobs work, sounds good, no issues"
+      ],
+      "title": "Peavey Architectural Acoustics UMA 150T II 4-Channel Mixer Amplifier",
+      "condition_box": "Used condition with minor scuffs and wear. Tested and working properly. Includes attached power cord.",
+      "description_html": "<h3>Overview</h3>\n<p>The Peavey Architectural Acoustics UMA 150T II is a versatile 4-channel mixer/amplifier designed for sound reinforcement, paging, and background music systems.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Peavey UMA 150T II mixer/amplifier with attached AC power cord</li>\n</ul>\n<h3>Condition</h3>\n<p>Shows minor cosmetic wear, scuffs, and light scratches consistent with normal use. The chassis and control knobs are intact and clean.</p>\n<h3>Testing Notes</h3>\n<p>Tested and confirmed to be fully functional, including successful power-on, proper operation of bass and treble controls, and clear audio output with no issues.</p>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Peavey</li>\n<li>Model: UMA 150T II</li>\n<li>Type: Mixer/Amplifier</li>\n<li>Power Output: 150 Watts</li>\n<li>Channels: 4 Mic/Line Inputs</li>\n</ul>",
+      "item_specifics": {
+        "Brand": "Peavey",
+        "Model": "UMA 150T II",
+        "Type": "Mixer Amplifier"
+      }
+    },
+    "price_rule": {
+      "label": "rule applied: no change",
+      "ratio": 1,
+      "n": 69,
+      "bucket": "everything / all / lot any",
+      "base": 49.99,
+      "source": "initial",
+      "at": "2026-12-08T21:46:29.074Z"
+    },
+    "audit": {
+      "verdict": "pass",
+      "suggested_price": 49.99,
+      "reasons": [
+        "Price aligns well with market average and comps."
+      ],
+      "fingerprint": "49.99||Peavey Architectural Acoustics UMA 150T II 4-Channel Mixer Amplifier||831:<h3>Overview</h3>\n<p>The Peavey Architectural Acoustics UMA 150T II is a versatile 4-channel mixer/amplifier designed for sound reinforcement, paging, and background music systems.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Peavey UMA 150T II mi||B||1||0||1||163896||Brand=Peavey|Model=UMA 150T II|Type=Mixer Amplifier||",
+      "at": "2026-12-08T21:46:30.068Z"
+    }
+  },
+  "gemini": null,
+  "sonnet": null,
+  "listed_pipeline": null,
+  "dual_pipeline": false
+}

@@ -1,0 +1,202 @@
+{
+  "success": true,
+  "sku": 3193,
+  "listing": {
+    "title": "Dell WD19S USB-C Docking Station with 180W Power Adapter 07GFHN New Open Box",
+    "condition_box": "New, open box.",
+    "description_html": "<h3>Overview</h3>\n<p>The Dell WD19S docking station connects your laptop to multiple displays, power, and peripherals through a single USB-C connection.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Dell WD19S docking station</li>\n<li>180W power supply and AC power cord</li>\n<li>Original box</li>\n</ul>\n<h3>Condition</h3>\n<ul>\n<li>Open box item in clean condition</li>\n<li>Original packaging has an 'X' mark on the exterior</li>\n</ul>\n<h3>Testing Notes</h3>\n<ul>\n<li>New opened box item,</li>\n</ul>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Dell</li>\n<li>Model: WD19S</li>\n<li>MPN: 07GFHN</li>\n<li>Type: Docking Station</li>\n<li>Power Adapter: 180W</li>\n<li>Ports: DisplayPort, HDMI, USB-C, USB-A, Ethernet RJ-45</li>\n</ul>\n<p>Please see pictures for condition and what's included. Only the items shown are included.</p>",
+    "item_specifics": {
+      "Brand": "Dell",
+      "Model": "WD19S",
+      "Type": "Docking Station",
+      "MPN": "07GFHN"
+    },
+    "condition_id": 1500,
+    "parts_repair": false,
+    "custom_sku": "3193-A5",
+    "avg_sold_price": 12.95,
+    "price_low": 12.95,
+    "price_high": 12.95,
+    "suggested_price": 75,
+    "accept_price": 10.36,
+    "decline_price": 7.77,
+    "shipping_policy": "GA 6lbs or less",
+    "shipping_profile_id": "272423749015",
+    "listed_weight": 4,
+    "listed_weight_unit": "lbs",
+    "box_dimensions": "16x16x5",
+    "polymailer": false,
+    "package_length": 16,
+    "package_width": 16,
+    "package_height": 5,
+    "selected_box": "16x16x5 (from 16x16x16)",
+    "box_pick_path": "stock",
+    "box_pick_label": "Item 12x12x3 + 2in padding -> box 16x16x5 (cut from 16x16x16 stock)",
+    "shipping_weight": 64.9,
+    "package_dimensions": "16x16x5",
+    "category_id": 3709,
+    "primary_category_id": 3709,
+    "is_lot": false,
+    "lot_quantity": 1,
+    "quantity": 3,
+    "unit_median_price": 75,
+    "lot_comp_median": 0,
+    "grade": "A",
+    "sold_comps": [],
+    "new_comps": [
+      {
+        "title": "DELL K20A001 K20A WD19TB WD19 WD19S WD19TBS WD19DC WD22TB4 Docking Station Fan",
+        "url": "https://www.ebay.com/itm/267314677884?_skw=Dell+WD19S&hash=item3e3d32487c:g:4S4AAeSwhyNoaakk",
+        "item_id": "v1|267314677884|0",
+        "sold_date": "",
+        "price": 12.95,
+        "shipping": 0,
+        "total": 12.95,
+        "condition": "Open box",
+        "family": "new"
+      },
+      {
+        "title": "USB 3.0 Type A to B 2m cable for Dell WD19S Dock or D6000S 130W USB-C Docking S",
+        "url": "https://www.ebay.com/itm/166165548108?_skw=Dell+WD19S&hash=item26b03d0c4c:g:hycAAOSwy2piknl1",
+        "item_id": "v1|166165548108|0",
+        "sold_date": "",
+        "price": 9.1,
+        "shipping": 7.16,
+        "total": 16.26,
+        "condition": "New",
+        "family": "new"
+      },
+      {
+        "title": "Expansion Dock Cover Case Top For Dell WD19 WD19TB WD19DC WD19S 0HTV2G HTV2G",
+        "url": "https://www.ebay.com/itm/800110102880?_skw=Dell+WD19S&hash=itemba4a474960:g:7JkAAeSwWz1qFEaJ",
+        "item_id": "v1|800110102880|0",
+        "sold_date": "",
+        "price": 17.99,
+        "shipping": 0,
+        "total": 17.99,
+        "condition": "Open box",
+        "family": "new"
+      },
+      {
+        "title": "For Dell Thunderbolt WD19 WD19S WD19TB WD19TBS WD19DC WD19DCS FL8X Cooling Fan",
+        "url": "https://www.ebay.com/itm/167339400596?_skw=Dell+WD19S&hash=item26f6349d94:g:3loAAOSw-EdnvZsy",
+        "item_id": "v1|167339400596|0",
+        "sold_date": "",
+        "price": 14.06,
+        "shipping": 5,
+        "total": 19.06,
+        "condition": "New",
+        "family": "new"
+      },
+      {
+        "title": "Precision Fit Under Desk Mount for Dell WD19 WD19S WD19DC WD19DCS WD19TB",
+        "url": "https://www.ebay.com/itm/198676109795?_skw=Dell+WD19S&hash=item2e4204d9e3:g:jvwAAeSwSWNqvAnJ",
+        "item_id": "v1|198676109795|0",
+        "sold_date": "",
+        "price": 20.46,
+        "shipping": 0,
+        "total": 20.46,
+        "condition": "New",
+        "family": "new"
+      }
+    ],
+    "price_confidence": "override",
+    "price_basis": "no_solds_new_ceiling",
+    "comps_reason": "sold_lookup_blocked",
+    "comp_ceiling": 12.95,
+    "price_note": "Sold lookup blocked. Lowest comparable new listing is $12.95 with shipping. Lowest current used asking price is $16.20 with shipping. Suggested price is not above that current ask. This is not the same as no sales. Low confidence — check this price before listing.",
+    "price_is_fallback": false,
+    "ai_suggested_price": 12.95,
+    "ai_snapshot": {
+      "at": "2026-12-09T21:53:20.849Z",
+      "suggested_price": 12.95,
+      "avg_sold_price": 12.95,
+      "price_low": 12.95,
+      "price_high": 12.95,
+      "unit_median_price": 75,
+      "lot_comp_median": null,
+      "price_note": "Sold lookup blocked. Lowest comparable new listing is $12.95 with shipping. Lowest current used asking price is $16.20 with shipping. Suggested price is not above that current ask. This is not the same as no sales. Low confidence — check this price before listing.",
+      "is_lot": false,
+      "lot_quantity": 1,
+      "quantity": 3,
+      "grade": "A",
+      "category_id": 3709,
+      "category_name": "Laptop Docking Stations",
+      "includes": "",
+      "missing": [],
+      "title": "Dell WD19S USB-C Docking Station with 180W Power Adapter 07GFHN Open Box",
+      "condition_box": "Open box condition. The docking station and power supply are included in the original packaging, which features an 'X' mark on the exterior.",
+      "description_html": "<h3>Overview</h3>\n<p>The Dell WD19S docking station connects your laptop to multiple displays, power, and peripherals through a single USB-C connection.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Dell WD19S docking station</li>\n<li>180W power supply and AC power cord</li>\n<li>Original box</li>\n</ul>\n<h3>Condition</h3>\n<ul>\n<li>Open box item in clean condition</li>\n<li>Original packaging shows an 'X' mark on the exterior</li>\n</ul>\n<h3>Testing Notes</h3>\n<ul>\n<li>New opened box item,</li>\n</ul>\n<h3>Specifications</h3>\n<ul>\n<li>Brand: Dell</li>\n<li>Model: WD19S</li>\n<li>MPN: 07GFHN</li>\n<li>Type: Docking Station</li>\n<li>Power Adapter: 180W</li>\n<li>Ports: DisplayPort, HDMI, USB-C, USB-A, Ethernet RJ-45</li>\n</ul>\n<p>Please see pictures for condition and what's included. Only the items shown are included.</p>",
+      "item_specifics": {
+        "Brand": "Dell",
+        "Model": "WD19S",
+        "Type": "Docking Station",
+        "MPN": "07GFHN"
+      }
+    },
+    "price_rule": {
+      "label": "rule applied: no change",
+      "ratio": 1,
+      "n": 87,
+      "bucket": "everything / all / lot any",
+      "base": 12.95,
+      "source": "initial",
+      "at": "2026-12-09T21:53:20.849Z"
+    },
+    "audit": {
+      "verdict": "warn",
+      "suggested_price": 75,
+      "reasons": [
+        "Original AI price and comps ($12.95) are drastically lower than the suggested price ($75); verify market value before listing."
+      ],
+      "fingerprint": "75||Dell WD19S USB-C Docking Station with 180W Power Adapter 07GFHN New Open Box||811:<h3>Overview</h3>\n<p>The Dell WD19S docking station connects your laptop to multiple displays, power, and peripherals through a single USB-C connection.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Dell WD19S docking station</li>\n<li>180W power su||A||3||0||1||3709||Brand=Dell|MPN=07GFHN|Model=WD19S|Type=Docking Station||Sold lookup blocked. Lowest comparable new listing is $12.95 with shipping. Lowest current used asking price is $16.20 with shipping. Suggested price is not above that current ask. This is not the same as no sales. Low confidence — check this price before listing.",
+      "at": "2026-12-10T03:41:46.930Z"
+    },
+    "edit_history": [
+      {
+        "at": "2026-12-10T02:56:26.394Z",
+        "field": "title",
+        "from": "Dell WD19S USB-C Docking Station with 180W Power Adapter 07GFHN Open Box",
+        "to": "Dell WD19S USB-C Docking Station with 180W Power Adapter 07GFHN New Open Box",
+        "by": "operator"
+      },
+      {
+        "at": "2026-12-10T03:40:02.005Z",
+        "field": "condition_box",
+        "from": "Open box condition. The docking station and power supply are included in the original packaging, which features an 'X' mark on the exterior.",
+        "to": "New open box condition. The docking station and power supply are included in the original packaging, which has an 'X' mark on the exterior.",
+        "by": "operator"
+      },
+      {
+        "at": "2026-12-10T03:40:44.592Z",
+        "field": "description_html",
+        "from": "<h3>Overview</h3>\n<p>The Dell WD19S docking station connects your laptop to multiple displays, power, and peripherals through a single USB-C connection.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Dell WD19S docking station</li>\n<li>180W power supply and AC power cord</li>\n<li>Original box</li>\n</ul>\n<h3>Condition</h3>\n<ul>\n<li>Open box item in clean condition</li>\n<li>Original packaging shows an 'X' mark on the exterior</li>\n</ul>\n<h3>Testing Notes</h3>\n<ul>\n<li>New opened box item,</li>\n</ul>\n<h3>Sp",
+        "to": "<h3>Overview</h3>\n<p>The Dell WD19S docking station connects your laptop to multiple displays, power, and peripherals through a single USB-C connection.</p>\n<h3>What's Included</h3>\n<ul>\n<li>Dell WD19S docking station</li>\n<li>180W power supply and AC power cord</li>\n<li>Original box</li>\n</ul>\n<h3>Condition</h3>\n<ul>\n<li>Open box item in clean condition</li>\n<li>Original packaging has an 'X' mark on the exterior</li>\n</ul>\n<h3>Testing Notes</h3>\n<ul>\n<li>New opened box item,</li>\n</ul>\n<h3>Spec",
+        "by": "operator"
+      }
+    ],
+    "price_history": [
+      {
+        "at": "2026-12-10T03:40:49.456Z",
+        "from": 12.95,
+        "to": 225,
+        "by": "kendall"
+      },
+      {
+        "at": "2026-12-10T03:41:45.669Z",
+        "from": 225,
+        "to": 75,
+        "by": "kendall"
+      }
+    ],
+    "price_override": {
+      "price": 75,
+      "reason": "",
+      "at": "2026-12-10T03:41:45.669Z"
+    }
+  },
+  "gemini": null,
+  "sonnet": null,
+  "listed_pipeline": null,
+  "dual_pipeline": false
+}
