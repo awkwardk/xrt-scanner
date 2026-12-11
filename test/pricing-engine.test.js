@@ -1,0 +1,290 @@
+'use strict';
+// The shared pricing engine (xrt-price-engine.js): own sold history, fallback order, tightened active asks, the isolated external test.
+// Run: node --test test/pricing-engine.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const E = require('../xrt-price-engine');
+
+const NOW = Date.parse('2026-12-11T12:00:00Z');
+const day = function (n) { return new Date(NOW - n * 86400000).toISOString(); };
+const order = function (id, title, price, daysAgo, extra) {
+  return Object.assign({ orderId: 'O' + id, creationDate: day(daysAgo), orderPaymentStatus: 'PAID', cancelStatus: { cancelState: 'NONE_REQUESTED' },
+    lineItems: [{ lineItemId: 'L' + id, legacyItemId: '9' + id, sku: String(1000 + id), title: title, quantity: 1, lineItemCost: { value: String(price), currency: 'USD' } }] }, extra || {});
+};
+
+test('ordersToSales: unit price actually paid (accepted Best Offer included), cancelled/refunded/protected dropped', function () {
+  const orders = [
+    order(1, 'Cisco Catalyst 2960-24TT switch', 80, 5),
+    order(2, 'Cisco Catalyst 2960-24TT switch', 90, 6, { lineItems: [{ lineItemId: 'L2', legacyItemId: '92', sku: 'A', title: 'Cisco Catalyst 2960-24TT switch', quantity: 1, lineItemCost: { value: '100.00' }, discountedLineItemCost: { value: '72.00' } }] }),   // the accepted offer
+    order(3, 'Cisco Catalyst 2960-24TT switch', 60, 7, { cancelStatus: { cancelState: 'CANCELED' } }),
+    order(4, 'Cisco Catalyst 2960-24TT switch', 60, 8, { orderPaymentStatus: 'FULLY_REFUNDED' }),
+    order(5, 'Dell WD19S dock', 100, 9, { lineItems: [{ lineItemId: 'L5', legacyItemId: '95', sku: '3099-B1', title: 'Dell WD19S dock', quantity: 2, lineItemCost: { value: '100.00' } }] }),
+    order(6, 'Lot of 4 Dell WD19S docks', 200, 10, { lineItems: [{ lineItemId: 'L6', legacyItemId: '96', sku: '7', title: 'Lot of 4 Dell WD19S docks', quantity: 2, lineItemCost: { value: '400.00' } }] })
+  ];
+  const sales = E.ordersToSales({ orders: orders }, function (li) { return li.sku === 'A' ? { conditionId: 7000 } : null; }, function (li) { return li.sku === '3099-B1'; });
+  assert.equal(sales.length, 3, 'cancelled, fully refunded and the protected SKU are not sales');
+  const byItem = {}; sales.forEach(function (s) { byItem[s.itemId] = s; });
+  assert.equal(byItem['91'].unit_price, 80);
+  assert.equal(byItem['92'].unit_price, 72, 'the discounted (accepted-offer) price, not the list price');
+  assert.equal(byItem['92'].condition_id, 7000, 'condition comes from the local record when XRT knows it');
+  assert.equal(byItem['96'].unit_price, 200, '400 for 2 lots = 200 each');
+  assert.equal(byItem['96'].lot, 4);
+});
+
+test('mergeSales: the same order line is never stored twice', function () {
+  const cache = E.emptyCache();
+  const s = E.ordersToSales({ orders: [order(1, 'Cisco Catalyst 2960-24TT', 80, 5), order(2, 'Cisco Catalyst 2960-24TT', 90, 6)] });
+  assert.deepEqual(E.mergeSales(cache, s), { added: 2, duplicates: 0 });
+  assert.deepEqual(E.mergeSales(cache, s), { added: 0, duplicates: 2 });
+  assert.equal(Object.keys(cache.sales).length, 2);
+});
+
+function fakeFulfillment(total, opts) {
+  opts = opts || {};
+  const all = []; for (let i = 0; i < total; i++) all.push(order(i + 1, 'Cisco Catalyst 2960-24TT switch', 50 + (i % 40), 1 + (i % 700)));
+  const calls = [];
+  return {
+    calls: calls,
+    fetchPage: function (p, cb) {
+      calls.push(p);
+      const q = new URL('https://x' + p).searchParams;
+      const limit = parseInt(q.get('limit'), 10), offset = parseInt(q.get('offset'), 10);
+      if (opts.failAtOffset != null && offset >= opts.failAtOffset && !opts.failed) { opts.failed = true; return cb(null, 500, { errors: [{ message: 'x' }] }); }
+      cb(null, 200, { total: all.length, orders: all.slice(offset, offset + limit) });
+    }
+  };
+}
+
+test('backfill: 450 orders in pages of 200 (3 pages), window fixed at the start and inside two years, limit never over 200', function (t, done) {
+  const f = fakeFulfillment(450); const cache = E.emptyCache(); let saves = 0;
+  E.backfill(cache, { fetchPage: f.fetchPage, save: function () { saves++; } }, { now: NOW, delayMs: 0 }, function (err, bf) {
+    assert.equal(err, null);
+    assert.equal(f.calls.length, 3);
+    assert.ok(f.calls.every(function (p) { return /limit=200&/.test(p); }));
+    assert.deepEqual(f.calls.map(function (p) { return /offset=(\d+)/.exec(p)[1]; }), ['0', '200', '400']);
+    const filter = decodeURIComponent(/filter=([^&]+)/.exec(f.calls[0])[1]);
+    const m = /creationdate:\[([^.]+\.\d+Z)\.\.([^\]]+)\]/.exec(filter);
+    assert.ok(Date.parse(m[1]) >= NOW - 730 * 86400000, 'not beyond two years');
+    assert.ok(f.calls.every(function (p) { return decodeURIComponent(/filter=([^&]+)/.exec(p)[1]) === filter; }), 'the same window on every page');
+    assert.equal(bf.status, 'done'); assert.equal(bf.added, 450); assert.equal(saves, 3, 'saved after every page');
+    assert.equal(Object.keys(cache.sales).length, 450);
+    done();
+  });
+});
+
+test('backfill is idempotent: running it again adds nothing; a failed page resumes where it stopped without re-reading earlier pages', function (t, done) {
+  const opts = { failAtOffset: 200 };
+  const f = fakeFulfillment(450, opts); const cache = E.emptyCache(); const deps = { fetchPage: f.fetchPage, save: function () {} };
+  E.backfill(cache, deps, { now: NOW, delayMs: 0 }, function (err, bf) {
+    assert.ok(err, 'the second page failed');
+    assert.equal(bf.status, 'running'); assert.equal(bf.offset, 200); assert.equal(Object.keys(cache.sales).length, 200);
+    const before = f.calls.length;
+    E.backfill(cache, deps, { now: NOW + 1000, delayMs: 0 }, function (err2, bf2) {
+      assert.equal(err2, null);
+      assert.deepEqual(f.calls.slice(before).map(function (p) { return /offset=(\d+)/.exec(p)[1]; }), ['200', '400'], 'resumed at offset 200');
+      assert.equal(bf2.status, 'done'); assert.equal(Object.keys(cache.sales).length, 450);
+      const again = f.calls.length;
+      E.backfill(cache, deps, { now: NOW + 2000, delayMs: 0 }, function (err3, bf3) {
+        assert.equal(err3, null);
+        assert.equal(bf3.added, 0); assert.equal(bf3.duplicates, 450, 'every line was already there');
+        assert.equal(Object.keys(cache.sales).length, 450);
+        assert.equal(f.calls.length - again, 3);
+        done();
+      });
+    });
+  });
+});
+
+test('syncRecent only asks for orders since the last sync', function (t, done) {
+  const f = fakeFulfillment(5); const cache = E.emptyCache(); cache.synced_at = day(3);
+  E.syncRecent(cache, { fetchPage: f.fetchPage, save: function () {} }, { now: NOW }, function (err) {
+    assert.equal(err, null);
+    const filter = decodeURIComponent(/filter=([^&]+)/.exec(f.calls[0])[1]);
+    const from = Date.parse(/creationdate:\[([^.]+\.\d+Z)/.exec(filter)[1]);
+    assert.ok(from >= NOW - 18 * 86400000 && from <= NOW - 16 * 86400000, 'about 17 days back (last sync plus 14 days of overlap), not two years: ' + new Date(from).toISOString());
+    done();
+  });
+});
+
+function cacheOf(rows) { const c = E.emptyCache(); E.mergeSales(c, E.ordersToSales({ orders: rows }, function (li) { return li.sku === 'P' ? { conditionId: 7000 } : li.sku === 'U' ? { conditionId: 3000 } : null; })); return c; }
+test('findOwnSolds: close matches only, lot size and parts-vs-working never mixed, match count + date range reported', function () {
+  const c = cacheOf([
+    order(1, 'Cisco Catalyst 2960-24TT Switch', 80, 10, { lineItems: [{ lineItemId: 'a', legacyItemId: '1', sku: 'U', title: 'Cisco Catalyst 2960-24TT Switch', quantity: 1, lineItemCost: { value: '80' } }] }),
+    order(2, 'Cisco Catalyst 2960-24TT Switch', 100, 400, { lineItems: [{ lineItemId: 'b', legacyItemId: '2', sku: 'U', title: 'Cisco Catalyst 2960-24TT Switch', quantity: 1, lineItemCost: { value: '100' } }] }),
+    order(3, 'Cisco Catalyst 2960-24TT Switch for parts', 20, 20, { lineItems: [{ lineItemId: 'c', legacyItemId: '3', sku: 'P', title: 'Cisco Catalyst 2960-24TT Switch for parts', quantity: 1, lineItemCost: { value: '20' } }] }),
+    order(4, 'Lot of 3 Cisco Catalyst 2960-24TT Switch', 210, 30, { lineItems: [{ lineItemId: 'd', legacyItemId: '4', sku: 'x', title: 'Lot of 3 Cisco Catalyst 2960-24TT Switch', quantity: 1, lineItemCost: { value: '210' } }] }),
+    order(5, 'Dell Latitude 7490 laptop', 300, 12)
+  ]);
+  const used = E.findOwnSolds(c, E.buildQuery({ title: 'Cisco Catalyst 2960-24TT switch', conditionId: 3000 }), { now: NOW });
+  assert.equal(used.count, 2); assert.equal(used.median, 90); assert.equal(used.low, 80); assert.equal(used.high, 100);
+  assert.equal(used.level, 'exact'); assert.equal(used.to, day(10).slice(0, 10)); assert.equal(used.from, day(400).slice(0, 10));
+  const parts = E.findOwnSolds(c, E.buildQuery({ title: 'Cisco Catalyst 2960-24TT switch', conditionId: 7000 }), { now: NOW });
+  assert.equal(parts.count, 1); assert.equal(parts.median, 20);
+  const lot3 = E.findOwnSolds(c, E.buildQuery({ title: 'Cisco Catalyst 2960-24TT switch', conditionId: 3000, lotSize: 3 }), { now: NOW });
+  assert.equal(lot3.count, 1); assert.equal(lot3.median, 210);
+  const none = E.findOwnSolds(c, E.buildQuery({ title: 'Cisco Catalyst 3750 switch', conditionId: 3000 }), { now: NOW });
+  assert.equal(none.count, 0);
+  const noModel = E.findOwnSolds(c, E.buildQuery({ title: 'Dell laptop', conditionId: 3000 }), { now: NOW });
+  assert.equal(noModel.count, 0, 'no model number: nothing counts as a close match');
+});
+
+test('summarizeActives: accessories and wrong lot sizes ignored, outliers trimmed, labelled as asks', function () {
+  const body = { itemSummaries: [
+    { title: 'Cisco Catalyst 2960-24TT switch', price: { value: '70' }, conditionId: '3000' },
+    { title: 'Cisco Catalyst 2960-24TT switch', price: { value: '75' }, conditionId: '3000' },
+    { title: 'Cisco Catalyst 2960-24TT switch tested', price: { value: '80' }, conditionId: '3000' },
+    { title: 'Cisco Catalyst 2960-24TT switch w/ rack', price: { value: '85' }, conditionId: '3000' },
+    { title: 'Cisco Catalyst 2960-24TT switch', price: { value: '999' }, conditionId: '3000' },
+    { title: 'Mounting bracket for Cisco Catalyst 2960-24TT', price: { value: '9' }, conditionId: '3000' },
+    { title: 'Lot of 4 Cisco Catalyst 2960-24TT switch', price: { value: '300' }, conditionId: '3000' }
+  ] };
+  const s = E.summarizeActives(body, E.buildQuery({ title: 'Cisco Catalyst 2960-24TT switch', conditionId: 3000 }));
+  assert.ok(s.ignored >= 2, 'bracket and lot ignored: ' + JSON.stringify(s));
+  assert.ok(s.median >= 75 && s.median <= 82, 'the 999 outlier did not drag the median: ' + s.median);
+  assert.deepEqual([E.trimmedMedian([10, 11, 12, 13, 500]).median, E.trimmedMedian([10, 11, 12, 500]).median, E.trimmedMedian([5]).median], [11.5, 11.5, 5]);
+});
+
+test('active asks request: exact condition ids (7000 for parts), category, buyingOptions only with a category, US items', function () {
+  const parts = E.activeAsksPath(E.buildQuery({ title: 'Cisco Catalyst 2960-24TT switch', conditionId: 7000 }));
+  assert.match(decodeURIComponent(parts), /conditionIds:\{7000\}/);
+  assert.ok(!/buyingOptions/.test(decodeURIComponent(parts)), 'buyingOptions is a leaf-category filter: not sent without a category');
+  assert.ok(!/category_ids/.test(parts));
+  const used = E.activeAsksPath(E.buildQuery({ title: 'Cisco Catalyst 2960-24TT switch', conditionId: 3000, categoryId: '11116' }));
+  const d = decodeURIComponent(used);
+  assert.match(d, /conditionIds:\{3000\|4000\|5000\|6000\}/); assert.match(d, /buyingOptions:\{FIXED_PRICE\|BEST_OFFER\}/); assert.match(d, /category_ids=11116/); assert.match(d, /itemLocationCountry:US/);
+  assert.match(decodeURIComponent(E.activeAsksPath(E.buildQuery({ title: 'x switch 2960', conditionId: 1000 }))), /conditionIds:\{1000\|1500\|1750\}/);
+  assert.ok(E.productResearchUrl('Cisco 2960-24TT', { now: NOW }).indexOf('keywords=Cisco%202960-24TT') > 0);
+});
+
+function run(input, deps) { return new Promise(function (resolve) { E.priceFor(input, Object.assign({ now: NOW }, deps), function (e, r) { resolve(r); }); }); }
+const ASKS = { itemSummaries: [{ title: 'Cisco Catalyst 2960-24TT switch', price: { value: '70' }, conditionId: '3000' }, { title: 'Cisco Catalyst 2960-24TT switch', price: { value: '90' }, conditionId: '3000' }] };
+const SOLD = cacheOf([order(1, 'Cisco Catalyst 2960-24TT Switch', 60, 10), order(2, 'Cisco Catalyst 2960-24TT Switch', 64, 20), order(3, 'Cisco Catalyst 2960-24TT Switch', 68, 30)]);
+const IN = { title: 'Cisco Catalyst 2960-24TT switch', conditionId: 3000 };
+
+test('Tier order: own sold history wins over asks; asks are the labelled fallback; error and empty are explicit, never a price', async function () {
+  const asks = function (p, cb) { cb(null, 200, ASKS); };
+  const own = await run(IN, { soldCache: function () { return SOLD; }, fetchActives: asks, env: {} });
+  assert.equal(own.source, 'xrt_sold_history'); assert.equal(own.price, 64); assert.equal(own.source_label, 'XRT sold history'); assert.equal(own.confidence, 'ok');
+  assert.match(own.comp_summary, /3 of XRT's own sales/); assert.equal(own.own.count, 3); assert.ok(own.product_research_url.indexOf('/sh/research') > 0);
+  const fallback = await run(IN, { soldCache: function () { return E.emptyCache(); }, fetchActives: asks, env: {} });
+  assert.equal(fallback.source, 'active_asks'); assert.equal(fallback.price, 80); assert.equal(fallback.source_label, 'Active asks (low confidence)'); assert.equal(fallback.confidence, 'low');
+  const err = await run(IN, { soldCache: function () { return E.emptyCache(); }, fetchActives: function (p, cb) { cb(null, 403, {}); }, env: {} });
+  assert.equal(err.source, 'lookup_error'); assert.equal(err.price, null); assert.match(err.comp_summary, /Check by hand/);
+  const netErr = await run(IN, { soldCache: function () { return E.emptyCache(); }, fetchActives: function (p, cb) { cb(new Error('socket hang up')); }, env: {} });
+  assert.equal(netErr.source, 'lookup_error'); assert.equal(netErr.price, null);
+  const empty = await run(IN, { soldCache: function () { return E.emptyCache(); }, fetchActives: function (p, cb) { cb(null, 200, { itemSummaries: [] }); }, env: {} });
+  assert.equal(empty.source, 'no_data'); assert.equal(empty.price, null);
+  const slow = await run(IN, { soldCache: function () { return E.emptyCache(); }, fetchActives: function () { /* never answers */ }, activeTimeoutMs: 30, env: {} });
+  assert.equal(slow.source, 'lookup_error'); assert.match(slow.comp_summary, /timed out/);
+  const ownEvenIfBrowseDown = await run(IN, { soldCache: function () { return SOLD; }, fetchActives: function (p, cb) { cb(null, 500, {}); }, env: {} });
+  assert.equal(ownEvenIfBrowseDown.source, 'xrt_sold_history', 'own history needs no eBay call');
+  assert.equal((await run({ title: '' }, { soldCache: function () { return SOLD; }, env: {} })).source, 'lookup_error');
+});
+
+test('scanVerdict: a price decides KEEP / LOT / RECYCLE; error, empty, timeout and no price are CHECK, never KEEP', function () {
+  const v = function (price, source) { return E.scanVerdict({ price: price, source: source || 'xrt_sold_history' }, 30, 8); };
+  assert.deepEqual([v(64), v(30), v(12), v(7.99), v(8)], ['KEEP', 'KEEP', 'LOT', 'RECYCLE', 'LOT']);
+  assert.equal(v(null, 'lookup_error'), 'CHECK'); assert.equal(v(null, 'no_data'), 'CHECK'); assert.equal(v(0, 'xrt_sold_history'), 'CHECK');
+  assert.equal(v(500, 'lookup_error'), 'CHECK', 'even a stray price with an error source is CHECK');
+  assert.equal(E.scanVerdict(null, 30, 8), 'CHECK'); assert.equal(E.scanVerdict(undefined), 'CHECK');
+});
+
+test('external sold-comps test hook: OFF without both env vars; ON it is its own field and never changes the price or source', async function () {
+  assert.equal(E.externalConfig({}), null); assert.equal(E.externalConfig({ SOLD_COMPS_API_URL: 'https://x/y' }), null); assert.equal(E.externalConfig({ SOLD_COMPS_API_KEY: 'k' }), null);
+  const env = { SOLD_COMPS_API_URL: 'https://sold-comps.test/api/sold', SOLD_COMPS_API_KEY: 'secret-key-1' };
+  const seen = [];
+  const externalGet = function (url, headers, cb) { seen.push({ url: url, headers: headers }); cb(null, 200, { results: [{ sold_price: 40 }, { price: { value: '44' } }, { soldPrice: '60' }, { total: 0 }] }); };
+  const off = await run(IN, { soldCache: function () { return SOLD; }, fetchActives: function (p, cb) { cb(null, 200, ASKS); }, env: {}, externalGet: externalGet });
+  assert.equal(off.external_sold_test, undefined); assert.equal(seen.length, 0, 'never called while off');
+  const on = await run(IN, { soldCache: function () { return SOLD; }, fetchActives: function (p, cb) { cb(null, 200, ASKS); }, env: env, externalGet: externalGet });
+  assert.equal(seen.length, 1); assert.equal(seen[0].headers.Authorization, 'Bearer secret-key-1');
+  assert.ok(!/ebay/i.test(JSON.stringify(Object.keys(seen[0].headers))), 'no eBay credential header');
+  assert.equal(on.external_sold_test.count, 3); assert.equal(on.external_sold_test.median, 44); assert.equal(on.external_sold_test.error, '');
+  assert.equal(on.price, 64, 'the price is still XRT own history'); assert.equal(on.source, 'xrt_sold_history');
+  assert.ok(on.external_sold_test.at);
+  // no own history and flag OFF: asks, not the external number
+  const noOwn = await run(IN, { soldCache: function () { return E.emptyCache(); }, fetchActives: function (p, cb) { cb(null, 200, ASKS); }, env: env, externalGet: externalGet });
+  assert.equal(noOwn.source, 'active_asks'); assert.equal(noOwn.price, 80); assert.equal(noOwn.external_sold_test.median, 44);
+  // only the SEPARATE flag lets it set the price, and only when XRT has no sales
+  const flagged = await run(IN, { soldCache: function () { return E.emptyCache(); }, fetchActives: function (p, cb) { cb(null, 200, ASKS); }, env: Object.assign({ SOLD_COMPS_API_USE_FOR_PRICE: '1' }, env), externalGet: externalGet });
+  assert.equal(flagged.source, 'external_sold_flagged'); assert.equal(flagged.price, 44);
+  const flaggedButOwn = await run(IN, { soldCache: function () { return SOLD; }, fetchActives: function (p, cb) { cb(null, 200, ASKS); }, env: Object.assign({ SOLD_COMPS_API_USE_FOR_PRICE: '1' }, env), externalGet: externalGet });
+  assert.equal(flaggedButOwn.source, 'xrt_sold_history');
+  // a failing external service is recorded in its own field and nothing else changes
+  const down = await run(IN, { soldCache: function () { return SOLD; }, fetchActives: function (p, cb) { cb(null, 200, ASKS); }, env: env, externalGet: function (u, h, cb) { cb(null, 503, {}); } });
+  assert.equal(down.external_sold_test.error, 'HTTP 503'); assert.equal(down.external_sold_test.median, null); assert.equal(down.price, 64); assert.deepEqual(down.errors, []);
+});
+
+// ── round 6 bug-hunt fixes ──
+test('findOwnSolds: whole-word model match, accessories ignored, unknown condition never used for parts/new, lot in the title is a lot', function () {
+  const E2 = require('../xrt-price-engine');
+  const day = function (n) { return new Date(Date.now() - n * 86400000).toISOString(); };
+  const mk = function (id, title, price, extra) { return Object.assign({ key: id, title: title, unit_price: price, qty: 1, lot: 1, sold_at: day(5), condition_id: null }, extra || {}); };
+  const cache = E2.emptyCache();
+  [mk('a', 'Lenovo ThinkPad T480s i7 laptop', 400), mk('b', 'AC Adapter Charger for Lenovo ThinkPad T480', 20), mk('c', 'Lenovo ThinkPad T480 laptop 8GB', 300), mk('d', 'Dell Latitude E5470 working', 150)].forEach(function (s) { cache.sales[s.key] = s; });
+  const q = E2.buildQuery({ title: 'Lenovo ThinkPad T480' });
+  const r = E2.findOwnSolds(cache, q);
+  assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 300);
+  // several tokens (model + CPU): the model token alone decides
+  assert.strictEqual(E2.findOwnSolds(cache, E2.buildQuery({ title: 'Dell Latitude E5470 i5-6300U' })).count, 1);
+  // a parts item is never priced from sales of unknown condition
+  assert.strictEqual(E2.findOwnSolds(cache, E2.buildQuery({ title: 'Lenovo ThinkPad T480', conditionId: 7000 })).count, 0);
+  // "Lot of 3" in a scanned title is a lot query, so single sales do not price it
+  assert.strictEqual(E2.findOwnSolds(cache, E2.buildQuery({ title: 'Lot of 3 Lenovo ThinkPad T480' })).count, 0);
+});
+test('syncRecent: a failed sync leaves the saved cache "done", so the next sync still runs', function () { return new Promise(function (done) {
+  const E2 = require('../xrt-price-engine');
+  const cache = E2.emptyCache(); cache.backfill = { status: 'done' }; cache.synced_at = new Date().toISOString();
+  let last = null;
+  E2.syncRecent(cache, { fetchPage: function (p, cb) { cb(new Error('boom')); }, save: function (c) { last = JSON.parse(JSON.stringify(c)); } }, { delayMs: 0 }, function (err) {
+    assert.ok(err); assert.strictEqual(cache.backfill.status, 'done');
+    assert.ok(!last || last.backfill.status === 'done');
+    done();
+  });
+}); });
+test('scanVerdict: active asks above the sell price are CHECK, not KEEP', function () {
+  const E2 = require('../xrt-price-engine');
+  assert.strictEqual(E2.scanVerdict({ price: 80, source: E2.SOURCE.ACTIVE }, 30, 8), 'CHECK');
+  assert.strictEqual(E2.scanVerdict({ price: 80, source: E2.SOURCE.OWN }, 30, 8), 'KEEP');
+  assert.strictEqual(E2.scanVerdict({ price: 5, source: E2.SOURCE.ACTIVE }, 30, 8), 'RECYCLE');
+});
+
+test('ordersToSales / mergeSales: partial refunds use the price kept, un-itemised partial refunds are not used, and an order cancelled or refunded after it was cached is removed', function () {
+  const E2 = require('../xrt-price-engine');
+  const mk = function (id, pay, cancel, extra) { return { orderId: id, creationDate: new Date().toISOString(), orderPaymentStatus: pay, cancelStatus: { cancelState: cancel || 'NONE_REQUESTED' }, lineItems: [Object.assign({ lineItemId: 'L' + id, legacyItemId: '1' + id, sku: 'S' + id, title: 'Cisco 2960 switch', quantity: 1, lineItemCost: { value: '100' } }, extra || {})] }; };
+  const cache = E2.emptyCache();
+  E2.mergeSales(cache, E2.ordersToSales({ orders: [mk('a', 'PAID'), mk('b', 'PAID'), mk('c', 'PAID')] }));
+  assert.strictEqual(Object.keys(cache.sales).length, 3);
+  // later: a is cancelled, b fully refunded, c partially refunded 30 (itemised), d partially refunded without detail
+  const later = E2.ordersToSales({ orders: [mk('a', 'PAID', 'CANCELED'), mk('b', 'FULLY_REFUNDED'), mk('c', 'PARTIALLY_REFUNDED', null, { refunds: [{ amount: { value: '30' } }] }), mk('d', 'PARTIALLY_REFUNDED')] });
+  assert.deepStrictEqual(later.map(function (x) { return x.unit_price; }), [70]);
+  E2.mergeSales(cache, later);
+  assert.deepStrictEqual(Object.keys(cache.sales).sort(), ['c|Lc'], 'a and b are gone');
+  assert.strictEqual(cache.sales['c|Lc'].unit_price, 70, 'c now has the price kept after the refund');
+});
+
+test('findOwnSolds: a CPU name never outranks the product model (Latitude 5520, EliteDesk 800, OptiPlex 7080, PowerEdge R730); T480 vs T480s and accessories are still rejected', function () {
+  const E2 = require('../xrt-price-engine');
+  const d = function (n) { return new Date(Date.now() - n * 86400000).toISOString(); };
+  const cacheOf = function (titles) { const c = E2.emptyCache(); titles.forEach(function (t, i) { c.sales['k' + i] = { key: 'k' + i, title: t[0], unit_price: t[1], qty: 1, lot: 1, sold_at: d(5 + i), condition_id: null }; }); return c; };
+  const own = function (cache, title) { return E2.findOwnSolds(cache, E2.buildQuery({ title: title })); };
+  // the CPU is not the match token
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Dell Latitude 5520 Laptop Intel Core i5-1135G7 8GB' }).tokens, ['latitude5520']);
+  assert.deepStrictEqual(E2.buildQuery({ title: 'HP EliteDesk 800 G3 SFF i7-7700' }).tokens, ['elitedesk800']);
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Dell OptiPlex 7080 Ryzen 5 5600X' }).tokens, ['optiplex7080']);
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Dell PowerEdge R730 Xeon E5-2680 v4' }).tokens, ['r730']);
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Cisco Catalyst 2960X-24TS' }).tokens, ['2960x24ts'], 'a switch model that looks a little like a CPU is kept');
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Dell Latitude E5470 i5-6300U' }).tokens, ['e5470'], 'a Latitude E5470 is not a Xeon');
+  // scanned title with a CPU matches the saved sale without it
+  let r = own(cacheOf([['Dell Latitude 5520 Laptop i5', 310], ['Dell Latitude 5420 Laptop i5', 250]]), 'Dell Latitude 5520 Laptop Intel Core i5-1135G7 8GB');
+  assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 310);
+  r = own(cacheOf([['HP EliteDesk 800 G3', 120], ['HP EliteDesk 800 G4 SFF', 180], ['HP EliteDesk 705 G3', 90]]), 'HP EliteDesk 800 G3 SFF i7-7700');
+  assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 120);
+  // a saved sale that only shares the CPU is not a match
+  assert.strictEqual(own(cacheOf([['Dell Inspiron 3593 i5-1135G7 laptop', 400]]), 'Dell Latitude 5520 Laptop Intel Core i5-1135G7 8GB').count, 0);
+  // T480 vs T480s, and accessories, still rejected
+  r = own(cacheOf([['Lenovo ThinkPad T480s i7 laptop', 400], ['AC Adapter Charger for Lenovo ThinkPad T480', 20], ['Lenovo ThinkPad T480 laptop 8GB i5', 300]]), 'Lenovo ThinkPad T480 i5-8350U');
+  assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 300);
+});

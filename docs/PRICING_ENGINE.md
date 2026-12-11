@@ -1,0 +1,41 @@
+# Shared pricing engine (round 6)
+
+One module, `xrt-price-engine.js`, prices both the floor scanner (`/api/analyze`) and the /listings2 draft builder (`applySoldComps`). Both show the same source labels and numbers.
+
+## Tiers (in order)
+1. **XRT sold history** ("XRT sold history"): XRT's own sales from the Fulfillment API `getOrders`, kept in `sold-history.json`. Keyed by normalized model words, condition ID and lot size. Records the real transaction price (`discountedLineItemCost` or `lineItemCost`, divided by quantity), so accepted Best Offers are true prices. Close matches first. The UI shows match count and date range.
+2. **Product Research link + optional external sold-comps test**: every scanner result, scan-history row and /listings2 card has a pre-filled Seller Hub Product Research link. An external adapter is OFF unless `SOLD_COMPS_API_URL` and `SOLD_COMPS_API_KEY` are both set. Its output is only ever stored in `external_sold_test` {median, low, high, count, at, error}. It never goes into an AI prompt and never sets a price, unless `SOLD_COMPS_API_USE_FOR_PRICE=1` is also set, and then only when XRT has no sales of its own. It shares no keys with eBay.
+3. **Active asks** ("Active asks (low confidence)"): Browse `item_summary/search` with exact `conditionIds`, `category_ids`, `buyingOptions`, accessory-noise exclusion and an outlier-trimmed median. Labelled as asks, used as a fallback or ceiling.
+If a lookup errors, times out or finds nothing, the result is `CHECK` ("Lookup error" / "No sales or asks found"). It is never KEEP.
+
+## Backfill and sync
+- `POST /api/pricing/sold-history/backfill` (admin only; Settings > "Read the last 2 years of XRT sales"). Fixed `creationdate:[from..to]` window, `limit=200`, offset pages, saved after every page, resumes a running job, dedupes on `orderId|lineItemId`. Cancelled, unpaid and fully refunded orders are skipped. Protected SKUs (`l2Protected`) are skipped.
+- `GET /api/pricing/sold-history` shows status. Ongoing sync runs from `syncOrdersQuiet` once the backfill is done.
+- Scan history: `scan-history.json` (capped at 5000), `GET /api/scan-history?limit=`.
+
+## Removed
+The direct scrape of `ebay.com/sch/i.html?LH_Sold=1` and the Marketplace Insights token request are gone. Sold-comp titles are no longer put in any outside-AI prompt, the listing audit prompt included.
+
+## Docs checked
+- eBay Sell Fulfillment API `getOrder`s: https://developer.ebay.com/api-docs/sell/fulfillment/resources/order/methods/getOrders (limit max 200, orders up to two years old, `creationdate` filter, `lineItemCost`, `discountedLineItemCost`).
+- eBay Buy Browse API `search`: https://developer.ebay.com/api-docs/buy/browse/resources/item_summary/methods/search
+- Browse filter reference: https://developer.ebay.com/api-docs/buy/static/ref-buy-browse-filters.html
+- Buy API requirements: https://developer.ebay.com/api-docs/buy/static/buy-requirements.html
+- API License Agreement (restricted-API data may not go to non-eBay AI): https://developer.ebay.com/join/api_license_agreement
+
+## Conflicts / caveats
+- Browse is marked Limited Release in eBay's docs. Active asks depend on the app's Buy access. If it is refused, the scanner shows "Lookup error", not KEEP.
+- Marketplace Insights is restricted and not used.
+- The Product Research URL is a Seller Hub page. It is not an API-documented URL, so it could change.
+- No official API exports Product Research data.
+
+## Bug-hunt notes (round 6)
+- Own-sale matching is by whole words on the model token (T480 does not match T480s), accessory titles are ignored, and sales of unknown condition are only used for used-condition items.
+- Active asks at or above the sell price give CHECK, never KEEP (asks are a ceiling).
+- A failed ongoing sync no longer leaves the saved backfill status at "running".
+- The external sold-comps URL must be https and times out after 8 seconds.
+- Refunds and cancels: a partly refunded line is stored at the price kept (an un-itemised partial refund is not used). An order cancelled or refunded after it was cached is removed when a later sync sees it; the ongoing sync re-reads the last 14 days.
+- - Protected SKUs and sold history: a sale is skipped if the order's SKU is protected, or if its item number / SKU belongs to a local record whose SKU or custom SKU is protected (`l2Protected`). Both `GET /api/pricing/sold-history` and the backfill POST are admin only; `/api/scan-history` is readable by staff because the scanner needs it.
+- Docs re-checked for refunds: Fulfillment `LineItem.refunds[]` / `LineItemRefund.amount` (seller's net amount, eBay-collected tax not included) in the developer.ebay.com fulfillment OpenAPI spec. A sale is also skipped if its title names 3099-B1 or 3100-B1.
+- Scanner fixes: CHECK result screen is tinted; a drawing error on a good result no longer shows a "not saved" result; the history screen loads up to 1000 scans and says how many are shown.
+- Known limit: a sale of an item with no local record, an order SKU that is not protected and a title that does not name the SKU cannot be recognised as protected; the engine only has the order's SKU and the local records to go on. Run against real eBay data this has not been seen.

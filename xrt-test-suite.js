@@ -60,12 +60,15 @@ test('Ping route /ping',           has('/ping'));
 test('Scan API /api/analyze',      has('/api/analyze'));
 test('Scanner PWA manifest',       has('manifest-scanner'));
 test('Scanner icon',               has('icon-scanner'));
-test('Sell threshold enforced',    has('price >= thresh'));
-test('RECYCLE below lot threshold',has('price < lotThresh'));
+// changed on purpose (round 6): the verdict now comes from the shared price engine (scanVerdict), not from the Gemini price step
+var engineSrc = fs.readFileSync(require('path').join(__dirname, 'xrt-price-engine.js'), 'utf8');
+test('Sell threshold enforced',    engineSrc.indexOf('result.price >= sell') > 0 && has('priceEngine.scanVerdict('));
+test('RECYCLE below lot threshold',engineSrc.indexOf('result.price < lot') > 0);
 test('LOT requires 3+ sales',      has('3 or more completed lot'));
 test('LOT requires lot total $30', has('Lot total sale price at least'));
 test('LOT requires per-unit $10',  has('Per-unit value'));
-test('KEEP default no price',      has('default KEEP') || has('default to KEEP'));
+// changed on purpose (round 6): an error, a timeout or an empty result is CHECK (a person looks), never the default KEEP
+test('No price is CHECK, never KEEP', engineSrc.indexOf("return 'CHECK'") > 0 && !has('default KEEP') && has("verdict: 'CHECK'"));
 test('Vintage items protected',    has('Vintage'));
 test('Medical equipment RECYCLE',  has('Medical'));
 test('Gemini 3.5 Flash-Lite used for scan', has("const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite'") && has('function buildScanIdentifyBody(') && has('function buildScanPriceBody(') && has("thinkingLevel: 'MINIMAL'") && has("thinkingLevel: 'LOW'"));

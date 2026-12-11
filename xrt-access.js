@@ -90,7 +90,7 @@ function isAdminOnly(method, url){
   if(m === 'DELETE' && /^\/api\/listings\/\d+$/.test(p)) return true;
   if(m === 'DELETE' && /^\/api\/buyers\//.test(p)) return true;
   if(p === '/api/learning/accept' || p === '/api/learning/skip' || p === '/api/learning/sync-sales') return true;
-  if(p === '/api/settings' || p === '/api/best-offer/apply' || p === '/api/best-offer/preview' || p === '/api/markdown/build' || p === '/api/markdown/approve' || p === '/api/repair-photos' || p === '/api/condition-fix/apply' || p === '/condition-fix' || p === '/revise-text' || /^\/api\/text-revise\//.test(p) || p === '/revise-package' || /^\/api\/package-revise\//.test(p) || p === '/package-audit' || p === '/package-audit.csv' || p === '/api/package-audit' || p === '/api/admin/set-return-policy') return true;
+  if(p === '/api/settings' || p === '/api/best-offer/apply' || p === '/api/best-offer/preview' || p === '/api/pricing/sold-history' || p === '/api/pricing/sold-history/backfill' || p === '/api/markdown/build' || p === '/api/markdown/approve' || p === '/api/repair-photos' || p === '/api/condition-fix/apply' || p === '/condition-fix' || p === '/revise-text' || /^\/api\/text-revise\//.test(p) || p === '/revise-package' || /^\/api\/package-revise\//.test(p) || p === '/package-audit' || p === '/package-audit.csv' || p === '/api/package-audit' || p === '/api/admin/set-return-policy') return true;
   return false;
 }
 function corsAllowOrigin(origin, host, proto){

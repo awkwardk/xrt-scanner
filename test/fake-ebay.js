@@ -93,6 +93,26 @@ function reply(opts, body) {
   }
   if (p.indexOf('/sell/marketing/v1/item_price_markdown/') === 0) return { status: 200, headers: {}, body: '{}' };
   if (p.indexOf('/identity/v1/oauth2/token') === 0) return { status: 200, headers: {}, body: JSON.stringify({ access_token: 'fake-refreshed-token', expires_in: 7200 }) };
+  if (p.indexOf('/sell/fulfillment/v1/order') === 0) {
+    // control.fulfillment_orders: [ { orderId, creationDate, lineItems: [...] } ] newest first; honours limit, offset and creationdate:[from..to]
+    const q = new URL('https://x' + p).searchParams;
+    const limit = Math.min(200, parseInt(q.get('limit'), 10) || 50), offset = parseInt(q.get('offset'), 10) || 0;
+    const m = /creationdate:\[([^.\]]*)\.\.([^\]]*)\]/.exec(q.get('filter') || '');
+    let all = c.fulfillment_orders || [];
+    if (m) all = all.filter(function (o) { const t = Date.parse(o.creationDate); return (!m[1] || t >= Date.parse(m[1])) && (!m[2] || t <= Date.parse(m[2])); });
+    if (c.fulfillment_fail_at_offset != null && offset >= c.fulfillment_fail_at_offset && !c.fulfillment_failed_once) { return { status: 500, headers: {}, body: JSON.stringify({ errors: [{ message: 'upstream' }] }) }; }
+    return { status: 200, headers: {}, body: JSON.stringify({ total: all.length, limit: limit, offset: offset, orders: all.slice(offset, offset + limit) }) };
+  }
+  if (p.indexOf('/buy/browse/v1/item_summary/search') === 0) {
+    // control.browse_items: [ { title, price: {value}, conditionId, ... } ]; control.browse_fail: HTTP status. The filter used is kept in the call log.
+    if (c.browse_fail) return { status: c.browse_fail, headers: {}, body: JSON.stringify({ errors: [{ message: 'browse error' }] }) };
+    const q = new URL('https://x' + p).searchParams;
+    const f = q.get('filter') || '';
+    const cm = /conditionIds:\{([^}]*)\}/.exec(f);
+    const ids = cm ? cm[1].split('|') : null;
+    const items = (c.browse_items || []).filter(function (it) { return !ids || ids.indexOf(String(it.conditionId)) >= 0; });
+    return { status: 200, headers: {}, body: JSON.stringify({ total: items.length, itemSummaries: items }) };
+  }
   if (p.indexOf('/commerce/taxonomy/v1/category_tree/0/get_category_suggestions') === 0) {
     // control.category_suggestions: { '<lowercase word in the query>': [ { id, name, ancestors: [...] }, ... ] } in eBay's relevance order
     const q = decodeURIComponent((p.split('q=')[1] || '')).toLowerCase();
@@ -161,7 +181,7 @@ function reply(opts, body) {
   return { status: 404, headers: {}, body: '{}' };
 }
 
-function fakeRequest(opts, cb, openrouter) {
+function fakeRequest(opts, cb, openrouter) {   // openrouter: true | 'external'
   const chunks = [];
   const req = new EventEmitter();
   req.write = function (d) { chunks.push(Buffer.isBuffer(d) ? d : Buffer.from(String(d))); return true; };
@@ -172,7 +192,8 @@ function fakeRequest(opts, cb, openrouter) {
     if (d) req.write(d);
     setImmediate(function () {
       const orc = ctl().openrouter || {};
-      const r = openrouter ? { status: orc.status || 200, headers: {}, body: JSON.stringify(orc.status && orc.status !== 200 ? { error: { message: orc.message || 'error', code: orc.status } } : { choices: [{ message: { content: orc.content || '' } }] }) } : reply(opts, Buffer.concat(chunks));
+      if (openrouter) log({ host: 'openrouter.ai', method: 'POST', path: '/openrouter', call: 'OPENROUTER', body: Buffer.concat(chunks).toString('utf8').replace(/data:image\/[a-z]+;base64,[A-Za-z0-9+\/=]+/g, '[image]').slice(0, 20000) });
+      const r = openrouter === 'external' ? { status: (ctl().external_sold || {}).status || 200, headers: {}, body: JSON.stringify((ctl().external_sold || {}).body || { results: [] }) } : openrouter ? { status: orc.status || 200, headers: {}, body: JSON.stringify(orc.status && orc.status !== 200 ? { error: { message: orc.message || 'error', code: orc.status } } : { choices: [{ message: { content: orc.content || '' } }] }) } : reply(opts, Buffer.concat(chunks));
       const delay = Number(ctl().delay_ms) || 0;
       const res = new EventEmitter();
       res.statusCode = r.status; res.headers = r.headers; res.setEncoding = function () {};
@@ -199,6 +220,13 @@ const orig = https.request;
 https.request = function (a, b, c) {
   const host = hostOf(a);
   if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return orig.apply(https, arguments);
+  if (host === 'sold-comps.test') {
+    // control.external_sold: { status: 200, body: {...} } ; the request is logged with the key header NAME only (never a value)
+    const ex = ctl().external_sold || {};
+    const hdrs = Object.keys((typeof a === 'object' && a.headers) || {});
+    log({ host: host, method: 'GET', path: typeof a === 'object' ? a.path : '', call: 'EXTERNAL_SOLD', headers: hdrs });
+    return fakeRequest({ hostname: host, path: '/external', headers: {} }, typeof b === 'function' ? b : c, 'external');
+  }
   if (host === 'openrouter.ai') {
     // control.openrouter: { status: 402, message: 'Insufficient credits' } answers every OpenRouter call with that error
     return fakeRequest({ hostname: host, path: '/openrouter', headers: {} }, typeof b === 'function' ? b : c, true);
