@@ -1563,7 +1563,8 @@ function buildSoldLookup(){
       try {
         var r = JSON.parse(fs.readFileSync(lp, 'utf8'));
         var l = r.listing || {};
-        var info = { conditionId: parseInt(l.condition_id || r.condition_id, 10) || null, lotQuantity: l.is_lot ? (parseInt(l.lot_quantity, 10) || 1) : 1 };
+        var info = { conditionId: parseInt(l.condition_id || r.condition_id, 10) || null, lotQuantity: l.is_lot ? (parseInt(l.lot_quantity, 10) || 1) : 1,
+          protectedSku: [r.sku, l.custom_sku, l.sku].some(function(n){ return n && l2Protected(String(n)); }) };
         if(r.ebay_item_id) byItem[String(r.ebay_item_id)] = info;
         bySku[String(r.sku)] = info;
         if(l.custom_sku) bySku[String(l.custom_sku)] = info;
@@ -1574,10 +1575,12 @@ function buildSoldLookup(){
 }
 var soldHistoryJob = null;
 function soldHistoryDeps(){
+  var lookup = buildSoldLookup();
   return {
     fetchPage: function(p, cb){ ebayCall('GET', p, null, cb); },
-    lookup: buildSoldLookup(),
-    skip: function(li){ return l2Protected(li.sku); },        // 3099-B1 / 3100-B1 never enter the history
+    lookup: lookup,
+    // 3099-B1 / 3100-B1 never enter the history: the order's SKU, or the local record that the item number or SKU belongs to (its own SKU or custom SKU)
+    skip: function(li){ var known = lookup(li); return l2Protected(li.sku) || !!(known && known.protectedSku); },
     save: writeSoldHistory
   };
 }

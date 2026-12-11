@@ -1337,7 +1337,7 @@ function settingsPageHtml(settings, role, run){
       + '</script>';
   var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Supplies estimate: $' + moneyText(s.supplies_per_order) + ' per order</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
-  return pageShell('Settings', role, '<h1>Settings</h1>' + offerRunHtml(run) + summary + soldHistoryPanelHtml() + form
+  return pageShell('Settings', role, '<h1>Settings</h1>' + offerRunHtml(run) + summary + (role === 'admin' ? soldHistoryPanelHtml() : '') + form
     + '<h2>Missing listing photos</h2><p>This looks at active listings and flags ones with no eBay-hosted pictures, including old private photo links eBay cannot open. The check only reads. Putting photos back on a listing needs Kendall\'s PIN and changes the pictures only. <a href="/photo-check">Open the photo page</a>.</p>'
     + photoRepairPanelHtml()
     + '<p>15% offers to watchers stay in Seller Hub. This app does not send those.</p>');

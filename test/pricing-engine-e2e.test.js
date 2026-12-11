@@ -30,13 +30,21 @@ const hosts = function (srv) { return calls(srv).map(function (c) { return c.hos
 test('2-year backfill: admin only, pages of 200, deduped by order line, protected SKU left out, status readable, safe to run again', async function (t) {
   const orders = []; for (let i = 1; i <= 450; i++) orders.push(order(i, SWITCH, 50 + (i % 40), 1 + (i % 700)));
   orders.push(order(900, 'Protected thing 4455-ABC', 99, 5, '3099-B1'));
-  const srv = await startServer({ policies: true, control: { fulfillment_orders: orders }, seed: function (d) { F.seedDataDir(d, [3185]); } });
+  // protected through the local record: the order carries an unrelated SKU, but its item number belongs to a record whose custom SKU is 3100-B1
+  const sneaky = order(901, 'Protected thing via item number', 99, 6, 'ZZZ-1'); sneaky.lineItems[0].legacyItemId = '777001';
+  orders.push(sneaky);
+  const srv = await startServer({ policies: true, control: { fulfillment_orders: orders }, seed: function (d) {
+    F.seedDataDir(d, [3185]);
+    const f = path.join(d, 'items', '3185', 'listing.json'); const rec = JSON.parse(fs.readFileSync(f, 'utf8'));
+    rec.ebay_item_id = '777001'; rec.listing = rec.listing || {}; rec.listing.custom_sku = '3100-B1'; fs.writeFileSync(f, JSON.stringify(rec));
+  } });
   t.after(function () { srv.stop(); });
+  assert.equal((await srv.reese('GET', '/api/pricing/sold-history')).__status, 403, 'the sold-history status is Kendall only too');
   assert.equal((await srv.reese('POST', '/api/pricing/sold-history/backfill', {})).__status, 403, 'Kendall only');
   const start = await srv.kendall('POST', '/api/pricing/sold-history/backfill', { delay_ms: 0 });
   assert.equal(start.success, true, JSON.stringify(start));
   let st; for (let i = 0; i < 80; i++) { st = (await srv.kendall('GET', '/api/pricing/sold-history')).status; if (st.backfill && st.backfill.status === 'done') break; await new Promise(function (r) { setTimeout(r, 150); }); }
-  assert.equal(st.backfill.status, 'done'); assert.equal(st.count, 450, '451 orders, one is a protected SKU');
+  assert.equal(st.backfill.status, 'done'); assert.equal(st.count, 450, '452 orders, two are protected (by SKU, and by the local record of the item number)');
   assert.equal(st.backfill.pages, 3); assert.ok(st.from && st.to);
   const pages = calls(srv).filter(function (c) { return /\/sell\/fulfillment\/v1\/order/.test(c.path || ''); });
   assert.equal(pages.length, 3); assert.ok(pages.every(function (c) { return /limit=200/.test(c.path); }));
@@ -44,7 +52,7 @@ test('2-year backfill: admin only, pages of 200, deduped by order line, protecte
   const again = await srv.kendall('POST', '/api/pricing/sold-history/backfill', { delay_ms: 0, restart: true });
   assert.equal(again.success, true);
   for (let i = 0; i < 80; i++) { st = (await srv.kendall('GET', '/api/pricing/sold-history')).status; if (!st.running && st.backfill.status === 'done' && st.backfill.duplicates > 0) break; await new Promise(function (r) { setTimeout(r, 150); }); }
-  assert.equal(st.count, 450, 'still 450'); assert.equal(st.backfill.added, 0); assert.equal(st.backfill.duplicates, 451 - 1);
+  assert.equal(st.count, 450, 'still 450'); assert.equal(st.backfill.added, 0); assert.equal(st.backfill.duplicates, 450);
   assert.equal(srv.callsNamed('AddItem').length + srv.callsNamed('ReviseFixedPriceItem').length, 0, 'reads only');
 });
 

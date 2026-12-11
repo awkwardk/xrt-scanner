@@ -135,9 +135,45 @@ test('/listings2: a draft shows its price source, the XRT sales count and date r
   await ctx.close();
 });
 
+test('Settings sold history button: success, error then continue, empty; staff do not see it', async ({ browser }) => {
+  const { ctx, page, errors } = await open(browser, '1111', '/settings');
+  const day = function (n) { return new Date(Date.now() - n * 86400000).toISOString(); };
+  const ord = function (i, price) { return { orderId: 'N' + i, creationDate: day(2 + i), orderPaymentStatus: 'PAID', lineItems: [{ lineItemId: 'M' + i, legacyItemId: '8' + i, sku: String(3000 + i), title: 'HP ProCurve 2510-24 switch', quantity: 1, lineItemCost: { value: String(price) } }] }; };
+  // empty: eBay has no orders in the window. Nothing is added, nothing breaks, the 3 saved sales stay.
+  control({ openrouter: { status: 200, content: SW }, fulfillment_orders: [] });
+  await page.locator('#shBackfill').click();
+  await expect(page.locator('#shStatus')).toContainText('Up to date', { timeout: 15000 });
+  await expect(page.locator('#shStatus')).toContainText('3 sales saved');
+  // error: eBay fails on the first page. The page says it stopped part way and offers to continue; nothing is lost.
+  control({ openrouter: { status: 200, content: SW }, fulfillment_orders: [ord(1, 40), ord(2, 44)], fulfillment_fail_at_offset: 0 });
+  await page.locator('#shBackfill').click();
+  await expect(page.locator('#shStatus')).toContainText('Stopped part way', { timeout: 15000 });
+  await expect(page.locator('#shBackfill')).toHaveText('Continue reading');
+  await expect(page.locator('#shBackfill')).toBeEnabled();
+  // success: eBay is back; continue, the two new sales are saved and the status says up to date
+  control({ openrouter: { status: 200, content: SW }, fulfillment_orders: [ord(1, 40), ord(2, 44)], fulfillment_fail_at_offset: 0, fulfillment_failed_once: true });
+  await page.locator('#shBackfill').click();
+  await expect(page.locator('#shStatus')).toContainText('5 sales saved', { timeout: 15000 });
+  await expect(page.locator('#shStatus')).toContainText('Up to date');
+  await expect(page.locator('#shBackfill')).toHaveText('Read the last 2 years of XRT sales');
+  // the server cannot be reached: the message says nothing was changed and the button comes back
+  await page.route('**/api/pricing/sold-history/backfill', function (r) { r.abort(); });
+  await page.locator('#shBackfill').click();
+  await expect(page.locator('#shStatus')).toContainText('Nothing was changed');
+  await expect(page.locator('#shBackfill')).toBeEnabled();
+  expect(errors().filter(function (e) { return !/ERR_FAILED/.test(e); })).toEqual([]);
+  await ctx.close();
+  // staff: no panel, and the status route refuses them
+  const s = await open(browser, '2222', '/settings');
+  await expect(s.page.locator('#shBackfill')).toHaveCount(0);
+  expect((await s.ctx.request.get('/api/pricing/sold-history')).status()).toBe(403);
+  expect(s.errors()).toEqual([]);
+  await s.ctx.close();
+});
+
 test('Settings has the XRT sold history panel (admin), reads the status and starts nothing by itself', async ({ browser }) => {
   const { ctx, page, errors } = await open(browser, '1111', '/settings');
-  await expect(page.locator('#shStatus')).toContainText('3 sales saved');
+  await expect(page.locator('#shStatus')).toContainText(/\d+ sales saved/);
   await expect(page.locator('#shStatus')).toContainText('Up to date');
   await expect(page.locator('#shBackfill')).toBeVisible();
   expect(errors()).toEqual([]);
