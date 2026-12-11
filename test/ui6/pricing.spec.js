@@ -122,6 +122,31 @@ test('scanner: the saved scan history lists every scan (price, source, verdict, 
   await ctx.close();
 });
 
+test('scanner: CHECK screen is tinted; an exception while drawing a good result does not replace it with a "not saved" result; a long history says how many are shown', async ({ browser }) => {
+  control({ openrouter: { status: 200, content: SW } });
+  const { ctx, page, errors } = await open(browser, '1111', '/');
+  // draw failure on a good scan: back to the scanner, nothing claims "not saved"
+  await page.evaluate(function () { var orig = showResult; window.showResult = function (d) { window.showResult = orig; throw new Error('draw failed'); }; });
+  await scanNow(page);
+  await expect(page.locator('#scannerScreen')).toHaveClass(/active/);
+  await expect(page.locator('#resultScreen')).not.toHaveClass(/active/);
+  await expect(page.locator('body')).not.toContainText('NOT saved');
+  await page.evaluate(function () { isAnalyzing = false; scanLocked = false; });
+  // CHECK has a tinted background (not black)
+  control({ openrouter: { status: 200, content: 'Juniper EX4200-24T switch' }, browse_fail: 403 });
+  await scanNow(page);
+  await expect(page.locator('#resultScreen')).toHaveClass(/check/);
+  const bg = await page.locator('#resultScreen').evaluate(function (el) { return getComputedStyle(el).backgroundColor; });
+  expect(bg).not.toBe('rgba(0, 0, 0, 0)'); expect(bg).not.toBe('rgb(0, 0, 0)');
+  // more scans saved than shown
+  await page.route('**/api/scan-history*', function (r) { r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, total: 1200, scans: [{ at: new Date().toISOString(), item_name: 'x', verdict: 'KEEP', price: 50, source_label: 'XRT sold history' }] }) }); });
+  await page.evaluate(function () { showHistory(); });
+  await expect(page.locator('#historyList')).toContainText('SAVED: 1200 scans (showing the newest 1)');
+  await page.unroute('**/api/scan-history*');
+  expect(errors()).toEqual([]);
+  await ctx.close();
+});
+
 test('scanner history screen: empty, load error and export with nothing saved each say so (no crash, no console error)', async ({ browser }) => {
   const { ctx, page, errors } = await open(browser, '1111', '/');
   await page.route('**/api/scan-history*', function (r) { r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, total: 0, scans: [] }) }); });

@@ -33,6 +33,7 @@ test('2-year backfill: admin only, pages of 200, deduped by order line, protecte
   // protected through the local record: the order carries an unrelated SKU, but its item number belongs to a record whose custom SKU is 3100-B1
   const sneaky = order(901, 'Protected thing via item number', 99, 6, 'ZZZ-1'); sneaky.lineItems[0].legacyItemId = '777001';
   orders.push(sneaky);
+  orders.push(order(902, 'Server board lot 3099-B1 pallet', 99, 7, 'QQ-9'));        // the title names a protected SKU
   const srv = await startServer({ policies: true, control: { fulfillment_orders: orders }, seed: function (d) {
     F.seedDataDir(d, [3185]);
     const f = path.join(d, 'items', '3185', 'listing.json'); const rec = JSON.parse(fs.readFileSync(f, 'utf8'));
