@@ -7,6 +7,7 @@
 // and shown, and they do not lower the price.
 
 var WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+var OWN_WINDOW_MS = 730 * 24 * 60 * 60 * 1000;   // XRT's own sold history (Fulfillment getOrders) reaches back two years
 var PARTS_OF_WORKING = 0.70;
 // Active asks this far under the model estimate are not the item.
 var FAR_BELOW = 0.35;
@@ -88,11 +89,11 @@ function parseSoldDate(value){
   var t = Date.parse(s);
   return isNaN(t) ? null : t;
 }
-function withinWindow(soldDate, now){
+function withinWindow(soldDate, now, windowMs){
   var t = parseSoldDate(soldDate);
   if(t == null) return false;
   var end = Number(now) || Date.now();
-  return t >= (end - WINDOW_MS) && t <= (end + 36 * 60 * 60 * 1000);
+  return t >= (end - (windowMs || WINDOW_MS)) && t <= (end + 36 * 60 * 60 * 1000);
 }
 function compFamily(comp){
   var id = parseInt(comp && comp.conditionId, 10);
@@ -221,7 +222,7 @@ function relevantSolds(solds, opts){
   var lotMode = opts.lotMode || (opts.isLot ? 'lot' : 'single');
   return (solds || []).filter(function(comp){
     if(!compMatchesIdentity(comp, tokens)) return false;
-    if(!withinWindow(comp.soldDate, now)) return false;
+    if(!withinWindow(comp.soldDate, now, comp.ownHistory ? OWN_WINDOW_MS : WINDOW_MS)) return false;
     if(buyerTotal(comp) <= 0) return false;
     if(lotMode === 'any') return true;
     if(lotMode === 'lot') return isLotComp(comp);
@@ -331,6 +332,9 @@ function groundPrice(opts){
   var lookupReason = (opts.lookup && opts.lookup.reason) || '';
   function soldGap(extra){
     var tail = extra || '';
+    if(lookupReason === 'lookup_error'){
+      return 'Price lookup failed. ' + tail + 'This is not the same as no sales. Low confidence — check this price before listing.';
+    }
     if(lookupReason === 'sold_lookup_blocked'){
       return 'Sold lookup blocked. ' + tail + 'This is not the same as no sales. Low confidence — check this price before listing.';
     }
@@ -340,6 +344,7 @@ function groundPrice(opts){
     return 'No sales found. ' + tail + 'Low confidence — check this price before listing.';
   }
   function gapReason(){
+    if(lookupReason === 'lookup_error') return 'lookup_error';
     if(lookupReason === 'sold_lookup_blocked') return 'sold_lookup_blocked';
     if((opts.rawSoldCount || 0) > 0) return 'no_matching_solds';
     return 'no_sales_found';
@@ -361,7 +366,7 @@ function groundPrice(opts){
     if(suggested > high) suggested = high;
     ceiling = high;
     basis = 'sold_median';
-    note = totals.length + ' sold comp' + (totals.length === 1 ? '' : 's') + ' in the last 90 days, same condition, shipping included. Median $' + dollars(mid) + '. Highest was $' + dollars(high) + '. This price is not above that.';
+    note = totals.length + (matched.length && matched.every(function(c){ return c.ownHistory; }) ? ' of XRT\'s own sale' : ' sold comp') + (totals.length === 1 ? '' : 's') + (matched.length && matched.every(function(c){ return c.ownHistory; }) ? ' in the last two years, same condition, price paid. Median $' : ' in the last 90 days, same condition, shipping included. Median $') + dollars(mid) + '. Highest was $' + dollars(high) + '. This price is not above that.';
   } else {
     suggested = estimate > 0 ? estimate : ai;
     // A strict ask can only stop a later raise. It never pulls the model estimate down.
@@ -561,6 +566,7 @@ function parseBrowseActives(body){
     return comp;
   }).filter(function(c){ return c.price > 0 && c.title; });
 }
+// NOT USED by the app any more: the app no longer fetches eBay's sold-search page (a test keeps it that way). Kept only as a pure parser.
 function parseSoldSearchHtml(html){
   var src = String(html || '');
   var chunks = src.split(/class="s-(?:item|card)(?:__wrapper)?"/);
@@ -643,7 +649,7 @@ function soldPageEmptyKind(status, html, parsedCount){
   return 'blocked';
 }
 function lookupReason(attempts){
-  var sold = (attempts || []).filter(function(a){ return a && (a.source === 'insights' || a.source === 'soldpage'); });
+  var sold = (attempts || []).filter(function(a){ return a && (a.source === 'insights' || a.source === 'soldpage' || a.source === 'ownsold'); });
   if(sold.some(function(a){ return a.results > 0; })) return '';
   var cleanEmpty = sold.some(function(a){
     var status = parseInt(a.status, 10);
@@ -669,7 +675,9 @@ function basisLine(listing){
 function compsHtml(listing){
   listing = listing || {};
   var bits = [];
-  if(listing.comps_reason === 'sold_lookup_blocked'){
+  if(listing.comps_reason === 'lookup_error'){
+    bits.push('<div style="flex:1 0 100%;color:#e65100;font-weight:bold;">Price lookup failed. This is not "no sales" - check by hand.</div>');
+  } else if(listing.comps_reason === 'sold_lookup_blocked'){
     bits.push('<div style="flex:1 0 100%;color:#e65100;font-weight:bold;">Sold lookup blocked. eBay did not return sold listings, so this is not "no sales".</div>');
   } else if(listing.comps_reason === 'no_sales_found'){
     bits.push('<div style="flex:1 0 100%;color:#e65100;font-weight:bold;">No sales found for this search.</div>');
@@ -761,5 +769,10 @@ module.exports = {
   compsHtml: compsHtml,
   mainDeviceQuery: mainDeviceQuery,
   accessoryMismatch: accessoryMismatch,
-  stripInventoryStickers: stripInventoryStickers
+  stripInventoryStickers: stripInventoryStickers,
+  OWN_WINDOW_MS: OWN_WINDOW_MS,
+  compFamily: compFamily,
+  lotCount: lotCount,
+  reviewActiveList: reviewActiveList,
+  median: median
 };

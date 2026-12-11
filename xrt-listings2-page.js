@@ -40,6 +40,7 @@ var CSS = [
   '.sel{position:absolute;left:4px;top:4px;background:#fff;border-radius:8px;width:44px;height:44px;display:flex;align-items:center;justify-content:center}',
   '.sel input{width:24px;height:24px}',
   '.sec{padding:6px 12px;border-top:1px solid #eceef1}',
+  '.prlink{display:inline-flex;align-items:center;min-height:44px;margin-left:6px}',
   '.sec:first-of-type{border-top:0}',
   '.row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}',
   '.row .grow{flex:1;min-width:0}',
@@ -296,6 +297,11 @@ var CLIENT = String(function () {
     var inc = it.included.length ? it.included.map(esc).join('; ') : 'nothing listed';
     var notInc = it.not_included.length ? it.not_included.map(esc).join('; ') : 'nothing listed';
     var priceNote = it.price.note ? ' <span class="lab">' + esc(it.price.note) + '</span>' : '';
+    // where the price evidence came from: the same source labels as the floor scanner, the match count and date range, and a Product Research link
+    var pe = it.pricing, prLink = pe && pe.product_research_url ? ' <a class="prlink" href="' + esc(pe.product_research_url) + '" target="_blank" rel="noopener">Product Research</a>' : '';
+    var peLine = pe ? '<div class="small" id="pricing_' + it.sku + '"><span class="lab">PRICE SOURCE</span> <b>' + esc(pe.source_label) + '</b>' + (pe.own && pe.own.count ? ' (' + pe.own.count + ' of XRT\'s sales, ' + esc(pe.own.from) + (pe.own.from === pe.own.to ? '' : ' to ' + esc(pe.own.to)) + ')' : '') + prLink
+      + (pe.source === 'lookup_error' || pe.source === 'no_data' ? '<div class="err">' + esc(pe.comp_summary) + '</div>' : '')
+      + (pe.external_sold_test ? '<div class="lab" id="exttest_' + it.sku + '">External test, not used for the price: ' + (pe.external_sold_test.error ? esc(pe.external_sold_test.error) : pe.external_sold_test.count + ' sales, median ' + money(pe.external_sold_test.median)) + '</div>' : '') + '</div>' : '';
     var accept = it.offer_left_off ? '<div id="offeroff_' + it.sku + '">' + esc(it.offer_left_off) + '</div><div class="lab">' + esc(it.auto_accept.source_text) + ' (not sent)</div>' : it.auto_accept.amount != null ? '<div>' + esc(it.auto_accept.text) + '</div><div class="lab">' + esc(it.auto_accept.source_text) + '</div>' : '<div class="lab">No auto-accept until there is a price.</div>';
     var editable = it.status !== 'listed' || ROLE === 'admin';
     var E = function (what) { return editable ? '<button class="edit" data-edit="' + what + '" data-sku="' + it.sku + '">edit</button>' : ''; };
@@ -305,7 +311,7 @@ var CLIENT = String(function () {
       + '<div class="photo"' + (it.photos && it.photos.length ? ' data-act="viewer" data-sku="' + it.sku + '" data-i="0"' : '') + '>' + photo + cb + '</div>'
       + thumbsHtml(it)
       + '<div class="sec"><div class="lab">SKU ' + esc(it.sku) + '</div>' + (editable ? '<div class="titlewrap" data-edit="title" data-sku="' + it.sku + '" role="button" tabindex="0">' : '<div class="titlewrap">') + '<span class="title">' + esc(it.title) + '</span>' + (editable ? '<span class="editlink">edit</span>' : '') + '</div></div>'
-      + '<div class="sec"><div class="row"><div class="grow"><span class="lab">PRICE</span> <span class="val">' + money(it.price.amount) + '</span>' + priceNote + '</div><div>' + priceEdit + '</div></div>'
+      + '<div class="sec"><div class="row"><div class="grow"><span class="lab">PRICE</span> <span class="val">' + money(it.price.amount) + '</span>' + priceNote + peLine + '</div><div>' + priceEdit + '</div></div>'
       + '<div class="row"><div class="grow">' + accept + '</div><div>' + acceptEdit + '</div></div></div>'
       + '<div class="sec"><div class="row"><div class="grow"><div><span class="lab">WEIGHT</span> ' + weightLine + '</div>'
       + '<div><span class="lab">BOX</span> ' + (b.text ? esc(b.text) + (b.set_by_you ? ' <span class="lab">(set by you)</span>' : '') : '<span class="lab">not saved</span>') + '</div>'

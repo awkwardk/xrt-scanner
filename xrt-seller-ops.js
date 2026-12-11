@@ -1291,6 +1291,19 @@ function noteBox(text){
   return '<p style="background:#fff8e1;border:1px solid #f9a825;padding:12px 14px;border-radius:8px;">' + body + '</p>';
 }
 
+function soldHistoryPanelHtml(){
+  var button = 'display:block;width:100%;max-width:420px;box-sizing:border-box;margin:8px 0;padding:14px 16px;font-size:17px;font-weight:bold;color:#fff;border:none;border-radius:8px;background:#1565c0;';
+  return '<h2>XRT sold history</h2><div id="soldHistory">'
+    + '<p>The price check uses XRT\'s own sales first (the last two years, read from your eBay orders). This only reads orders. It changes nothing on eBay.</p>'
+    + '<p id="shStatus" style="font-weight:bold;">Checking...</p>'
+    + '<button type="button" id="shBackfill" style="' + button + '">Read the last 2 years of XRT sales</button>'
+    + '<script>(function(){'
+    + 'var st=document.getElementById("shStatus"),bt=document.getElementById("shBackfill"),timer=null;'
+    + 'function show(s){var b=s.backfill||{};st.textContent=s.count+" sales saved"+(s.from?(", "+String(s.from).slice(0,10)+" to "+String(s.to).slice(0,10)):"")+(s.running?". Reading now...":(b.status==="done"?". Up to date.":(b.status==="running"?". Stopped part way"+(b.error?(": "+b.error):"")+". Tap the button to continue.":". Not read yet.")));bt.disabled=!!s.running;bt.textContent=s.running?"Reading...":(b.status==="running"?"Continue reading":"Read the last 2 years of XRT sales");}'
+    + 'function poll(){fetch("/api/pricing/sold-history").then(function(r){return r.json();}).then(function(d){show(d.status);if(d.status.running){clearTimeout(timer);timer=setTimeout(poll,2000);}}).catch(function(){st.textContent="Could not read the status. Reload the page.";});}'
+    + 'bt.onclick=function(){bt.disabled=true;fetch("/api/pricing/sold-history/backfill",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(d){if(!d.success){st.textContent=d.error||"Could not start.";bt.disabled=false;return;}poll();}).catch(function(){st.textContent="Could not reach the server. Nothing was changed.";bt.disabled=false;});};'
+    + 'poll();})();</script></div>';
+}
 function settingsPageHtml(settings, role, run){
   var s = normalizeSettings(settings);
   var tiers = s.markdown_tiers.map(function(tier, i){
@@ -1324,7 +1337,7 @@ function settingsPageHtml(settings, role, run){
       + '</script>';
   var summary = '<ul><li>Auto-accept: ' + s.best_offer_accept_pct + '% of the current price</li><li>Floor: ' + s.floor_pct + '% of the original price, and at least $' + moneyText(s.min_threshold) + '</li><li>Supplies estimate: $' + moneyText(s.supplies_per_order) + ' per order</li><li>Local photos stay ' + s.photo_keep_days + ' days after eBay hosts them</li><li>Pre-clear snapshots stay ' + s.snapshot_keep_days + ' days, and the newest one stays</li>'
     + s.markdown_tiers.map(function(tier){ return '<li>' + htmlEscape(tierLabel(tier)) + '</li>'; }).join('') + '</ul>';
-  return pageShell('Settings', role, '<h1>Settings</h1>' + offerRunHtml(run) + summary + form
+  return pageShell('Settings', role, '<h1>Settings</h1>' + offerRunHtml(run) + summary + soldHistoryPanelHtml() + form
     + '<h2>Missing listing photos</h2><p>This looks at active listings and flags ones with no eBay-hosted pictures, including old private photo links eBay cannot open. The check only reads. Putting photos back on a listing needs Kendall\'s PIN and changes the pictures only. <a href="/photo-check">Open the photo page</a>.</p>'
     + photoRepairPanelHtml()
     + '<p>15% offers to watchers stay in Seller Hub. This app does not send those.</p>');
