@@ -103,7 +103,7 @@ test('syncRecent only asks for orders since the last sync', function (t, done) {
     assert.equal(err, null);
     const filter = decodeURIComponent(/filter=([^&]+)/.exec(f.calls[0])[1]);
     const from = Date.parse(/creationdate:\[([^.]+\.\d+Z)/.exec(filter)[1]);
-    assert.ok(from >= NOW - 6 * 86400000 && from <= NOW - 4 * 86400000, 'about 5 days back, not two years: ' + new Date(from).toISOString());
+    assert.ok(from >= NOW - 18 * 86400000 && from <= NOW - 16 * 86400000, 'about 17 days back (last sync plus 14 days of overlap), not two years: ' + new Date(from).toISOString());
     done();
   });
 });
@@ -249,4 +249,18 @@ test('scanVerdict: active asks above the sell price are CHECK, not KEEP', functi
   assert.strictEqual(E2.scanVerdict({ price: 80, source: E2.SOURCE.ACTIVE }, 30, 8), 'CHECK');
   assert.strictEqual(E2.scanVerdict({ price: 80, source: E2.SOURCE.OWN }, 30, 8), 'KEEP');
   assert.strictEqual(E2.scanVerdict({ price: 5, source: E2.SOURCE.ACTIVE }, 30, 8), 'RECYCLE');
+});
+
+test('ordersToSales / mergeSales: partial refunds use the price kept, un-itemised partial refunds are not used, and an order cancelled or refunded after it was cached is removed', function () {
+  const E2 = require('../xrt-price-engine');
+  const mk = function (id, pay, cancel, extra) { return { orderId: id, creationDate: new Date().toISOString(), orderPaymentStatus: pay, cancelStatus: { cancelState: cancel || 'NONE_REQUESTED' }, lineItems: [Object.assign({ lineItemId: 'L' + id, legacyItemId: '1' + id, sku: 'S' + id, title: 'Cisco 2960 switch', quantity: 1, lineItemCost: { value: '100' } }, extra || {})] }; };
+  const cache = E2.emptyCache();
+  E2.mergeSales(cache, E2.ordersToSales({ orders: [mk('a', 'PAID'), mk('b', 'PAID'), mk('c', 'PAID')] }));
+  assert.strictEqual(Object.keys(cache.sales).length, 3);
+  // later: a is cancelled, b fully refunded, c partially refunded 30 (itemised), d partially refunded without detail
+  const later = E2.ordersToSales({ orders: [mk('a', 'PAID', 'CANCELED'), mk('b', 'FULLY_REFUNDED'), mk('c', 'PARTIALLY_REFUNDED', null, { refunds: [{ amount: { value: '30' } }] }), mk('d', 'PARTIALLY_REFUNDED')] });
+  assert.deepStrictEqual(later.map(function (x) { return x.unit_price; }), [70]);
+  E2.mergeSales(cache, later);
+  assert.deepStrictEqual(Object.keys(cache.sales).sort(), ['c|Lc'], 'a and b are gone');
+  assert.strictEqual(cache.sales['c|Lc'].unit_price, 70, 'c now has the price kept after the refund');
 });

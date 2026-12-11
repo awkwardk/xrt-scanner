@@ -104,18 +104,26 @@ function saleKey(orderId, lineItemId) { return String(orderId) + '|' + String(li
  */
 function ordersToSales(payload, lookup, skip) {
   var out = [];
+  out.dropKeys = [];                                                       // order lines that are no longer a sale (cancelled or refunded later): removed from the cache
   ((payload && payload.orders) || []).forEach(function (order) {
     if (!order) return;
     var cancel = order.cancelStatus && order.cancelStatus.cancelState;
-    if (cancel === 'CANCELED' || cancel === 'CANCELLED') return;
     var pay = String(order.orderPaymentStatus || '');
-    if (pay && !/^(PAID|PARTIALLY_REFUNDED)$/.test(pay)) return;          // not paid, failed, or fully refunded: not a sale
+    var notSale = cancel === 'CANCELED' || cancel === 'CANCELLED' || (pay && !/^(PAID|PARTIALLY_REFUNDED)$/.test(pay));   // cancelled, unpaid, failed or fully refunded
+    if (notSale) { (order.lineItems || []).forEach(function (li) { if (li) out.dropKeys.push(saleKey(order.orderId, li.lineItemId || li.legacyItemId)); }); return; }
     (order.lineItems || []).forEach(function (li) {
       if (!li) return;
       if (typeof skip === 'function' && skip(li)) return;
       var cost = (li.discountedLineItemCost && li.discountedLineItemCost.value) || (li.lineItemCost && li.lineItemCost.value);
       var qty = parseInt(li.quantity, 10) || 1;
       var total = num(cost);
+      var adjusted = false;
+      if (pay === 'PARTIALLY_REFUNDED') {
+        // the price actually kept: take off what was refunded on this line; if the refund is not itemised the price is unknown, so it is not used
+        var refunds = (li.refunds || []).reduce(function (a, r) { return a + num(r && r.amount && r.amount.value); }, 0);
+        if (!(refunds > 0)) { out.dropKeys.push(saleKey(order.orderId, li.lineItemId || li.legacyItemId)); return; }
+        total = total - refunds; adjusted = true;
+      }
       if (!(total > 0)) return;
       var extra = (typeof lookup === 'function' ? lookup(li) : null) || {};
       var title = String(li.title || '');
@@ -124,7 +132,7 @@ function ordersToSales(payload, lookup, skip) {
         key: saleKey(order.orderId, li.lineItemId || li.legacyItemId), orderId: String(order.orderId || ''), itemId: String(li.legacyItemId || ''),
         sku: String(li.sku || ''), title: title, unit_price: round2(total / qty), qty: qty, lot: lot,
         sold_at: order.creationDate || '', condition_id: extra.conditionId ? parseInt(extra.conditionId, 10) : null,
-        tokens: pricing.identityTokens({ listing: { title: title } })
+        tokens: pricing.identityTokens({ listing: { title: title } }), adjusted: adjusted
       });
     });
   });
@@ -134,9 +142,10 @@ function ordersToSales(payload, lookup, skip) {
 function mergeSales(cache, sales) {
   cache.sales = cache.sales || {};
   var added = 0, dup = 0;
+  (sales && sales.dropKeys || []).forEach(function (k) { if (cache.sales[k]) { delete cache.sales[k]; } });
   (sales || []).forEach(function (s) {
     if (!s || !s.key) return;
-    if (cache.sales[s.key]) { dup++; return; }
+    if (cache.sales[s.key]) { if (s.adjusted && cache.sales[s.key].unit_price !== s.unit_price) cache.sales[s.key] = s; dup++; return; }   // a later partial refund corrects the stored price
     cache.sales[s.key] = s; added++;
   });
   return { added: added, duplicates: dup };
@@ -186,11 +195,11 @@ function backfill(cache, deps, opts, done) {
     });
   })();
 }
-/** Ongoing sync: only orders since the last sync (two days of overlap; the cache skips duplicates). */
+/** Ongoing sync: only orders since the last sync (14 days of overlap, so later cancels and refunds are caught; the cache skips duplicates). */
 function syncRecent(cache, deps, opts, done) {
   opts = opts || {};
   var now = opts.now || Date.now();
-  var since = cache.synced_at ? Math.max(Date.parse(cache.synced_at) - 2 * DAY_MS, now - HISTORY_DAYS * DAY_MS) : now - 30 * DAY_MS;
+  var since = cache.synced_at ? Math.max(Date.parse(cache.synced_at) - 14 * DAY_MS, now - HISTORY_DAYS * DAY_MS) : now - 30 * DAY_MS;
   var saved = cache.backfill;
   var tmp = { sales: cache.sales, backfill: null, synced_at: cache.synced_at };
   var realDeps = Object.assign({}, deps, { save: function () { deps.save && deps.save({ version: cache.version || 1, sales: tmp.sales, backfill: saved, synced_at: cache.synced_at }); } });

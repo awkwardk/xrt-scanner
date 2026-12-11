@@ -34,5 +34,6 @@ The direct scrape of `ebay.com/sch/i.html?LH_Sold=1` and the Marketplace Insight
 - Active asks at or above the sell price give CHECK, never KEEP (asks are a ceiling).
 - A failed ongoing sync no longer leaves the saved backfill status at "running".
 - The external sold-comps URL must be https and times out after 8 seconds.
-- Known and left alone: a PARTIALLY_REFUNDED order is stored at the full line price; an order cancelled after it was cached stays in the cache; 
-- Protected SKUs and sold history: a sale is skipped if the order's SKU is protected, or if its item number / SKU belongs to a local record whose SKU or custom SKU is protected (`l2Protected`). Both `GET /api/pricing/sold-history` and the backfill POST are admin only; `/api/scan-history` is readable by staff because the scanner needs it.
+- Refunds and cancels: a partly refunded line is stored at the price kept (an un-itemised partial refund is not used). An order cancelled or refunded after it was cached is removed when a later sync sees it; the ongoing sync re-reads the last 14 days.
+- - Protected SKUs and sold history: a sale is skipped if the order's SKU is protected, or if its item number / SKU belongs to a local record whose SKU or custom SKU is protected (`l2Protected`). Both `GET /api/pricing/sold-history` and the backfill POST are admin only; `/api/scan-history` is readable by staff because the scanner needs it.
+- Known limit: a sale of an item with no local record and an order SKU that is not protected cannot be recognised as protected; the engine only has the order's SKU and the local records to go on. Run against real eBay data this has not been seen.
