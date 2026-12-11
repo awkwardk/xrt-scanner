@@ -1580,7 +1580,7 @@ function soldHistoryDeps(){
     fetchPage: function(p, cb){ ebayCall('GET', p, null, cb); },
     lookup: lookup,
     // 3099-B1 / 3100-B1 never enter the history: the order's SKU, or the local record that the item number or SKU belongs to (its own SKU or custom SKU)
-    skip: function(li){ var known = lookup(li); return l2Protected(li.sku) || !!(known && known.protectedSku) || (!String(li.sku || '').trim() && !known) || /\b(3099|3100)-B1\b/i.test(String(li.title || '')); },
+    skip: function(li){ var known = lookup(li); return l2Protected(li.sku) || !!(known && known.protectedSku) || /\b(3099|3100)-B1\b/i.test(String(li.title || '')); },
     save: writeSoldHistory
   };
 }
