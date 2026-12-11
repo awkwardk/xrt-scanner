@@ -192,3 +192,39 @@ test('/listings2 regression trace over a Submit Item draft: it shows on the page
   assert.equal(again.success, false);
   assert.equal(srv.callsNamed('AddItem').length, 1);
 });
+
+async function fastSubmit(srv, extra) {
+  return srv.kendall('POST', '/api/fast-submit', Object.assign({
+    transcript: 'Alien ALR-9800 RFID reader, powers on, 3 pounds, 10 by 8 by 4 inches, shelf A1',
+    shelf: 'A1', condition_id: 3000, photos: [jpg, jpg, jpg, jpg, jpg, jpg],
+    manual_package: { lbs: 3, oz: 0, length: 12, width: 10, height: 6 }
+  }, extra || {}));
+}
+
+test('/api/fast-submit regression trace (shared code untouched by the Submit Item change): refusals, a 7000 draft keeps For Parts, a 1500 draft says New Open Box without sealed, the check runs and the audit waits for it', async function (t) {
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: control(), seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  // refusals write nothing
+  assert.equal((await fastSubmit(srv, { transcript: '' })).__status, 400);
+  assert.equal((await fastSubmit(srv, { condition_id: 0 })).__status, 400);
+  assert.equal((await fastSubmit(srv, { photos: [jpg] })).__status, 400);
+  // 7000
+  const a = await fastSubmit(srv, { condition_id: 7000, transcript: 'Alien ALR-9800 RFID reader, does not power on, for parts, 3 pounds, 10 by 8 by 4 inches, shelf A1' });
+  assert.equal(a.success, true, JSON.stringify(a));
+  const sku7 = a.sku;
+  const r7 = await waitFor(srv, sku7, function (x) { return x.listing && x.l2 && x.l2.aspects; });
+  assert.match(r7.listing.title, /For Parts/);
+  assert.ok(r7.listing.title.length <= 80);
+  assert.ok(!/used condition/i.test(r7.listing.description_html + ' ' + r7.listing.condition_box));
+  assert.equal((await srv.kendall('GET', '/api/listings2/review/' + sku7)).review.specifics_checked, true);
+  // 1500
+  const b = await fastSubmit(srv, { condition_id: 1500, transcript: 'Alien ALR-9800 RFID reader, factory sealed box opened, 3 pounds, 10 by 8 by 4 inches, shelf A2', shelf: 'A2' });
+  assert.equal(b.success, true, JSON.stringify(b));
+  const r15 = await waitFor(srv, b.sku, function (x) { return x.listing && x.l2 && x.l2.aspects; });
+  assert.match(r15.listing.title, /New Open Box$/);
+  assert.ok(!/sealed/i.test(r15.listing.title + ' ' + r15.listing.description_html + ' ' + r15.listing.condition_box));
+  // the check ran for both; the post-generation pipeline is NOT part of this path (it never was)
+  const log = srv.log();
+  assert.ok(log.indexOf('SKU ' + sku7 + ' draft checked with eBay') >= 0 && log.indexOf('SKU ' + b.sku + ' draft checked with eBay') >= 0);
+  assert.equal(srv.callsNamed('AddItem').length, 0);
+});
