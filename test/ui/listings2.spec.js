@@ -346,15 +346,14 @@ test('Kendall: Check item specifics with eBay fills only from facts and shows wh
   await ctx.close();
 });
 
-test('Kendall: a clear "Live sending ON" banner shows while the switch is on, with the time it turns off, and goes away when it is off', async ({ browser }) => {
+test('Kendall: a clear "Live sending ON" banner shows while the switch is on, stays on until turned off, and goes away when it is off', async ({ browser }) => {
   const ctx = await login(browser, '1111');
   const page = await ctx.newPage();
   await page.goto('/listings2');
   const banner = page.locator('#livebanner');
   await expect(banner).toBeVisible();
   await expect(banner).toContainText('Live sending ON');
-  await expect(banner).toContainText('turns off by itself at');
-  await expect(banner).toContainText('min)');
+  await expect(banner).toContainText('stays on until you turn it off');   // changed on purpose (round 5): no two-hour timer
   const box = await banner.boundingBox();
   const top = await page.locator('.top').boundingBox();
   expect(box.y).toBeLessThan(top.y + 1);                                   // above the title bar and filters, first thing on the page

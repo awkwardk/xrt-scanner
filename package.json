@@ -7,7 +7,7 @@
     "start": "node server.js",
     "test": "node xrt-test-suite.js server.js",
     "test:ui": "playwright test --config=playwright.config.js",
-    "test:listings2": "node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js test/listings2-round4.test.js test/listings2-round4-e2e.test.js test/listings2-round4c.test.js && playwright test --config=playwright.listings2.config.js --trace off && playwright test --config=playwright.listings2-round4.config.js --trace off"
+    "test:listings2": "node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js test/listings2-round4.test.js test/listings2-round4-e2e.test.js test/listings2-round4c.test.js test/listings2-round5.test.js test/listings2-round5-e2e.test.js && playwright test --config=playwright.listings2.config.js --trace off && playwright test --config=playwright.listings2-round4.config.js --trace off && playwright test --config=playwright.listings2-round5.config.js --trace off"
   },
   "engines": {
     "node": ">=18.0.0"

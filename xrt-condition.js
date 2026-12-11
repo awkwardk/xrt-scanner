@@ -1150,10 +1150,10 @@ function publishBlockReasons(record){
 }
 
 var LOT_COUNT_WORDS = { one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10, eleven:11, twelve:12 };
-function expandLotCountWords(text){
-  var s = String(text || '').toLowerCase();
+function expandLotCountWords(text, keepCase){
+  var s = keepCase ? String(text || '') : String(text || '').toLowerCase();
   Object.keys(LOT_COUNT_WORDS).forEach(function(w){
-    s = s.replace(new RegExp('\\b' + w + '\\b', 'g'), String(LOT_COUNT_WORDS[w]));
+    s = s.replace(new RegExp('\\b' + w + '\\b', 'gi'), String(LOT_COUNT_WORDS[w]));
   });
   return s;
 }
@@ -1167,16 +1167,23 @@ function stripLotMeasureNoise(text){
     .trim();
 }
 function lotCountsIn(text, kind){
-  var s = expandLotCountWords(stripLotMeasureNoise(text));
+  var s = expandLotCountWords(stripLotMeasureNoise(text), kind === 'x');   // "N x" keeps its case: an upper-case X glued to a number is a model suffix
   var found = [];
-  var re = kind === 'x'
-    ? /\b(\d+)\s*x\b/g
-    : /(?:lot|bundle|set|pack)s?\s+of\s+(\d+)/g;
+  // Only explicit quantity wording counts. A model number such as HP 87X, 58A or 3000X is never a lot count: "87X" has no space
+  // before the x, so "N x" needs spaces on both sides and a word after it, and the number must not be glued to letters or digits.
+  var res = kind === 'x'
+    ? [/(?<![A-Za-z0-9\-.])(\d{1,2})(?:x|\s+[xX])\s+(?=[A-Za-z])/g]
+    : [/(?:lot|bundle|set|pack)s?\s+of\s+(\d+)/g,
+       /\b(?:qty|quantity)\.?\s*:?\s*(\d+)\b/g,
+       /(?<![A-Za-z0-9\-.])(\d{1,2})[\s-]*pack\b/g,
+       /\((\d{1,2})\)\s*(?:pack|pcs|pieces|count)\b/g];
   var m;
-  while((m = re.exec(s))){
-    var n = parseInt(m[1], 10);
-    if(n > 0 && n < 100) found.push(n);
-  }
+  res.forEach(function(re){
+    while((m = re.exec(s))){
+      var n = parseInt(m[1], 10);
+      if(n > 0 && n < (kind === 'x' ? 25 : 100)) found.push(n);   // "87x" is a model, not 87 units
+    }
+  });
   return found;
 }
 function oneCount(nums){
@@ -1305,13 +1312,93 @@ function lotCountMismatch(record, siblings){
     text: lotCountFlagText(src)
   };
 }
+// ───────── Country/Region of Manufacture: verified only ─────────
+function isCountryOfMakeName(name){
+  return /^country(?:\s*\/\s*region)?\s+of\s+(?:manufacture|origin)$/i.test(String(name || '').trim());
+}
+/**
+ * The country is only kept when it was read off a label/photo (visionData.label_country / country_of_origin) or was typed by a
+ * person (an entry in the specifics editor, an edit on the old page, or the words in the spoken/typed notes). A guess from the
+ * AI (for example "Japan" on a toner) is never kept.
+ */
+function countryVerified(record, name, value){
+  record = record || {}; var listing = record.listing || {}; var v = String(value == null ? '' : value).trim().toLowerCase();
+  if(!v) return false;
+  var src = record.l2 && record.l2.specific_sources && record.l2.specific_sources[name];
+  if(src && (src.confirmed || src.from)) return true;
+  var hist = Array.isArray(listing.edit_history) ? listing.edit_history : [];
+  if(hist.some(function(h){ return h && String(h.field || '').toLowerCase() === ('item_specifics.' + String(name).toLowerCase()) && String(h.to || '').trim().toLowerCase() === v; })) return true;
+  var vd = record.visionData || {};
+  var label = String(vd.label_country || vd.country_of_origin || vd.country_of_manufacture || '').trim().toLowerCase();
+  if(label && label === v) return true;
+  var meta = record.meta || {};
+  var said = [meta.notes, meta.test_notes, meta.voice_transcript].filter(Boolean).join(' ').toLowerCase();
+  return said.indexOf(v) >= 0 && /\b(?:made|manufactured|built|assembled|product of|origin)\b/.test(said);
+}
+/** Removes unverified Country/Region of Manufacture values from the record's item specifics. Returns the names removed. */
+function dropUnverifiedCountry(record){
+  var spec = record && record.listing && record.listing.item_specifics;
+  var gone = [];
+  if(!spec || typeof spec !== 'object') return gone;
+  Object.keys(spec).forEach(function(k){
+    if(isCountryOfMakeName(k) && !countryVerified(record, k, spec[k])){ delete spec[k]; gone.push(k); }
+  });
+  return gone;
+}
+
+// ───────── titles: word-boundary trim and the condition words ─────────
+var TITLE_MAX = 80;
+/** Trim to at most `max` characters at a word boundary (never mid-word), then drop a dangling joiner such as "w/", "with", "-". */
+function trimTitleToWords(title, max){
+  max = max || TITLE_MAX;
+  var t = String(title == null ? '' : title).replace(/\s+/g, ' ').trim();
+  if(t.length <= max) return t;
+  var cut = t.slice(0, max + 1);
+  var sp = cut.lastIndexOf(' ');
+  t = sp > 0 ? cut.slice(0, sp) : t.slice(0, max);
+  return t.replace(/(?:\s+(?:w\/|with|and|&|-|,|\/|for|of|the|a|an|to|in|on))+$/i, '').replace(/[\s,;:\-\/]+$/, '').trim();
+}
+var PARTS_PHRASE_RE = /(?:-\s*)?\bfor parts(?:\s+or\s+(?:not working|repair))?\b/i;
+var OPEN_BOX_RE = /(?:\bnew\s+)?\bopen[\s-]box\b/i;
+/**
+ * The title for a condition: 7000 (For parts or not working) always carries "For Parts", 1500 (Open box) always says
+ * "New Open Box" and never "sealed". The required words are kept when the title has to be trimmed to 80 characters.
+ */
+function titleForCondition(title, conditionId, max){
+  max = max || TITLE_MAX;
+  var id = parseInt(conditionId, 10);
+  var t = String(title == null ? '' : title).replace(/\s+/g, ' ').trim();
+  if(id === 7000){
+    var m = t.match(PARTS_PHRASE_RE);
+    var phrase = m ? m[0].replace(/^-\s*/, '').replace(/^for parts/i, 'For Parts').replace(/\bor\s+not working/i, 'or Not Working').replace(/\bor\s+repair/i, 'or Repair') : 'For Parts';
+    var rest = t.replace(PARTS_PHRASE_RE, ' ').replace(/\s+/g, ' ').trim().replace(/[\s\-,]+$/, '');
+    if(rest.length + 1 + phrase.length > max) phrase = 'For Parts';
+    return (trimTitleToWords(rest, max - phrase.length - 1) + ' ' + phrase).trim();
+  }
+  if(id === 1500){
+    var rest2 = t.replace(/\b(?:factory[\s-]+)?sealed\b/ig, ' ').replace(OPEN_BOX_RE, ' ').replace(/\bnew\b(?=\s*$)/i, ' ').replace(/\s+/g, ' ').trim().replace(/[\s\-,]+$/, '');
+    return (trimTitleToWords(rest2, max - 'New Open Box'.length - 1) + ' New Open Box').trim();
+  }
+  return trimTitleToWords(t, max);
+}
+
+/** After the condition is final: 7000 gets "For Parts" in the title, 1500 gets "New Open Box" (and loses "sealed"). Returns true when the title changed. */
+function applyConditionWordsToTitle(record){
+  var listing = record && record.listing;
+  if(!listing || !listing.title) return false;
+  var id = parseInt(savedConditionId(record) || listing.condition_id, 10);
+  if(id !== 7000 && id !== 1500) return false;
+  var next = titleForCondition(listing.title, id, TITLE_MAX);
+  if(next === listing.title) return false;
+  listing.title = next;
+  return true;
+}
 function retitleForLotCount(title, count){
   var t = String(title || '').replace(/\s+/g, ' ').trim();
   t = t.replace(/\blot of\s+\d+\b/ig, ' ').replace(/\s+/g, ' ').trim();
   var n = parseInt(count, 10);
   if(n > 1) t = ('Lot of ' + n + ' ' + t).replace(/\s+/g, ' ').trim();
-  if(t.length > 80) t = t.slice(0, 80).trim();
-  return t;
+  return trimTitleToWords(t, TITLE_MAX);
 }
 function acceptLotCount(record, count, flag){
   record = record || {};
@@ -1543,6 +1630,12 @@ function runReadOnlyLookup(queries, options, callback){
 }
 
 module.exports = {
+  applyConditionWordsToTitle: applyConditionWordsToTitle,
+  isCountryOfMakeName: isCountryOfMakeName,
+  countryVerified: countryVerified,
+  dropUnverifiedCountry: dropUnverifiedCountry,
+  trimTitleToWords: trimTitleToWords,
+  titleForCondition: titleForCondition,
   modelTokensOf: modelTokensOf,
   noteLotCount: noteLotCount,
   describedLotCount: describedLotCount,

@@ -120,9 +120,10 @@ test('whole flow for every fixture through the real sender', async function (t) 
   assert.equal(srv.blocked(), '', 'no outbound HTTPS beyond the fake eBay: ' + srv.blocked());
 });
 
-test('live sending is off by default and only Kendall turns it on; the old stub switch does nothing', async function (t) {
+// changed on purpose (round 5): the switch now defaults ON, so this test starts with Kendall's saved "off"
+test('with live sending switched off only Kendall turns it on; the old stub switch does nothing', async function (t) {
   // the old stub variable is set on purpose: it must have no effect at all
-  const srv = await startServer({ seed: function (d) { F.seedDataDir(d, [3185]); }, policies: true, env: { XRT_LISTINGS2_STUB_EBAY: '1' } });
+  const srv = await startServer({ seed: function (d) { F.seedDataDir(d, [3185]); }, policies: true, liveOff: true, env: { XRT_LISTINGS2_STUB_EBAY: '1' } });
   t.after(function () { srv.stop(); });
   assert.equal((await srv.kendall('GET', '/api/listings2')).settings.live_send, false);
   const off = await srv.kendall('POST', '/api/listings2/3185/publish', {});
@@ -540,27 +541,24 @@ test('Best Offer refusal on Send new price: retried once without the auto-accept
   assert.match((await srv.kendall('GET', '/api/listings2/review/3185')).review.offer_left_off, /Auto-accept was left off/);
 });
 
-test('live sending expires after two hours even if nobody turns it off, and it was an atomic write', async function (t) {
+// changed on purpose (round 5): no two-hour expiry; live sending defaults ON and only an admin turning it off stops it
+test('live sending is ON by default, never expires, and a saved off stays off (atomic write, no temp files)', async function (t) {
   const srv = await startServer({ seed: function (d) { F.seedDataDir(d, [3185]); }, policies: true });
   t.after(function () { srv.stop(); });
   const file = path.join(srv.dataDir, 'listings2-settings.json');
-  // turned on three hours ago
+  assert.equal((await srv.kendall('GET', '/api/listings2')).settings.live_send, true, 'on with no settings file');
+  // an "on" written three hours ago is still on
   fs.writeFileSync(file, JSON.stringify({ reese_can_list: false, live_send: true, live_send_on_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() }));
   const list = await srv.kendall('GET', '/api/listings2');
-  assert.equal(list.settings.live_send, false);
-  const off = await srv.kendall('POST', '/api/listings2/3185/publish', {});
-  assert.equal(off.success, false);
-  assert.match(off.error, /switched off/);
+  assert.equal(list.settings.live_send, true);
+  assert.equal(list.settings.live_send_expires_at, null);
+  const offRes = await srv.kendall('POST', '/api/listings2/settings', { live_send: false });
+  assert.equal(offRes.settings.live_send, false);
+  const refused = await srv.kendall('POST', '/api/listings2/3185/publish', {});
+  assert.equal(refused.success, false);
+  assert.match(refused.error, /switched off/);
   assert.equal(srv.callsNamed('AddItem').length, 0);
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).live_send, false, 'the expiry is saved');
-  // turned on now: a fresh two hours, shown as an expiry time
-  const on = await srv.kendall('POST', '/api/listings2/settings', { live_send: true });
-  assert.equal(on.settings.live_send, true);
-  const exp = Date.parse(on.settings.live_send_expires_at) - Date.now();
-  assert.ok(exp > 119 * 60 * 1000 && exp <= 120 * 60 * 1000, 'about two hours: ' + exp);
-  // turning it on again while it is on does not extend it
-  const first = JSON.parse(fs.readFileSync(file, 'utf8')).live_send_on_at;
-  await srv.kendall('POST', '/api/listings2/settings', { live_send: true });
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).live_send_on_at, first);
+  assert.equal((await srv.kendall('GET', '/api/listings2')).settings.live_send, false, 'a saved off stays off');
+  assert.equal((await srv.kendall('POST', '/api/listings2/settings', { live_send: true })).settings.live_send, true);
   assert.deepEqual(fs.readdirSync(srv.dataDir).filter(function (f) { return /listings2-settings.*tmp/.test(f); }), []);
 });

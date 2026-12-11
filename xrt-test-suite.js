@@ -285,7 +285,8 @@ test('getSuggestedCategory uses Taxonomy REST endpoint', has('function getSugges
 test('Taxonomy request uses correct auth headers', has("'Authorization': 'Bearer ' + token,") && has("'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',") && has("'Accept': 'application/json'"));
 test('Taxonomy request hostname respects EBAY_BASE (sandbox-safe)', has("hostname: EBAY_BASE.replace('https://', ''),\n    path: '/commerce/taxonomy/v1/category_tree/0/get_category_suggestions"));
 test('parses categorySuggestions[0].category as the top match', has('var suggestions = Array.isArray(body.categorySuggestions) ? body.categorySuggestions : [];') && has('var top = suggestions[0];') && has('var cat = top && top.category;'));
-test('returns {category_id, category_name} shape',   has("callback(null, { category_id: cat.categoryId, category_name: cat.categoryName || '' });"));
+// changed on purpose (round 5): the shape now also carries every suggestion (candidates) so a top hit that conflicts with the item can be passed over
+test('returns {category_id, category_name} shape',   has("callback(null, { category_id: cat.categoryId, category_name: cat.categoryName || '', candidates: candidates });"));
 test('0 suggestions treated as a failed attempt (not a crash)', has("if(!suggestions.length){ callback(new Error('get_category_suggestions returned 0 suggestions for \"' + query + '\"')); return; }"));
 test('logs the exact Taxonomy response for diagnosis', has("console.log('[CATEGORY] Taxonomy get_category_suggestions \"' + query + '\" -> HTTP ' + resp.statusCode + ': ' + (d ? d.slice(0, 500) : '(empty body)'));"));
 test('Suggested category stored',      has('ebay_category_id') && has('ebay_category_name'));
@@ -572,7 +573,7 @@ test('sanitizeTitleForCategoryQuery exists',  has('function sanitizeTitleForCate
 test('strips w/ and with noise',              has("'w/', 'with', 'bundle', 'tested', 'working', 'for parts', 'as is', 'as-is',"));
 test('strips grade a/b/c/d noise',            has("'grade a', 'grade b', 'grade c', 'grade d'"));
 test('strips long serial/part tokens > 8 chars', has('return !(clean.length > 8 && /[0-9]/.test(clean) && /[a-z]/i.test(clean));'));
-test('trySuggestedLeaf does the actual Taxonomy call', has('function trySuggestedLeaf(query, token, callback){') && has("getSuggestedCategory(query, token, function(scErr, cat){"));
+test('trySuggestedLeaf does the actual Taxonomy call', has('function trySuggestedLeaf(query, token, callback, item){') && has("getSuggestedCategory(query, token, function(scErr, cat){"));   // changed on purpose (round 5): the item is passed in so the best-fit suggestion is chosen
 test('trySuggestedLeaf fetches conditions for the resolved category', has("getCategoryFeatures(cat.category_id, token, function(fErr, feat){"));
 test('Attempt 1 is Clean Core (brand+model+type)', has("addQuery([brand, model, productType].filter(Boolean).join(' '));   // Attempt 1: Clean Core"));
 test('Attempt 2 is Sanitized Title',          has('addQuery(sanitizeTitleForCategoryQuery(item.title));                // Attempt 2: Sanitized Title'));
@@ -1182,7 +1183,7 @@ test('route exists',                          has("req.url==='/api/voice/transcr
 test('route requires an audio field',          has("var audioB64 = String(parsed.audio || '').trim();") && has("if(!audioB64){ sendJSON(res,400,{success:false, error:'No audio provided'}); return; }"));
 test('route degrades gracefully with no OPENROUTER_KEY', has("if(!OPENROUTER_KEY){ sendJSON(res,200,{success:false, error:'Transcription unavailable — type the description instead'}); return; }"));
 test('route never throws — wrapped in try/catch', has("console.log('[VOICE-TRANSCRIBE] error: ' + e.message);") && has("sendJSON(res,200,{success:false, error:'Server error — type the description instead'});"));
-test('transcription failure returns 200, not an HTTP error (never blocks submission)', has("sendJSON(res,200,{success:false, error:'Transcription failed — type the description instead'});"));
+test('transcription failure returns 200, not an HTTP error (never blocks submission)', has("'Transcription failed — type the description instead'") && has("sendJSON(res,200,{success:false, error: (tErr && tErr.status === 402)"));   // changed on purpose (round 5): HTTP 402 says "needs credits"; every other failure keeps the old words
 test('success response matches { success: true, transcript }', has('sendJSON(res,200,{success:true, transcript:transcript});'));
 test('transcribeVoiceAudio uses Gemini 3.5 Flash-Lite', exFn('transcribeVoiceAudio').includes('geminiOpenRouterModel(false)') && exFn('transcribeVoiceAudio').includes('GEMINI_THINKING_EXTRACT'));
 test('system instruction matches spec exactly', has('You are an expert audio transcriber for an electronics and merchandise reselling warehouse. Accurately transcribe the spoken audio verbatim. Pay special attention to quiet speech, alphanumeric model numbers (e.g., P4T, DSi, UTL-001), dimensions (e.g., 14x10x6), testing notes, and cosmetic flaw descriptions. Output ONLY the clean transcribed text without markdown formatting or commentary.'));
@@ -4872,6 +4873,19 @@ section('BUYER COPY RULES');
     test('a missing part and an upgrade stay when the processor said so', /power cord/i.test(told) && /power supply/i.test(told) && /equipment upgrade/i.test(told) && told.indexOf(closer) > 0);
     var again = box.finish(told, 'no power cord, no power supply, comes from an equipment upgrade');
     test('the closer is not added twice', (again.match(/Please see pictures/g) || []).length === 1);
+    // (round 5) closing line last, plain fact-based copy, no "used condition" on For Parts, no "sealed" on Open Box
+    var mid = box.finish('<h3>Overview</h3><p>Dell Latitude laptop.</p><p>Please see pictures for condition and what\'s included. Only the items shown are included.</p><h3>Testing Notes</h3><p>Powers on.</p><h3>Specifications</h3><ul><li>14 inch screen</li></ul>', 'powers on');
+    test('(round 5) the closing line is moved from the middle to the very end, once', mid.trim().slice(-closer.length - 4) === closer + '</p>' && (mid.match(/Please see pictures/g) || []).length === 1 && mid.indexOf('Testing Notes') < mid.indexOf(closer) && mid.indexOf('Specifications') < mid.indexOf(closer));
+    var fluff = box.finish('<p>A robust workhorse for demanding enterprise applications.</p><p>Includes the original charger.</p><p>Precise engineering throughout.</p>', 'includes charger');
+    test('(round 5) salesy filler (robust, demanding, precise) is dropped and facts stay', !/robust|demanding|precise/i.test(fluff) && /charger/i.test(fluff));
+    var prec = box.finish('<p>Dell Precision 5520 mobile workstation with 15.6 inch screen.</p>', 'dell precision 5520');
+    test('(round 5) a model name like Dell Precision is not mistaken for salesy filler', /Precision 5520/.test(prec));
+    var parts = box.finish('<p>This item is in used condition.</p><p>It does not power on.</p>', 'does not power on', { conditionId: 7000 });
+    test('(round 5) For Parts (7000) never says "used condition"', !/used condition/i.test(parts) && /does not power on/i.test(parts));
+    var usedOk = box.finish('<p>This item is in used condition.</p>', 'used', { conditionId: 3000 });
+    test('(round 5) other conditions keep their wording', /used condition/i.test(usedOk));
+    var ob = box.finish('<p>Factory sealed box, never opened.</p><p>Includes the power cable.</p>', 'includes power cable', { conditionId: 1500 });
+    test('(round 5) Open Box (1500) never says sealed', !/sealed/i.test(ob) && /power cable/i.test(ob));
     var cond = box.finish('Scratches on the bezel. Untested.', 'used, untested', { closer: false });
     test('a used condition note keeps untested and does not grow the closing sentence', /untested/i.test(cond) && cond.indexOf(closer) < 0);
     var note3191 = 'Lot of five Dell wd19s docking station sealed New Old stock part number 07gfhn with power supply box has light cosmetic damage has x written on box 18 lb 12x12x12 per seller notes';

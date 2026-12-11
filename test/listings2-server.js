@@ -17,6 +17,8 @@ async function startServer(opts) {
   opts = opts || {};
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrt-l2-'));
   if (opts.seed) opts.seed(dataDir);
+  // live sending defaults ON (round 5); a test that checks the OFF behaviour starts with the admin's saved "off"
+  if (opts.liveOff) fs.writeFileSync(path.join(dataDir, 'listings2-settings.json'), JSON.stringify({ reese_can_list: false, live_send: false, live_send_on_at: null }));
   const port = await freePort();
   const blockLog = path.join(dataDir, 'outbound-blocked.log');
   const blank = { EBAY_APP_ID: '', EBAY_DEV_ID: '', EBAY_CERT_ID: '', EBAY_USER_TOKEN: '', EBAY_RUNAME: '', EBAY_REDIRECT_URI: '', GEMINI_API_KEY: '', OPENROUTER_API_KEY: '', PUBLIC_BASE_URL: '' };

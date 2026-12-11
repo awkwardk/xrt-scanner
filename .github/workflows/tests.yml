@@ -31,13 +31,17 @@ jobs:
           XRT_ADMIN_PIN: "1111"
           XRT_STAFF_PIN: "2222"
       - name: Listings2 logic and end-to-end tests
-        run: node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js test/listings2-round4.test.js test/listings2-round4-e2e.test.js test/listings2-round4c.test.js
+        run: node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js test/listings2-round4.test.js test/listings2-round4-e2e.test.js test/listings2-round4c.test.js test/listings2-round5.test.js test/listings2-round5-e2e.test.js
       - name: Listings2 phone checks (390 px)
         run: npx playwright test --config=playwright.listings2.config.js --trace off
         env:
           CI: true
       - name: Listings2 round 4 phone checks (390 px)
         run: npx playwright test --config=playwright.listings2-round4.config.js --trace off
+        env:
+          CI: true
+      - name: Listings2 round 5 phone checks (390 px)
+        run: npx playwright test --config=playwright.listings2-round5.config.js --trace off
         env:
           CI: true
       - name: Upload phone UI screenshots

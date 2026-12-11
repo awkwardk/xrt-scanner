@@ -27,7 +27,8 @@ var CSS = [
   '.chip{min-height:44px;border-radius:22px;padding:0 12px}',
   '.chip.on{background:#1d2125;color:#fff;border-color:#1d2125}',
   '.menu{position:relative}',
-  '.menubox{position:absolute;right:0;top:48px;z-index:9;background:#fff;border:1px solid #b8bec6;border-radius:8px;min-width:200px;display:none;padding:4px}',
+  '.menubox{position:absolute;right:0;top:48px;z-index:9;background:#fff;border:1px solid #b8bec6;border-radius:8px;min-width:200px;display:none;padding:4px;max-height:calc(100vh - 72px);max-height:calc(100dvh - 72px);overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}',
+  '.menubox hr{border:0;border-top:1px solid #d9dce1;margin:4px 0}',
   '.menubox.open{display:block}',
   '.menubox a,.menubox button{display:flex;align-items:center;min-height:44px;width:100%;padding:0 10px;border:0;background:none;text-align:left;text-decoration:none;color:#1d2125;border-radius:6px}',
   '.menubox a:active,.menubox button:active{background:#eceef1}',
@@ -80,6 +81,10 @@ var CSS = [
   '.bar{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #d9dce1;padding:8px 12px;display:none;z-index:6}',
   '.bar.on{display:block}',
   '.bar button{width:100%}',
+  '.bar button+button{margin-top:6px}',
+  '#selall{min-height:44px;border-radius:22px;padding:0 14px;margin-top:6px}',
+  '#selall.on{background:#1d2125;color:#fff;border-color:#1d2125}',
+  '.sel.hide{left:auto;right:4px}',
   '.veil{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;z-index:20;align-items:flex-end;justify-content:center}',
   '.veil.open{display:flex}',
   '.sheet{background:#fff;width:100%;max-width:560px;max-height:90vh;overflow:auto;border-radius:14px 14px 0 0;padding:14px 12px}',
@@ -126,7 +131,7 @@ var CSS = [
 
 var CLIENT = String(function () {
   var ROLE = window.__ROLE__;
-  var state = { items: [], counts: {}, settings: {}, filter: 'all', open: {}, selected: {}, viewer: null };
+  var state = { items: [], counts: {}, settings: {}, filter: 'all', open: {}, selected: {}, hideSel: {}, busy: {}, bulk: null, viewer: null };
   var $ = function (s, r) { return (r || document).querySelector(s); };
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function money(n) { return '$' + Number(n || 0).toFixed(2); }
@@ -142,18 +147,15 @@ var CLIENT = String(function () {
   }
   function find(sku) { return state.items.filter(function (i) { return String(i.sku) === String(sku); })[0]; }
 
-  // A clear banner at the top while live sending is on. It turns itself off after two hours (the server enforces that).
+  // A clear banner at the top while live sending is on. It stays on until Kendall turns it off.
   function paintBanner() {
     var b = document.getElementById('livebanner'); if (!b) return;
     var on = !!state.settings.live_send;
     b.classList.toggle('on', on);
     if (!on) return;
-    var left = state.settings.live_send_expires_at ? Math.max(0, Math.round((Date.parse(state.settings.live_send_expires_at) - Date.now()) / 60000)) : 0;
-    var t = state.settings.live_send_expires_at ? new Date(state.settings.live_send_expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
-    document.getElementById('livetext').textContent = 'Live sending ON. List on eBay puts real listings on eBay. It turns off by itself at ' + t + ' (' + left + ' min).';
+    document.getElementById('livetext').textContent = 'Live sending ON. List on eBay puts real listings on eBay. It stays on until you turn it off.';
     var off = document.getElementById('liveoff'); if (off) off.style.display = ROLE === 'admin' ? '' : 'none';
   }
-  setInterval(function () { if (state.settings.live_send && Date.parse(state.settings.live_send_expires_at) <= Date.now()) load(); else paintBanner(); }, 30000);
   var liveoffBtn = document.getElementById('liveoff');
   if (liveoffBtn) liveoffBtn.onclick = function () { api('POST', '/api/listings2/settings', { live_send: false }).then(function () { load(); }); };
 
@@ -285,7 +287,8 @@ var CLIENT = String(function () {
   }
   function card(it) {
     var photo = it.photos && it.photos.length ? '<img alt="" loading="lazy" src="/api/photo/' + esc(it.sku) + '/' + esc(it.photos[0]) + '">' : '<div class="nophoto small">No photos yet</div>';
-    var cb = it.status === 'listed' ? '' : '<label class="sel"><input type="checkbox" class="bulk" data-sku="' + it.sku + '"' + (state.selected[it.sku] ? ' checked' : '') + ' aria-label="Select SKU ' + it.sku + '"></label>';
+    var cb = it.status === 'listed' ? (ROLE === 'admin' && !it.protected ? '<label class="sel"><input type="checkbox" class="hidebox" data-sku="' + it.sku + '"' + (state.hideSel[it.sku] ? ' checked' : '') + ' aria-label="Select SKU ' + it.sku + ' to take off this page"></label>' : '')
+      : (it.protected ? '' : '<label class="sel"><input type="checkbox" class="bulk" data-sku="' + it.sku + '"' + (state.selected[it.sku] ? ' checked' : '') + ' aria-label="Select SKU ' + it.sku + '"></label>');
     var w = it.weight, b = it.box;
     var weightLine = w.packed_text ? esc(w.packed_text) + (w.source === 'scale' ? ' <span class="lab">(scale ' + esc(w.scale_text) + ' + padding)</span>' : (w.source === 'actual_package' ? ' <span class="lab">(set by you)</span>' : ' <span class="lab">(saved weight)</span>')) : '<span class="lab">not saved</span>';
     var shipsLine = it.shipping ? esc(it.shipping.policy_name) + ' <span class="lab">(from packed weight)</span>' : '<span class="lab">needs a weight</span>';
@@ -307,6 +310,8 @@ var CLIENT = String(function () {
       + '<div class="sec"><div class="row"><div class="grow"><div><span class="lab">WEIGHT</span> ' + weightLine + '</div>'
       + '<div><span class="lab">BOX</span> ' + (b.text ? esc(b.text) + (b.set_by_you ? ' <span class="lab">(set by you)</span>' : '') : '<span class="lab">not saved</span>') + '</div>'
       + '<div><span class="lab">SHIPS</span> ' + shipsLine + '</div></div><div>' + E('weight') + '</div></div></div>'
+      + '<div class="sec"><div class="row"><div class="grow" id="cat_' + it.sku + '"><span class="lab">CATEGORY</span> ' + (it.category && it.category.id ? '<span class="val">' + esc(it.category.name || 'not named yet') + '</span> <span class="lab">(' + esc(it.category.id) + ')</span>' : '<span class="lab">not set</span>')
+      + '<div class="small">' + (it.specifics_checked ? 'Item specifics checked with eBay.' : 'Item specifics not checked yet.') + '</div></div><div>' + (it.category && it.category.can_change ? E('category') : '') + '</div></div></div>'
       + '<div class="sec"><div class="row"><div class="grow"><div class="lab">WHAT\'S OFFERED</div><div>Condition: ' + cond + '</div><div class="small">' + esc(it.condition.text) + '</div>'
       + '<div class="small">Included: ' + inc + '</div><div class="small">Not included: ' + notInc + '</div>'
       + '<div class="small">Lot size: ' + it.lot.lot_size + (it.lot.quantity > 1 ? ', quantity ' + it.lot.quantity : '') + '</div></div><div>' + E('offered') + '</div></div></div>'
@@ -315,14 +320,25 @@ var CLIENT = String(function () {
       + '</div>';
   }
 
+  // Only unlisted Ready cards are ever ticked by Select all: never Listed, never needs-attention/blocked, never a protected SKU.
+  function readyEligible() { return state.items.filter(function (i) { return i.status === 'ready' && !i.protected && !i.listed; }); }
+  function canBulkList() { return ROLE === 'admin' || !!(state.settings && state.settings.reese_can_list); }
   function render() {
     chips();
     var f = state.filter;
     var list = state.items.filter(function (i) { return f === 'all' || (f === 'live_issues' ? (i.status === 'listed' && i.live_issues && i.live_issues.length > 0) : i.status === f); });
     $('#list').innerHTML = list.length ? list.map(card).join('') : '<div class="empty">Nothing here.</div>';
     var n = Object.keys(state.selected).filter(function (k) { return state.selected[k]; }).length;
-    $('#bar').classList.toggle('on', n > 0);
-    $('#barbtn').textContent = 'List selected (' + n + ')';
+    var nh = Object.keys(state.hideSel).filter(function (k) { return state.hideSel[k]; }).length;
+    $('#bar').classList.toggle('on', n > 0 || nh > 0 || !!state.bulk);
+    var bb = $('#barbtn');
+    bb.style.display = (n > 0 || state.bulk) ? '' : 'none';
+    bb.textContent = state.bulk ? 'Listing ' + state.bulk.done + ' of ' + state.bulk.total + '...' : 'List selected (' + n + ')';
+    bb.disabled = !!state.bulk;
+    var hb = $('#hidebtn'); hb.style.display = nh > 0 && !state.bulk ? '' : 'none'; hb.textContent = 'Take selected off this page (' + nh + ')';
+    var sa = $('#selall'); var rdy = readyEligible();
+    if (sa) { var allOn = rdy.length > 0 && rdy.every(function (it) { return state.selected[it.sku]; }); sa.classList.toggle('on', allOn); sa.textContent = allOn ? 'Clear selection' : 'Select all Ready (' + rdy.length + ')'; sa.disabled = !!state.bulk || (!allOn && rdy.length === 0); sa.style.display = canBulkList() ? '' : 'none'; }
+    var hl = document.getElementById('hidelisted'); if (hl) { var nl = state.items.filter(function (i) { return i.status === 'listed' && !i.protected; }).length; hl.textContent = 'Hide all listed (' + nl + ')'; hl.disabled = nl === 0; }
     var rs = document.getElementById('reesestate'); if (rs) rs.textContent = state.settings.reese_can_list ? 'On' : 'Off';
     var ls = document.getElementById('livestate'); if (ls) ls.textContent = state.settings.live_send ? 'On' : 'Off';
     paintBanner();
@@ -550,6 +566,15 @@ var CLIENT = String(function () {
       sheet('<h3>Auto-accept offers</h3><label for="f1">Auto-accept at __% of price</label><input id="f1" inputmode="decimal" value="' + it.auto_accept.percent + '"><div class="small" id="live"></div><div class="small">Leave empty to follow Settings (' + state.settings.accept_pct + '%).</div><div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Save</button></div>');
       var live2 = function () { var p = parseFloat($('#f1').value); $('#live').textContent = p > 0 ? ('That is ' + money(Math.round(it.price.amount * p) / 100) + ' on a ' + money(it.price.amount) + ' price') : ''; }; live2(); $('#f1').oninput = live2;
       $('#ok').onclick = function () { save({ accept_pct: $('#f1').value }); };
+    } else if (what === 'category') {
+      sheet('<h3>eBay category</h3><div class="small">Now: ' + esc((it.category && it.category.name) || 'not named') + ' (' + esc((it.category && it.category.id) || 'none') + ')</div><label for="f1">eBay category number</label><input id="f1" inputmode="numeric" value="' + esc((it.category && it.category.id) || '') + '"><div class="small">eBay checks that it is a real final category, then the item specifics for it are read again automatically.</div><div class="err" id="caterr" style="display:none"></div><div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Check and save</button></div>');
+      $('#ok').onclick = function () {
+        var ok = $('#ok'); ok.disabled = true; ok.textContent = 'Checking with eBay...';
+        api('POST', '/api/listings2/' + sku + '/category', { category_id: $('#f1').value }).then(function (d) {
+          if (!d.success) { var e = $('#caterr'); e.textContent = d.error || 'Could not change the category.'; e.style.display = 'block'; ok.disabled = false; ok.textContent = 'Check and save'; return; }
+          closeSheet(); load();
+        }).catch(function () { var e = $('#caterr'); e.textContent = 'Could not reach the server. Nothing was changed.'; e.style.display = 'block'; ok.disabled = false; ok.textContent = 'Check and save'; });
+      };
     } else if (what === 'weight') {
       var sc = it.weight.scale_oz != null ? { l: Math.floor(it.weight.scale_oz / 16), o: Math.round((it.weight.scale_oz % 16) * 10) / 10 } : { l: '', o: '' };
       var admin = ROLE === 'admin';
@@ -598,7 +623,7 @@ var CLIENT = String(function () {
       var sent = !d.success && it && it.status === 'listed';
       var rows = [
         ['Title', p.title], ['Price', money(p.price)], ['Quantity', p.quantity], ['Lot size', p.lot_size],
-        ['Condition', p.condition_id + ' - ' + p.condition_text], ['Category', p.category_id],
+        ['Condition', p.condition_id + ' - ' + p.condition_text], ['Category', ((it && it.category && it.category.name) ? it.category.name + ' (' + p.category_id + ')' : p.category_id)],
         ['Shipping policy', p.shipping_policy_name + ' (' + p.shipping_policy_id + ')'],
         ['Packed weight', p.package ? p.package.weight_lbs + ' lb ' + p.package.weight_oz + ' oz' : 'none'],
         ['Box', p.package ? p.package.length + ' x ' + p.package.width + ' x ' + p.package.height : 'none'],
@@ -621,11 +646,25 @@ var CLIENT = String(function () {
     $('#cancel').onclick = closeSheet; $('#ok').onclick = function () { closeSheet(); cb(); };
   }
 
+  // The Tools menu never runs off the bottom of the window: its height is what is left below it, and it scrolls inside.
+  function sizeTools() {
+    var tb = $('#toolsbox'); if (!tb || !tb.classList.contains('open')) return;
+    tb.style.maxHeight = ''; var top = tb.getBoundingClientRect().top;
+    tb.style.maxHeight = Math.max(120, window.innerHeight - top - 8) + 'px';
+  }
+  window.addEventListener('resize', sizeTools);
   document.addEventListener('click', function (ev) {
     var t = ev.target.closest('button,a,input,[data-edit],[data-act]'); if (!t) { $('#toolsbox').classList.remove('open'); return; }
-    if (t.id === 'tools') { $('#toolsbox').classList.toggle('open'); return; }
+    if (t.id === 'tools') { var tb = $('#toolsbox'); tb.classList.toggle('open'); sizeTools(); return; }
     if (t.dataset.filter) { state.filter = t.dataset.filter; render(); return; }
     if (t.classList.contains('bulk')) { state.selected[t.dataset.sku] = t.checked; render(); return; }
+    if (t.classList.contains('hidebox')) { state.hideSel[t.dataset.sku] = t.checked; render(); return; }
+    if (t.id === 'selall') {
+      var rdy2 = readyEligible(), allOn2 = rdy2.length > 0 && rdy2.every(function (it) { return state.selected[it.sku]; });
+      if (allOn2) state.selected = {}; else rdy2.forEach(function (it) { state.selected[it.sku] = true; });
+      render(); return;
+    }
+    if (t.id === 'hidelisted') { $('#toolsbox').classList.remove('open'); hideListed({ all_listed: true }); return; }
     var sku = t.dataset.sku;
     if (t.dataset.edit) { edit(sku, t.dataset.edit); return; }
     var act = t.dataset.act;
@@ -661,8 +700,21 @@ var CLIENT = String(function () {
     }
     else if (act === 'list') {
       var it = find(sku);
+      if (state.busy[sku]) return;                                    // already sending: a second tap does nothing
       confirmSheet('List on eBay', 'List "' + it.title + '" at ' + money(it.price.amount) + '?', 'List on eBay', function () {
-        listOne(sku).then(function (d) { if (!d.success) { sheet('<h3>eBay did not take it</h3><div class="err">' + esc(d.ebay_reason || d.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; } load(); });
+        if (state.busy[sku]) return;
+        state.busy[sku] = true;
+        var listBtns = document.querySelectorAll('[data-act="list"][data-sku="' + sku + '"]');
+        listBtns.forEach(function (b) { b.disabled = true; b.textContent = 'Listing on eBay...'; });
+        listOne(sku).then(function (d) {
+          delete state.busy[sku];
+          if (!d.success) { sheet('<h3>eBay did not take it</h3><div class="err">' + esc(d.ebay_reason || d.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
+          load();
+        }).catch(function () {
+          delete state.busy[sku];
+          sheet('<h3>No answer</h3><div class="err">The app did not get an answer, so it cannot say whether the listing went to eBay. Check the Listed filter before trying again.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
+          load();
+        });
       });
     }
     else if (act === 'dots') {
@@ -678,15 +730,43 @@ var CLIENT = String(function () {
     }
   });
   $('#barbtn').onclick = function () {
+    if (state.bulk) return;
     var skus = Object.keys(state.selected).filter(function (k) { return state.selected[k]; });
+    if (!skus.length) return;
     confirmSheet('List selected', 'List ' + skus.length + ' item' + (skus.length === 1 ? '' : 's') + ' on eBay?', 'List selected', function () {
+      if (state.bulk) return;
       var out = [];
-      skus.reduce(function (p, s) { return p.then(function () { return listOne(s).then(function (d) { if (!d.success) out.push('SKU ' + s + ': ' + (d.ebay_reason || d.error)); }); }); }, Promise.resolve()).then(function () {
-        state.selected = {};
+      state.bulk = { done: 0, total: skus.length };
+      render();
+      var step = function (i) {
+        if (i >= skus.length) return Promise.resolve();
+        state.bulk.done = i + 1; render();                                   // "Listing 3 of 17..."
+        return listOne(skus[i]).then(function (d) { if (!d.success) out.push('SKU ' + skus[i] + ': ' + (d.ebay_reason || d.error)); }).catch(function () { out.push('SKU ' + skus[i] + ': no answer from the app, check the Listed filter before trying again'); }).then(function () { return step(i + 1); });
+      };
+      step(0).then(function () {
+        state.bulk = null; state.selected = {};
         if (out.length) { sheet('<h3>Some were not listed</h3><div class="err">' + out.map(esc).join('<br>') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
         load();
       });
     });
+  };
+  // Take LISTED cards off the page (local only: photos and records stay). The server counts the real list first.
+  function hideListed(body) {
+    api('POST', '/api/listings2/hide', Object.assign({ preview: true }, body)).then(function (d) {
+      if (d.success && !d.needs_confirm) { sheet('<h3>Take off this page</h3><div class="small">' + esc(d.note || 'Nothing to hide.') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; return; }
+      if (!d.needs_confirm) { sheet('<h3>Take off this page</h3><div class="err">' + esc(d.error || 'Could not do that.') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; return; }
+      confirmSheet('Take off this page?', d.header + '. The photos and listing records stay on disk, and nothing on eBay changes. Items that are not listed stay on the page.', 'Take ' + d.count + ' off page', function () {
+        api('POST', '/api/listings2/hide', Object.assign({ confirmed: true }, body)).then(function (r) {
+          state.hideSel = {};
+          if (!r.success) { sheet('<h3>Take off this page</h3><div class="err">' + esc(r.error || 'Could not hide them.') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
+          load();
+        }).catch(function () { sheet('<h3>No answer</h3><div class="err">The app did not get an answer. Nothing may have been hidden. Reload the page to see.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; });
+      });
+    }).catch(function () { sheet('<h3>Take off this page</h3><div class="err">Could not reach the server. Nothing was hidden.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; });
+  }
+  $('#hidebtn').onclick = function () {
+    var skus = Object.keys(state.hideSel).filter(function (k) { return state.hideSel[k]; });
+    if (skus.length) hideListed({ skus: skus });
   };
   $('#veil').addEventListener('click', function (e) { if (e.target.id === 'veil') closeSheet(); });
   if (ROLE === 'admin') {
@@ -708,9 +788,12 @@ function tools(role) {
   var L = [['/orders', 'Orders'], ['/stale-stock', 'Stale stock'], ['/ship-check', 'Shipping check'], ['/markdown', 'Markdowns'], ['/profit-checks', 'Profit checks'], ['/payouts', 'Payouts'], ['/promoted', 'Promoted']];
   if (role === 'admin') L = L.concat([['/package-audit', 'Package audit'], ['/condition-fix', 'Fix sealed listings'], ['/revise-text', 'Revise listing text'], ['/revise-package', 'Revise package'], ['/settings', 'Settings']]);
   L.push(['/api/listings', 'Old listings page']);
-  var h = L.map(function (l) { return '<a href="' + l[0] + '">' + l[1] + '</a>'; }).join('');
-  if (role === 'admin') h += '<button id="livesw" type="button">Live sending to eBay: <span id="livestate"></span></button><button id="reesesw" type="button">Reese can list his own Ready items: <span id="reesestate"></span></button><button id="clearpage" type="button">Clear page</button>';
-  return h;
+  var links = L.map(function (l) { return '<a href="' + l[0] + '">' + l[1] + '</a>'; }).join('');
+  // Kendall's switches come first, so they are never below the fold on a small window
+  var admin = role === 'admin'
+    ? '<button id="livesw" type="button">Live sending to eBay: <span id="livestate"></span></button><button id="reesesw" type="button">Reese can list his own Ready items: <span id="reesestate"></span></button><button id="hidelisted" type="button">Hide all listed</button><button id="clearpage" type="button">Clear page</button><hr>'
+    : '';
+  return admin + links;
 }
 
 function renderPage(opts) {
@@ -720,9 +803,9 @@ function renderPage(opts) {
     + '<title>XRT Listings</title><style>' + CSS + '</style></head><body>'
     + '<div id="livebanner" class="livebanner" role="status"><span id="livetext"></span><button id="liveoff" type="button">Turn off</button></div>'
     + '<div class="top"><div class="toprow"><b id="count">Listings</b><div class="menu"><button id="tools" type="button">Tools</button><div class="menubox" id="toolsbox">' + tools(role) + '</div></div></div>'
-    + '<div class="chips" id="chips"></div></div>'
+    + '<div class="chips" id="chips"></div><button id="selall" type="button" style="display:none">Select all Ready</button></div>'
     + '<div class="wrap"><div id="list"><div class="empty">Loading...</div></div></div>'
-    + '<div class="bar" id="bar"><button class="main" id="barbtn" type="button">List selected (0)</button></div>'
+    + '<div class="bar" id="bar"><button class="main" id="barbtn" type="button">List selected (0)</button><button id="hidebtn" type="button" style="display:none">Take selected off this page (0)</button></div>'
     + '<div class="viewer" id="viewer" role="dialog" aria-label="Photo viewer"></div>'
     + '<div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>'
     + '<script>window.__ROLE__=' + JSON.stringify(role) + ';(function(){' + CLIENT + '})();</script>'

@@ -93,6 +93,20 @@ function reply(opts, body) {
   }
   if (p.indexOf('/sell/marketing/v1/item_price_markdown/') === 0) return { status: 200, headers: {}, body: '{}' };
   if (p.indexOf('/identity/v1/oauth2/token') === 0) return { status: 200, headers: {}, body: JSON.stringify({ access_token: 'fake-refreshed-token', expires_in: 7200 }) };
+  if (p.indexOf('/commerce/taxonomy/v1/category_tree/0/get_category_suggestions') === 0) {
+    // control.category_suggestions: { '<lowercase word in the query>': [ { id, name, ancestors: [...] }, ... ] } in eBay's relevance order
+    const q = decodeURIComponent((p.split('q=')[1] || '')).toLowerCase();
+    const table = c.category_suggestions || {};
+    const key = Object.keys(table).filter(function (k) { return q.indexOf(k) >= 0; })[0];
+    const list = key ? table[key] : [];
+    return { status: 200, headers: {}, body: JSON.stringify({ categorySuggestions: list.map(function (x, i) { return { category: { categoryId: String(x.id), categoryName: x.name }, categoryTreeNodeAncestors: (x.ancestors || []).map(function (n) { return { categoryName: n }; }), relevancy: String(100 - i) }; }) }) };
+  }
+  if (p.indexOf('/commerce/taxonomy/v1/category_tree/0/get_category_subtree') === 0) {
+    const cid = decodeURIComponent((p.split('category_id=')[1] || '')).split('&')[0];
+    const names = c.categories || {};
+    if (!names[cid]) return { status: 404, headers: {}, body: JSON.stringify({ errors: [{ message: 'Category not found' }] }) };
+    return { status: 200, headers: {}, body: JSON.stringify({ categorySubtreeNode: { category: { categoryId: cid, categoryName: names[cid] } } }) };
+  }
   if (p.indexOf('/commerce/taxonomy/v1/') === 0) {
     const items = c.aspects || [];
     return { status: 200, headers: {}, body: JSON.stringify({ aspects: items.map(function (a) {
@@ -132,6 +146,13 @@ function reply(opts, body) {
       if (!LIVE[gid]) return { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '17', short: 'Item not found.', long: 'The item cannot be found.' })) };
       return { status: 200, headers: {}, body: xmlResp('Success', liveItemXml(gid, LIVE[gid])) };
     }
+    if (call === 'GetCategoryFeatures') {
+      const cid = tagOf(text, 'CategoryID');
+      const names = c.categories || {};
+      if (!names[cid]) return { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '87', short: 'Invalid category.', long: 'The category is not valid.' })) };
+      const leaf = c.non_leaf && c.non_leaf.indexOf(cid) >= 0 ? 'false' : 'true';
+      return { status: 200, headers: {}, body: xmlResp('Success', '<Category><CategoryID>' + cid + '</CategoryID><LeafCategory>' + leaf + '</LeafCategory><ConditionValues><Condition><ID>1000</ID></Condition><Condition><ID>1500</ID></Condition><Condition><ID>3000</ID></Condition><Condition><ID>7000</ID></Condition></ConditionValues></Category>') };
+    }
     if (call === 'ReviseItem') return c.revise_item === 'fail'
       ? { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '21916666', short: 'Best offer refused.', long: 'Best Offer was not changed.' })) }
       : { status: 200, headers: {}, body: xmlResp('Success', '<ItemID>ok</ItemID>') };
@@ -140,7 +161,7 @@ function reply(opts, body) {
   return { status: 404, headers: {}, body: '{}' };
 }
 
-function fakeRequest(opts, cb) {
+function fakeRequest(opts, cb, openrouter) {
   const chunks = [];
   const req = new EventEmitter();
   req.write = function (d) { chunks.push(Buffer.isBuffer(d) ? d : Buffer.from(String(d))); return true; };
@@ -150,7 +171,8 @@ function fakeRequest(opts, cb) {
   req.end = function (d) {
     if (d) req.write(d);
     setImmediate(function () {
-      const r = reply(opts, Buffer.concat(chunks));
+      const orc = ctl().openrouter || {};
+      const r = openrouter ? { status: orc.status || 200, headers: {}, body: JSON.stringify(orc.status && orc.status !== 200 ? { error: { message: orc.message || 'error', code: orc.status } } : { choices: [{ message: { content: orc.content || '' } }] }) } : reply(opts, Buffer.concat(chunks));
       const delay = Number(ctl().delay_ms) || 0;
       const res = new EventEmitter();
       res.statusCode = r.status; res.headers = r.headers; res.setEncoding = function () {};
@@ -177,6 +199,10 @@ const orig = https.request;
 https.request = function (a, b, c) {
   const host = hostOf(a);
   if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return orig.apply(https, arguments);
+  if (host === 'openrouter.ai') {
+    // control.openrouter: { status: 402, message: 'Insufficient credits' } answers every OpenRouter call with that error
+    return fakeRequest({ hostname: host, path: '/openrouter', headers: {} }, typeof b === 'function' ? b : c, true);
+  }
   if (host === 'api.ebay.com' || host === 'apim.ebay.com') return fakeRequest(typeof a === 'object' ? a : { hostname: host }, typeof b === 'function' ? b : c);
   return blocked(host);
 };
