@@ -9942,7 +9942,8 @@ function processQueue(){
     console.log('[QUEUE] Completed SKU', sku, '| pending', listingQueue.length);
     // ADDITIVE: run the post-generation pipeline (Spec Verifier) OFF the critical path
     // so it never blocks the listing appearing or eBay posting (hard rules 5 & 6). Fire-and-forget.
-    try { runDualPipeline(sku, function(){}); } catch(e){ console.log('[PIPELINE] SKU ' + sku + ' post-gen error: ' + e.message); }
+    var runPipe = function(){ try { runDualPipeline(sku, function(){}); } catch(e){ console.log('[PIPELINE] SKU ' + sku + ' post-gen error: ' + e.message); } };
+    if(result && typeof result.afterDraftCheck === 'function') result.afterDraftCheck(runPipe); else runPipe();
     queueProcessing = false;
     setTimeout(processQueue, QUEUE_GAP_MS); // 8s gap between API calls
   });
@@ -11416,9 +11417,12 @@ function processItem(item, callback) {
         var draftWritten = true;
         try { fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(result, null, 2)); }
         catch(e){ draftWritten = false; console.log('[LISTING] write error:', e.message); }
-        // the same automatic category + eBay item specifics check as /api/fast-submit; the audit waits for it
-        if(draftWritten) autoCheckNewDraft(sku, function(){ scheduleListingAudit(sku); });
+        // the same automatic category + eBay item specifics check as /api/fast-submit; the audit waits for it, and so does the
+        // post-generation spec pipeline (it rewrites item_specifics from the file it read, which would erase what the check filled)
+        var checkDone = !draftWritten, checkWaiters = [];
+        if(draftWritten) autoCheckNewDraft(sku, function(){ checkDone = true; scheduleListingAudit(sku); checkWaiters.splice(0).forEach(function(f){ try { f(); } catch(e){} }); });
         else scheduleListingAudit(sku);
+        Object.defineProperty(result, 'afterDraftCheck', { enumerable: false, value: function(fn){ if(checkDone) fn(); else checkWaiters.push(fn); } });
         callback(result);
       });
     });

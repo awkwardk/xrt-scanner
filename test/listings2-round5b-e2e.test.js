@@ -59,6 +59,13 @@ test('Submit Item draft (condition 7000): processItem writes it, the automatic c
   assert.equal(review.specifics_checked, true);
   assert.equal(review.category.id, '36326');
   assert.equal(srv.record(9601).listing.item_specifics['Country/Region of Manufacture'], undefined, 'a guessed country is not kept');
+  // the post-generation spec pipeline starts only AFTER the check (it would overwrite item_specifics with what it read earlier)
+  const until = Date.now() + 15000; let log = srv.log();
+  const usings = function (l) { return (l.match(/\[PIPELINE\] SKU 9601 using/g) || []).length; };
+  while (usings(log) < 2 && Date.now() < until) { await new Promise(function (r) { setTimeout(r, 250); }); log = srv.log(); }
+  assert.ok(log.indexOf('SKU 9601 draft checked with eBay') >= 0 && log.indexOf('SKU 9601 draft checked with eBay') < log.lastIndexOf('[PIPELINE] SKU 9601 using'), 'check first, then the pipeline\n' + log.split('\n').filter(function (l) { return /PIPELINE|draft checked|QUEUE|AUDIT/.test(l); }).join('\n'));
+  await new Promise(function (r) { setTimeout(r, 1500); });
+  assert.ok(srv.record(9601).l2.aspects.fetched_at, 'the checked aspect list survived the pipeline');
 });
 
 test('Submit Item draft (condition 1500): New Open Box in the title, no "sealed" in the title or text', async function (t) {
@@ -94,7 +101,56 @@ test('wiring: processItem rewords the title, drops an unverified country, runs t
   const seg = src.slice(i, i + 40000);
   assert.match(seg, /applyConditionWords\(result\);/);
   assert.match(seg, /dropUnverifiedCountry\(result\)/);
-  assert.match(seg, /if\(draftWritten\) autoCheckNewDraft\(sku, function\(\)\{ scheduleListingAudit\(sku\); \}\);/);
+  assert.match(seg, /if\(draftWritten\) autoCheckNewDraft\(sku, function\(\)\{ checkDone = true; scheduleListingAudit\(sku\);/);
   assert.ok(seg.indexOf('applyConditionWords(result);') < seg.indexOf('autoCheckNewDraft(sku'), 'words first, then the check');
   assert.match(src, /function applyConditionWords\(record\)\{\s*try \{\s*if\(!record \|\| !record\.listing\) return;\s*if\(l2Protected\(/);
+});
+
+test('trace /api/submit-item: refusals (no checklist, no grade, too few photos) write nothing and start no check; an eBay outage still saves the draft with specifics_checked false', async function (t) {
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: Object.assign(control(), { category_suggestions: {} }), seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  // refusals
+  const noList = await submit(srv, 9611, { photo_checklist: {} });
+  assert.equal(noList.__status, 400); assert.match(noList.error, /checklist/i);
+  const noGrade = await submit(srv, 9612, { grade: '', condition_id: undefined });
+  assert.equal(noGrade.__status, 400); assert.match(noGrade.error, /grade/i);
+  const fewPhotos = await submit(srv, 9613, { photos: [jpg, jpg] });
+  assert.equal(fewPhotos.__status, 400); assert.match(fewPhotos.error, /5 photos/);
+  [9611, 9612, 9613].forEach(function (s) { assert.ok(!fs.existsSync(path.join(srv.dataDir, 'items', String(s))) || !fs.existsSync(path.join(srv.dataDir, 'items', String(s), 'listing.json')), 'nothing written for ' + s); });
+  // eBay has no category suggestion at all (empty result): the draft is still saved, the check says so, nothing is invented
+  const ok = await submit(srv, 9614, { grade: 'B', condition_id: 3000 });
+  assert.equal(ok.success, true, JSON.stringify(ok));
+  const rec = await waitFor(srv, 9614, function (x) { return x.listing && x.listing.title; });
+  await new Promise(function (r) { setTimeout(r, 1200); });
+  const after = srv.record(9614);
+  assert.equal(after.listing.title, rec.listing.title);
+  const review = (await srv.kendall('GET', '/api/listings2/review/9614')).review;
+  assert.equal(review.specifics_checked, false, 'no category, so nothing could be checked');
+  assert.match(srv.log(), /draft checked with eBay: \{"category":null,"checked":false/);
+  // the old button still works afterwards: Check with eBay fails politely (409), it does not crash
+  const chk = await srv.kendall('POST', '/api/listings2/9614/specifics', {});
+  assert.ok([409, 502].includes(chk.__status), 'polite refusal: ' + chk.__status);
+  assert.equal(srv.callsNamed('AddItem').length, 0);
+});
+
+test('trace /api/submit-item: an AI failure (OpenRouter HTTP 500) still saves the fallback draft; the automatic check then fails politely (no category, nothing invented, nothing sent)', async function (t) {
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: Object.assign(control(), { openrouter: { status: 500, message: 'upstream down' } }), seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const r = await submit(srv, 9615, { grade: 'B', condition_id: 3000 });
+  assert.equal(r.success, true);
+  const rec = await waitFor(srv, 9615, function (x) { return x.listing && x.listing.title; });
+  assert.ok(rec.listing.title, 'the fallback draft exists');
+  await new Promise(function (res) { setTimeout(res, 1500); });
+  const after = srv.record(9615);
+  assert.ok(!(after.l2 && after.l2.aspects), 'no specifics were invented');
+  assert.match(srv.log(), /SKU 9615 draft checked with eBay: \{"category":null,"checked":false/);
+  const review = (await srv.kendall('GET', '/api/listings2/review/9615')).review;
+  assert.equal(review.specifics_checked, false);
+  assert.equal(srv.callsNamed('AddItem').length, 0);
+});
+
+test('wiring: the post-generation pipeline waits for the draft check on the Submit Item path (processQueue -> afterDraftCheck)', function () {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /result\.afterDraftCheck\(runPipe\); else runPipe\(\);/);
+  assert.match(src, /Object\.defineProperty\(result, 'afterDraftCheck'/);
 });
