@@ -154,3 +154,41 @@ test('wiring: the post-generation pipeline waits for the draft check on the Subm
   assert.match(src, /result\.afterDraftCheck\(runPipe\); else runPipe\(\);/);
   assert.match(src, /Object\.defineProperty\(result, 'afterDraftCheck'/);
 });
+
+test('/listings2 regression trace over a Submit Item draft: it shows on the page with category + specifics checked, edits and Preview work, Check with eBay refreshes, List sends the title exactly as saved, and a second List is refused', async function (t) {
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: control(), seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const r = await submit(srv, 9621, { grade: 'B', condition_id: 3000 });
+  assert.equal(r.success, true, JSON.stringify(r));
+  await waitFor(srv, 9621, function (x) { return x.listing && x.l2 && x.l2.aspects; });
+  // on the page
+  const list = await srv.kendall('GET', '/api/listings2');
+  const card = list.items.filter(function (i) { return i.sku === 9621; })[0];
+  assert.ok(card, 'the Submit Item draft is on /listings2');
+  assert.equal(card.category.id, '36326'); assert.equal(card.category.name, 'RFID Readers & Writers'); assert.equal(card.specifics_checked, true);
+  assert.equal(card.protected, false);
+  // edit (success) and a refused edit (error)
+  assert.equal((await srv.kendall('POST', '/api/listings2/9621/edit', { fields: { title: 'Alien ALR-9800 RFID Reader' } })).success, true);
+  assert.equal((await srv.kendall('POST', '/api/listings2/9621/edit', { fields: { price: 'abc' } })).success, false);
+  assert.equal((await srv.reese('POST', '/api/listings2/9621/edit', { fields: { price: 99 } })).__status, 403);
+  // Condition edit re-words the title (7000 keeps For Parts), then back
+  const to7000 = await srv.kendall('POST', '/api/listings2/9621/edit', { fields: { condition_id: 7000 } });
+  assert.equal(to7000.success, true, JSON.stringify(to7000));
+  assert.match(srv.record(9621).listing.title, /For Parts$/);
+  // Preview (read only), Check with eBay refresh (read only): nothing is sent
+  const pv = await srv.kendall('POST', '/api/listings2/9621/preview', {});
+  assert.equal(pv.success, true); assert.equal(pv.payload.title, srv.record(9621).listing.title);
+  assert.equal((await srv.kendall('POST', '/api/listings2/9621/specifics', {})).success, true);
+  assert.equal(srv.callsNamed('AddItem').length, 0, 'Preview and Check send nothing');
+  // List (live default ON): the title goes out exactly as saved
+  const title = srv.record(9621).listing.title;
+  const pub = await srv.kendall('POST', '/api/listings2/9621/publish', {});
+  assert.equal(pub.success, true, JSON.stringify(pub));
+  const add = srv.callsNamed('AddItem');
+  assert.equal(add.length, 1);
+  assert.ok(add[0].body.indexOf('<Title>' + title.replace(/&/g, '&amp;') + '</Title>') >= 0, 'the title is sent exactly as saved');
+  // a second List is refused and sends nothing more
+  const again = await srv.kendall('POST', '/api/listings2/9621/publish', {});
+  assert.equal(again.success, false);
+  assert.equal(srv.callsNamed('AddItem').length, 1);
+});
