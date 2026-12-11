@@ -1612,11 +1612,12 @@ function syncSoldHistoryQuiet(){
 // External sold-comps test hook: GET with its own key. No eBay token is ever sent to it.
 function externalGet(urlStr, headers, cb){
   var u; try { u = new (require('url').URL)(urlStr); } catch(e){ cb(new Error('bad SOLD_COMPS_API_URL')); return; }
-  var mod = u.protocol === 'http:' ? require('http') : https;
-  var req = mod.request({ hostname: u.hostname, port: u.port || undefined, path: u.pathname + u.search, method: 'GET', headers: headers }, function(res){
+  if(u.protocol !== 'https:'){ cb(new Error('SOLD_COMPS_API_URL must be https')); return; }
+  var req = https.request({ hostname: u.hostname, port: u.port || undefined, path: u.pathname + u.search, method: 'GET', headers: headers, timeout: 8000 }, function(res){
     var d = ''; res.on('data', function(c){ if(d.length < 1500000) d += c; });
     res.on('end', function(){ var j = null; try { j = d ? JSON.parse(d) : {}; } catch(e){ j = null; } cb(null, res.statusCode, j); });
   });
+  req.on('timeout', function(){ req.destroy(new Error('timed out')); });
   req.on('error', function(e){ cb(e); });
   req.end();
 }

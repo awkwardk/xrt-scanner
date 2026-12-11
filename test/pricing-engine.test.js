@@ -216,3 +216,37 @@ test('external sold-comps test hook: OFF without both env vars; ON it is its own
   const down = await run(IN, { soldCache: function () { return SOLD; }, fetchActives: function (p, cb) { cb(null, 200, ASKS); }, env: env, externalGet: function (u, h, cb) { cb(null, 503, {}); } });
   assert.equal(down.external_sold_test.error, 'HTTP 503'); assert.equal(down.external_sold_test.median, null); assert.equal(down.price, 64); assert.deepEqual(down.errors, []);
 });
+
+// ── round 6 bug-hunt fixes ──
+test('findOwnSolds: whole-word model match, accessories ignored, unknown condition never used for parts/new, lot in the title is a lot', function () {
+  const E2 = require('../xrt-price-engine');
+  const day = function (n) { return new Date(Date.now() - n * 86400000).toISOString(); };
+  const mk = function (id, title, price, extra) { return Object.assign({ key: id, title: title, unit_price: price, qty: 1, lot: 1, sold_at: day(5), condition_id: null }, extra || {}); };
+  const cache = E2.emptyCache();
+  [mk('a', 'Lenovo ThinkPad T480s i7 laptop', 400), mk('b', 'AC Adapter Charger for Lenovo ThinkPad T480', 20), mk('c', 'Lenovo ThinkPad T480 laptop 8GB', 300), mk('d', 'Dell Latitude E5470 working', 150)].forEach(function (s) { cache.sales[s.key] = s; });
+  const q = E2.buildQuery({ title: 'Lenovo ThinkPad T480' });
+  const r = E2.findOwnSolds(cache, q);
+  assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 300);
+  // several tokens (model + CPU): the model token alone decides
+  assert.strictEqual(E2.findOwnSolds(cache, E2.buildQuery({ title: 'Dell Latitude E5470 i5-6300U' })).count, 1);
+  // a parts item is never priced from sales of unknown condition
+  assert.strictEqual(E2.findOwnSolds(cache, E2.buildQuery({ title: 'Lenovo ThinkPad T480', conditionId: 7000 })).count, 0);
+  // "Lot of 3" in a scanned title is a lot query, so single sales do not price it
+  assert.strictEqual(E2.findOwnSolds(cache, E2.buildQuery({ title: 'Lot of 3 Lenovo ThinkPad T480' })).count, 0);
+});
+test('syncRecent: a failed sync leaves the saved cache "done", so the next sync still runs', function () { return new Promise(function (done) {
+  const E2 = require('../xrt-price-engine');
+  const cache = E2.emptyCache(); cache.backfill = { status: 'done' }; cache.synced_at = new Date().toISOString();
+  let last = null;
+  E2.syncRecent(cache, { fetchPage: function (p, cb) { cb(new Error('boom')); }, save: function (c) { last = JSON.parse(JSON.stringify(c)); } }, { delayMs: 0 }, function (err) {
+    assert.ok(err); assert.strictEqual(cache.backfill.status, 'done');
+    assert.ok(!last || last.backfill.status === 'done');
+    done();
+  });
+}); });
+test('scanVerdict: active asks above the sell price are CHECK, not KEEP', function () {
+  const E2 = require('../xrt-price-engine');
+  assert.strictEqual(E2.scanVerdict({ price: 80, source: E2.SOURCE.ACTIVE }, 30, 8), 'CHECK');
+  assert.strictEqual(E2.scanVerdict({ price: 80, source: E2.SOURCE.OWN }, 30, 8), 'KEEP');
+  assert.strictEqual(E2.scanVerdict({ price: 5, source: E2.SOURCE.ACTIVE }, 30, 8), 'RECYCLE');
+});

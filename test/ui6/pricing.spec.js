@@ -73,7 +73,8 @@ test('scanner: a lookup error, an empty result and a network error are CHECK wit
   await scanNow(page);
   r = await result();
   expect(r.src).toBe('Active asks (low confidence)'); expect(r.price).toBe('$80');
-  await expect(page.locator('#resultPriceLabel')).toContainText('active asks, not sales');
+  expect(r.v).toBe('CHECK');                                              // asks are a ceiling, not proof of a sale
+  await expect(page.locator('#resultComp')).toContainText('active asks (not sales)');
   await next();
   // the server cannot be reached: CHECK, and it says the scan was not saved
   await page.route('**/api/analyze', function (route) { route.abort(); });

@@ -28,3 +28,10 @@ The direct scrape of `ebay.com/sch/i.html?LH_Sold=1` and the Marketplace Insight
 - Marketplace Insights is restricted and not used.
 - The Product Research URL is a Seller Hub page. It is not an API-documented URL, so it could change.
 - No official API exports Product Research data.
+
+## Bug-hunt notes (round 6)
+- Own-sale matching is by whole words on the model token (T480 does not match T480s), accessory titles are ignored, and sales of unknown condition are only used for used-condition items.
+- Active asks at or above the sell price give CHECK, never KEEP (asks are a ceiling).
+- A failed ongoing sync no longer leaves the saved backfill status at "running".
+- The external sold-comps URL must be https and times out after 8 seconds.
+- Known and left alone: a PARTIALLY_REFUNDED order is stored at the full line price; an order cancelled after it was cached stays in the cache; the sold-history skip assumes the eBay line-item SKU is the XRT SKU.

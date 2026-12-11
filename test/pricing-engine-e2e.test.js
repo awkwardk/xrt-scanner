@@ -60,7 +60,7 @@ test('scanner: own sold history, active-ask fallback, and every failure is CHECK
   // B: nobody at XRT sold this: active asks, labelled low confidence
   srv.setControl({ openrouter: { status: 200, content: 'Juniper EX4200-24T switch' }, browse_items: asks });
   const b = await scan(srv);
-  assert.equal(b.source, 'active_asks'); assert.equal(b.source_label, 'Active asks (low confidence)'); assert.equal(b.confidence, 'low'); assert.equal(b.price, 80); assert.equal(b.verdict, 'KEEP');
+  assert.equal(b.source, 'active_asks'); assert.equal(b.source_label, 'Active asks (low confidence)'); assert.equal(b.confidence, 'low'); assert.equal(b.price, 80); assert.equal(b.verdict, 'CHECK');
   // C: eBay refuses the active listings and XRT has no sales: lookup error, CHECK, no price
   srv.setControl({ openrouter: { status: 200, content: 'Juniper EX4200-24T switch' }, browse_fail: 403 });
   const c = await scan(srv);

@@ -26,6 +26,18 @@ var LABEL = {
 
 function round2(n) { return Math.round((Number(n) + Number.EPSILON) * 100) / 100; }
 function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+/** A model token is in a title as whole words (T480 is not in "T480s"; "2960-24TT" is in "2960 24TT"). */
+function tokenInTitle(tok, title) {
+  var t = ' ' + String(title == null ? '' : title).toLowerCase().replace(/[^a-z0-9]+/g, ' ') + ' ';
+  var chars = String(tok).toLowerCase().replace(/[^a-z0-9]/g, '').split('');
+  if (!chars.length) return false;
+  return new RegExp(' ' + chars.join(' ?') + ' ').test(t);
+}
+/** The model number decides the match. The first identity token is the model; later ones (CPU names and the like) are not required. */
+function matchesTokens(query, title) {
+  return !!(query.tokens && query.tokens.length) && tokenInTitle(query.tokens[0], title);
+}
+function isAccessorySale(s, query) { return pricing.isAccessoryTitle ? pricing.isAccessoryTitle(s.title, query.tokens) : false; }
 function norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
 function median(xs) {
   xs = (xs || []).filter(function (n) { return n > 0; }).sort(function (a, b) { return a - b; });
@@ -63,7 +75,7 @@ function buildQuery(input) {
   var tokens = pricing.identityTokens({ listing: { title: [title, model].filter(Boolean).join(' '), item_specifics: { Model: model } } });
   var cid = parseInt(input.conditionId, 10) || 0;
   var family = cid === 7000 ? 'parts' : (cid === 1000 || cid === 1500 || cid === 1750 ? 'new' : 'used');
-  var lot = parseInt(input.lotSize, 10) || 1;
+  var lot = parseInt(input.lotSize, 10) || pricing.lotCount({ title: String(input.title || '') }) || 1;
   var words = q.toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length >= 3 && !STOP.test(w); });
   return { q: q, tokens: tokens, words: words, family: family, conditionId: cid, categoryId: String(input.categoryId || '').replace(/\D/g, ''), lot: lot > 1 ? lot : 1 };
 }
@@ -181,8 +193,9 @@ function syncRecent(cache, deps, opts, done) {
   var since = cache.synced_at ? Math.max(Date.parse(cache.synced_at) - 2 * DAY_MS, now - HISTORY_DAYS * DAY_MS) : now - 30 * DAY_MS;
   var saved = cache.backfill;
   var tmp = { sales: cache.sales, backfill: null, synced_at: cache.synced_at };
+  var realDeps = Object.assign({}, deps, { save: function () { deps.save && deps.save({ version: cache.version || 1, sales: tmp.sales, backfill: saved, synced_at: cache.synced_at }); } });
   var days = Math.max(1, Math.ceil((now - since) / DAY_MS));
-  backfill(tmp, deps, { now: now, days: days, resume: false, delayMs: opts.delayMs == null ? 0 : opts.delayMs, pageSize: opts.pageSize }, function (err, bf) {
+  backfill(tmp, realDeps, { now: now, days: days, resume: false, delayMs: opts.delayMs == null ? 0 : opts.delayMs, pageSize: opts.pageSize }, function (err, bf) {
     cache.sales = tmp.sales;
     cache.backfill = saved;
     if (!err) cache.synced_at = tmp.synced_at;
@@ -200,8 +213,7 @@ function ownRowsForGrounding(cache, query, now) {
   return Object.keys((cache && cache.sales) || {}).map(function (k) { return cache.sales[k]; }).filter(function (s) {
     var t = Date.parse(s.sold_at);
     if (!isFinite(t) || t < now - (HISTORY_DAYS + 1) * DAY_MS || t > now + DAY_MS) return false;
-    var hay = norm(s.title);
-    return query.tokens.every(function (tok) { return hay.indexOf(tok) >= 0; });
+    return matchesTokens(query, s.title) && !isAccessorySale(s, query);
   }).map(function (s) {
     return { title: s.title, itemId: s.itemId, soldDate: s.sold_at, price: s.unit_price, shipping: 0, freeShipping: true, condition: '', conditionId: s.condition_id || '', ownHistory: true };
   });
@@ -219,11 +231,10 @@ function findOwnSolds(cache, query, opts) {
   var rows = sales.filter(function (s) {
     var t = Date.parse(s.sold_at);
     if (!isFinite(t) || t < now - (HISTORY_DAYS + 1) * DAY_MS || t > now + DAY_MS) return false;
-    var hay = norm(s.title);
-    if (!query.tokens.every(function (tok) { return hay.indexOf(tok) >= 0; })) return false;
+    if (!matchesTokens(query, s.title) || isAccessorySale(s, query)) return false;
     if ((s.lot || 1) !== (query.lot || 1)) return false;
     var fam = pricing.compFamily({ conditionId: s.condition_id, title: s.title, condition: '' });
-    if (fam === 'unknown') return true;
+    if (fam === 'unknown') return query.family === 'used';          // a sale of unknown condition is only ever used for a used-condition item
     if (query.family === 'parts') return fam === 'parts';
     if (query.family === 'new') return fam === 'new';
     return fam === 'used';
@@ -371,7 +382,7 @@ function priceFor(input, deps, cb) {
 function scanVerdict(result, sellThreshold, lotThreshold) {
   var sell = num(sellThreshold) || 30, lot = num(lotThreshold) || 8;
   if (!result || !(result.price > 0) || result.source === SOURCE.ERROR || result.source === SOURCE.NONE) return 'CHECK';
-  if (result.price >= sell) return 'KEEP';
+  if (result.price >= sell) return result.source === SOURCE.ACTIVE ? 'CHECK' : 'KEEP';      // asks are a ceiling, never proof of a sale
   if (result.price < lot) return 'RECYCLE';
   return 'LOT';
 }
