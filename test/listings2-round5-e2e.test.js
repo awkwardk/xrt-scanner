@@ -219,3 +219,12 @@ test('item 7: autoCheckDraft calls back only after the checked record is on disk
     done();
   });
 });
+
+test('review fix: Check with eBay on a protected SKU is refused (it must not set a category or save aspects on 3099-B1)', async function (t) {
+  const srv = await startServer({ policies: true, control: control(), seed: function (d) { seedDraft(d, '3099-B1', { noCategory: true }); } });
+  t.after(function () { srv.stop(); });
+  const before = JSON.stringify(srv.record('3099-B1'));
+  const r = await srv.kendall('POST', '/api/listings2/3099-B1/specifics', {});
+  assert.equal(r.__status, 403); assert.match(r.error, /protected/);
+  assert.equal(JSON.stringify(srv.record('3099-B1')), before);
+});

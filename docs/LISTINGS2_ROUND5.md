@@ -18,3 +18,6 @@ Branch `claude/listings2-cleanup`, stacked on `claude/listings2-round4` (PR #63)
 
 ## Research: can a live listing's category be changed with ReviseFixedPriceItem?
 From eBay's ReviseFixedPriceItem reference: the primary category can be changed only if the fixed-price listing has no sales (and the listing does not end within 12 hours; a GTC listing never does). eBay returns `CategoryID` in the response when the primary category changed. The new category must be a valid leaf, and its required item specifics have to be sent with the revise. Nothing here changes a live listing's category: the category control refuses a listed item.
+
+## Taxonomy API checked against eBay's own spec
+`https://developer.ebay.com/develop/api/spec/taxonomy_api.json` (Taxonomy API v1.1.1): `get_category_suggestions?q=` returns `categorySuggestions[].category.{categoryId,categoryName}` and `categoryTreeNodeAncestors[].categoryName`; `get_category_subtree?category_id=` returns `categorySubtreeNode.category.categoryName` and `leafCategoryTreeNode`; `get_item_aspects_for_category?category_id=` returns `aspects[].localizedAspectName`, `aspectConstraint.{aspectRequired,aspectUsage(RECOMMENDED|OPTIONAL),aspectMode(FREE_TEXT|SELECTION_ONLY)}`, `aspectValues[].localizedValue`. All match what the code reads. No conflicts.

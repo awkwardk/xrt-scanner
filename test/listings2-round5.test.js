@@ -151,3 +151,14 @@ test('item 10: at intake, once the chosen condition is stamped, 7000 gets For Pa
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.equal((src.match(/applyConditionWords\((?:fbRecord|record)\);/g) || []).length, 2, 'both intake paths');
 });
+
+test('review fix: a saved box that is smaller than the padded item (stale) is replaced; one that still fits is kept', function () {
+  const mk = function (box) {
+    const r = F.buildRecord(3185);
+    r.entered_length = 20; r.entered_width = 6; r.entered_height = 6; r.shipping_tier = { rawLbs: 12, rawOz: 0 }; r.l2 = {}; delete r.manual_package;
+    ['package_length', 'package_width', 'package_height', 'package_dimensions', 'selected_box'].forEach(function (k) { delete r.listing[k]; });
+    r.listing.box_dimensions = box; return r;
+  };
+  assert.equal(L.effectivePackage(mk('12x8x8')).boxSource, 'picked', 'a 12x8x8 box cannot hold a 20x6x6 item + 4 in');
+  assert.equal(L.effectivePackage(mk('27x15x10')).boxSource, 'saved', 'the stock pick itself is kept');
+});

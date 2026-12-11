@@ -151,6 +151,13 @@ function effectivePackage(record) {
       if (num(listing.package_length) > 0 && num(listing.package_width) > 0 && num(listing.package_height) > 0) savedTexts.unshift(listing.package_length + 'x' + listing.package_width + 'x' + listing.package_height);
       for (var si = 0; si < savedTexts.length && !savedBox; si++) savedBox = parseBox(savedTexts[si]);
       if (savedBox && savedBox.l * savedBox.w * savedBox.h > picked.l * picked.w * picked.h) savedBox = null;
+      // a saved box that is SMALLER than the pick is kept only if the padded item still fits it (any way round); a stale small box is not
+      if (savedBox && dims) {
+        var padS = num(scale) < 96 ? 2 : 4;
+        var needS = [num(dims.l) + padS, num(dims.w) + padS, num(dims.h) + padS].sort(function (a, b) { return b - a; });
+        var haveS = [savedBox.l, savedBox.w, savedBox.h].sort(function (a, b) { return b - a; });
+        if (haveS.some(function (x, i) { return x + 1e-9 < needS[i]; })) savedBox = null;
+      }
     }
     if (picked && !savedBox) { out.box = { l: picked.l, w: picked.w, h: picked.h }; out.boxSource = 'picked'; out.boxPickLabel = picked.label; }
     else {
@@ -1835,6 +1842,7 @@ function handleRequest(req, res, ctx) {
     locked(skuS, function () {
       var recS = readRecord(dataDir, skuS);
       if (!recS) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + skuS }); return; }
+      if (typeof ctx.isProtected === 'function' && ctx.isProtected(skuS)) { send(res, 403, { success: false, error: 'SKU ' + skuS + ' is protected and is never changed from this page.' }); return; }
       if (recS.ebay_item_id && role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall works on a listed item.' }); return; }
       if (typeof ctx.fetchAspects !== 'function') { send(res, 503, { success: false, error: 'No eBay connection to read specifics from.' }); return; }
       var catId = recS.ebay_category_id || (recS.listing && recS.listing.category_id);
