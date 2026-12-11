@@ -122,6 +122,41 @@ test('scanner: the saved scan history lists every scan (price, source, verdict, 
   await ctx.close();
 });
 
+test('scanner history screen: empty, load error and export with nothing saved each say so (no crash, no console error)', async ({ browser }) => {
+  const { ctx, page, errors } = await open(browser, '1111', '/');
+  await page.route('**/api/scan-history*', function (r) { r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, total: 0, scans: [] }) }); });
+  await page.evaluate(function () { showHistory(); });
+  await expect(page.locator('#historyList .history-empty')).toHaveText('No scans saved yet');
+  page.once('dialog', function (d) { expect(d.message()).toContain('No scans to export'); d.accept(); });
+  await page.evaluate(function () { copyHistory(); }).catch(function () {});
+  await page.unroute('**/api/scan-history*');
+  await page.route('**/api/scan-history*', function (r) { r.fulfill({ status: 500, contentType: 'application/json', body: '{"success":false}' }); });
+  await page.evaluate(function () { showHistory(); });
+  await expect(page.locator('#historyList .history-empty')).toContainText('Could not load the saved scans');
+  await page.unroute('**/api/scan-history*');
+  expect(errors().filter(function (e) { return !/status of 500/.test(e); })).toEqual([]);
+  await ctx.close();
+});
+
+test('/listings2 card: a failed lookup and an empty lookup say so in red and are never shown as a price source', async ({ browser }) => {
+  const f = path.join(DATA, 'items', '3185', 'listing.json');
+  const orig = fs.readFileSync(f, 'utf8');
+  try {
+    for (const k of [['lookup_error', 'Lookup error', 'Price lookup failed (eBay answered HTTP 403). Check by hand with Product Research.'], ['no_data', 'No sales or asks found', 'No sales of this in XRT history and no matching active listings. Check by hand with Product Research.']]) {
+      const rec = JSON.parse(orig); Object.assign(rec.listing.pricing_engine, { source: k[0], source_label: k[1], comp_summary: k[2], price: 0, own: { count: 0 } }); delete rec.listing.pricing_engine.external_sold_test;
+      fs.writeFileSync(f, JSON.stringify(rec));
+      const { ctx, page, errors } = await open(browser, '1111', '/listings2');
+      const line = page.locator('#pricing_3185');
+      await expect(line).toContainText(k[1]);
+      await expect(line.locator('.err')).toContainText('Check by hand');
+      await expect(line.locator('a.prlink')).toHaveAttribute('href', /sh\/research/);
+      await expect(page.locator('#exttest_3185')).toHaveCount(0);
+      expect(errors()).toEqual([]);
+      await ctx.close();
+    }
+  } finally { fs.writeFileSync(f, orig); }
+});
+
 test('/listings2: a draft shows its price source, the XRT sales count and date range, a Product Research link, and the external test beside (not in) the price', async ({ browser }) => {
   const { ctx, page, errors } = await open(browser, '1111', '/listings2');
   const c = page.locator('.card[data-sku="3185"]');
