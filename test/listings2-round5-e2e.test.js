@@ -200,3 +200,22 @@ test('item 7: after the automatic check a lot draft already has Lot Size in the 
   const after = await srv.kendall('POST', '/api/listings2/9801/preview', {});
   assert.equal(after.payload.specifics['Lot Size'], '3');
 });
+
+test('item 7: the listing audit is scheduled only AFTER the automatic draft check finishes (the check edits the record, and an audit of an older record is thrown away)', function () {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /autoCheckNewDraft\(sku, function\(\)\{ scheduleListingAudit\(sku\); \}\);/);
+  const vr = src.slice(src.indexOf('function writeVoiceRecord(){'), src.indexOf('function resolveCategoryThenWrite(){'));
+  assert.ok(!/scheduleListingAudit\(sku\);\s*\n/.test(vr.replace(/autoCheckNewDraft\(sku, function\(\)\{ scheduleListingAudit\(sku\); \}\);/, '')), 'no direct audit call left in the draft write');
+  assert.match(src, /var guard = setTimeout\(end, 20000\)/, 'and it never waits longer than 20 seconds');
+});
+
+test('item 7: autoCheckDraft calls back only after the checked record is on disk (so a following audit sees the final record)', function (t, done) {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'xrt-r5b-'));
+  seedDraft(dir, 9901, {});
+  L.autoCheckDraft(dir, 9901, { isProtected: function () { return false; }, fetchAspects: function (id, cb) { setTimeout(function () { cb(null, ASPECTS); }, 30); } }, function (e, out) {
+    const onDisk = L.readRecord(dir, 9901);
+    assert.equal(out.checked, true);
+    assert.ok(onDisk.l2.aspects && onDisk.l2.aspects.fetched_at, 'the aspect list was already saved when the callback ran');
+    done();
+  });
+});

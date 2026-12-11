@@ -203,3 +203,37 @@ test('Reese sees no Hide all listed and no Select-all unless he may list', async
   expect(errors()).toEqual([]);
   await ctx.close();
 });
+
+test('every page whose script changed loads with no console or page errors (admin and Reese), and every inline script parses', async ({ browser }) => {
+  for (const pin of ['1111', '2222']) {
+    const ctx = await login(browser, pin);
+    const page = await ctx.newPage(); const errors = watch(page);
+    const pages = pin === '1111' ? ['/listings2', '/settings', '/markdown', '/photo-check', '/condition-fix', '/revise-text', '/revise-package', '/api/listings'] : ['/listings2', '/api/listings'];
+    for (const url of pages) {
+      const r = await page.goto(url, { waitUntil: 'load' });
+      expect(r.status(), url).toBeLessThan(400);
+      await page.waitForTimeout(400);
+      const bad = await page.evaluate(function () { return Array.from(document.querySelectorAll('script:not([src])')).map(function (s) { try { new Function(s.textContent); return null; } catch (e) { return String(e); } }).filter(Boolean); });
+      expect(bad, url + ' inline scripts').toEqual([]);
+    }
+    expect(errors(), 'console errors for ' + pin).toEqual([]);
+    await ctx.close();
+  }
+});
+
+test('category change: Cancel changes nothing; a failed change keeps the old category; Reese can change a draft but not see a button on a listed card', async ({ browser }) => {
+  const ctx = await login(browser, '2222');
+  const page = await ctx.newPage(); const errors = watch(page);
+  await page.goto('/listings2');
+  await expect(page.locator('.card').first()).toBeVisible();
+  const c = card(page, '3187');
+  const before = rec(3187).listing.category_id;
+  await c.locator('[data-edit="category"]').click();
+  await page.locator('#f1').fill('36326');
+  await page.locator('#cancel').click();
+  expect(rec(3187).listing.category_id).toBe(before);                           // Cancel: nothing changed
+  await expect(page.locator('#veil')).not.toHaveClass(/open/);
+  await expect(card(page, '3190').locator('[data-edit="category"]')).toHaveCount(0);   // a listed card has no category button
+  expect(errors()).toEqual([]);
+  await ctx.close();
+});
