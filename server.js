@@ -11408,11 +11408,17 @@ function processItem(item, callback) {
       var batchNotes = [meta.notes, meta.test_notes, meta.voice_transcript].filter(Boolean).join('\n');
       if(result.listing && result.listing.description_html) result.listing.description_html = finishBuyerCopy(result.listing.description_html, batchNotes, { conditionId: result.listing.condition_id });
       if(result.listing && result.listing.condition_box) result.listing.condition_box = finishBuyerCopy(result.listing.condition_box, batchNotes, { closer: false, conditionId: result.listing.condition_id });
+      // the same condition words as the voice intake: 7000 says For Parts, 1500 says New Open Box and never "sealed"
+      applyConditionWords(result);
+      try { var dropped5 = conditionPolicy.dropUnverifiedCountry(result); if(dropped5.length) console.log('[SPECIFICS] SKU ' + sku + ' ' + dropped5.join(', ') + ' was not read from a label or typed by a person: left blank'); } catch(cErr){}
       applySoldComps(result, function(){
         try { settleNewAiPrice(result, 'initial'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' settle error: ' + e.message); }
+        var draftWritten = true;
         try { fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(result, null, 2)); }
-        catch(e){ console.log('[LISTING] write error:', e.message); }
-        scheduleListingAudit(sku);
+        catch(e){ draftWritten = false; console.log('[LISTING] write error:', e.message); }
+        // the same automatic category + eBay item specifics check as /api/fast-submit; the audit waits for it
+        if(draftWritten) autoCheckNewDraft(sku, function(){ scheduleListingAudit(sku); });
+        else scheduleListingAudit(sku);
         callback(result);
       });
     });
@@ -12584,6 +12590,7 @@ function l2AutoCtx(){ return { isProtected: l2Protected, resolveCategory: l2Reso
 function applyConditionWords(record){
   try {
     if(!record || !record.listing) return;
+    if(l2Protected(record.sku || (record.meta && record.meta.sku))) return;   // 3099-B1 / 3100-B1 are never reworded
     conditionPolicy.applyConditionWordsToTitle(record);
     var id = parseInt(conditionPolicy.savedConditionId(record) || record.listing.condition_id, 10);
     if(id !== 7000 && id !== 1500) return;

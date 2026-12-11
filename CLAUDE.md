@@ -7,7 +7,7 @@ XRT Floor Scanner: a Node/Express eBay resale listing tool on Render. Live eBay 
 - `npm install` and `npx playwright install --with-deps chromium`
 - `npm test` (unit tests, `node xrt-test-suite.js server.js`)
 - `npm run test:ui` (old phone UI, Playwright)
-- `node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js test/listings2-round4.test.js test/listings2-round4-e2e.test.js test/listings2-round4c.test.js test/listings2-round5.test.js test/listings2-round5-e2e.test.js`
+- `node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js test/listings2-round4.test.js test/listings2-round4-e2e.test.js test/listings2-round4c.test.js test/listings2-round5.test.js test/listings2-round5-e2e.test.js test/listings2-round5b-e2e.test.js`
 - `npx playwright test --config=playwright.listings2.config.js --trace off`
 - `npx playwright test --config=playwright.listings2-round4.config.js --trace off`
 - `npx playwright test --config=playwright.listings2-round5.config.js --trace off`
