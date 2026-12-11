@@ -162,3 +162,12 @@ test('review fix: a saved box that is smaller than the padded item (stale) is re
   assert.equal(L.effectivePackage(mk('12x8x8')).boxSource, 'picked', 'a 12x8x8 box cannot hold a 20x6x6 item + 4 in');
   assert.equal(L.effectivePackage(mk('27x15x10')).boxSource, 'saved', 'the stock pick itself is kept');
 });
+
+test('review fixes (page script): the bulk selection is counted from cards still on the page and unlisted, and a card List tap is ignored while a bulk run is going', function () {
+  const html = require('../xrt-listings2-page').renderPage({ role: 'admin' });
+  assert.match(html, /function selectedSkus\(\) \{ return Object\.keys\(state\.selected\)\.filter\(function \(k\) \{ var it = find\(k\); return state\.selected\[k\] && it && it\.status !== 'listed'; \}\); \}/);
+  assert.match(html, /var n = selectedSkus\(\)\.length;/);
+  assert.match(html, /skus\.forEach\(function \(s\) \{ state\.busy\[s\] = true; \}\);/);
+  assert.match(html, /return load\(\);\s*\}\)\.catch\(function \(\) \{ state\.bulk = null; state\.busy = \{\}; render\(\); \}\);/);
+  html.match(/<script>([\s\S]*?)<\/script>/g).forEach(function (s) { new Function(s.replace(/^<script>|<\/script>$/g, '')); });
+});

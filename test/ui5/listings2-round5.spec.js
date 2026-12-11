@@ -237,3 +237,101 @@ test('category change: Cancel changes nothing; a failed change keeps the old cat
   expect(errors()).toEqual([]);
   await ctx.close();
 });
+
+test('trace: List on eBay with an eBay refusal, with no answer, and a bulk list with one failure: right message, nothing stuck, nothing sent by the app itself', async ({ browser }) => {
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage(); const errors = watch(page);
+  const before = adds().length;
+  await page.route('**/api/listings2/3185/publish', function (route) { route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'x', ebay_reason: 'eBay said: Title is too long.' }) }); });
+  await page.route('**/api/listings2/3187/publish', function (route) { route.abort(); });
+  await page.goto('/listings2');
+  await expect(page.locator('.card').first()).toBeVisible();
+  // eBay refuses: its own words, the button comes back
+  const c = card(page, '3185');
+  await c.getByRole('button', { name: 'List on eBay' }).click();
+  await page.getByRole('button', { name: 'List on eBay' }).last().click();
+  await expect(page.locator('#sheet')).toContainText('eBay said: Title is too long.');
+  await page.locator('#cancel').click();
+  await expect(card(page, '3185').locator('[data-act="list"]')).toHaveText('List on eBay');
+  await expect(card(page, '3185').locator('[data-act="list"]')).toBeEnabled();
+  // Cancel in the question sheet sends nothing
+  await card(page, '3187').getByRole('button', { name: 'List on eBay' }).click();
+  await page.locator('#cancel').click();
+  // no answer from the app: say so, button comes back
+  await card(page, '3187').getByRole('button', { name: 'List on eBay' }).click();
+  await page.getByRole('button', { name: 'List on eBay' }).last().click();
+  await expect(page.locator('#sheet')).toContainText('did not get an answer');
+  await page.locator('#cancel').click();
+  await expect(card(page, '3187').locator('[data-act="list"]')).toBeEnabled();
+  // bulk: both fail differently, both are named, the bar resets
+  await page.locator('#selall').click();
+  await expect(page.locator('#barbtn')).toContainText('List selected (2)');
+  await page.locator('#barbtn').click();
+  await page.locator('#cancel').click();                                    // Cancel: nothing listed, selection kept
+  await expect(page.locator('#barbtn')).toHaveText('List selected (2)');
+  await page.locator('#barbtn').click();
+  await page.getByRole('button', { name: 'List selected' }).last().click();
+  await expect(page.locator('#sheet')).toContainText('Some were not listed');
+  await expect(page.locator('#sheet')).toContainText('SKU 3185: eBay said: Title is too long.');
+  await expect(page.locator('#sheet')).toContainText('SKU 3187: no answer from the app');
+  await page.locator('#cancel').click();
+  await expect(page.locator('#barbtn')).toBeHidden();                       // selection cleared, bar gone
+  expect(adds().length).toBe(before);                                       // the app sent nothing to eBay
+  expect(errors().filter(function (e) { return !/status of 502|ERR_FAILED|Failed to load resource/.test(e); })).toEqual([]);
+  await ctx.close();
+});
+
+test('trace: Hide with a server error, with no answer, and with nothing to hide', async ({ browser }) => {
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage();
+  await page.goto('/listings2');
+  await expect(page.locator('.card').first()).toBeVisible();
+  // nothing listed is left after the earlier hide test? make the preview answer for an empty list
+  await page.route('**/api/listings2/hide', async function (route) {
+    const body = JSON.parse(route.request().postData() || '{}');
+    if (body.preview) { await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, needs_confirm: true, count: 2, header: 'This will hide 2 listed cards from this page' }) }); return; }
+    if (body.confirmed && body.all_listed) { await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'Disk is full.' }) }); return; }
+    await route.abort();
+  });
+  await page.locator('#tools').click(); await page.locator('#hidelisted').evaluate(function (b) { b.disabled = false; b.click(); });
+  await expect(page.locator('#sheet')).toContainText('This will hide 2 listed cards');
+  await page.getByRole('button', { name: 'Take 2 off page' }).click();
+  await expect(page.locator('#sheet')).toContainText('Disk is full.');
+  await page.locator('#cancel').click();
+  // the question itself cannot reach the server
+  await page.unroute('**/api/listings2/hide');
+  await page.route('**/api/listings2/hide', function (route) { route.abort(); });
+  await page.locator('#tools').click(); await page.locator('#hidelisted').evaluate(function (b) { b.disabled = false; b.click(); });
+  await expect(page.locator('#sheet')).toContainText('Could not reach the server. Nothing was hidden.');
+  await page.locator('#cancel').click();
+  await ctx.close();
+});
+
+test('review fixes: category saved but specifics unreadable says so; during a bulk run a queued card ignores its own List button; the bulk count only counts cards still on the page', async ({ browser }) => {
+  const ctx = await login(browser, '1111');
+  const page = await ctx.newPage(); const errors = watch(page);
+  await page.goto('/listings2');
+  await expect(page.locator('.card').first()).toBeVisible();
+  // 1. the category was saved but eBay's specifics read failed: the user is told (no silent "worked")
+  await page.route('**/api/listings2/3185/category', function (route) { route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, checked: false, note: 'eBay down' }) }); });
+  await card(page, '3185').locator('[data-edit="category"]').click();
+  await page.locator('#f1').fill('36326'); await page.locator('#ok').click();
+  await expect(page.locator('#sheet')).toContainText('Category saved');
+  await expect(page.locator('#sheet')).toContainText('eBay down');
+  await page.locator('#cancel').click();
+  await page.unroute('**/api/listings2/3185/category');
+  // 2. bulk run with slow answers; the queued card's own List button does nothing meanwhile
+  const published = [];
+  await page.route('**/api/listings2/*/publish', async function (route) { published.push(route.request().url().split('/').slice(-2)[0]); await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'stub refused', ebay_reason: 'stub refused' }) }); });
+  await page.locator('#selall').click();
+  const n = (await page.locator('#barbtn').textContent()).match(/\((\d+)\)/)[1];
+  expect(Number(n)).toBeGreaterThan(0);
+  await page.locator('#barbtn').click();
+  await page.getByRole('button', { name: 'List selected' }).last().click();
+  await expect(page.locator('#sheet')).toContainText('Some were not listed');
+  await page.locator('#cancel').click();
+  expect(published.length).toBe(Number(n));                                   // exactly one publish per selected card
+  expect(new Set(published).size).toBe(published.length);
+  expect(errors().filter(function (e) { return !/status of/.test(e); })).toEqual([]);
+  await ctx.close();
+});

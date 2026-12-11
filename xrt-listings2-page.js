@@ -322,13 +322,15 @@ var CLIENT = String(function () {
 
   // Only unlisted Ready cards are ever ticked by Select all: never Listed, never needs-attention/blocked, never a protected SKU.
   function readyEligible() { return state.items.filter(function (i) { return i.status === 'ready' && !i.protected && !i.listed; }); }
+  // Only cards that are still on the page and still unlisted count (an item listed or hidden elsewhere drops out of the selection).
+  function selectedSkus() { return Object.keys(state.selected).filter(function (k) { var it = find(k); return state.selected[k] && it && it.status !== 'listed'; }); }
   function canBulkList() { return ROLE === 'admin' || !!(state.settings && state.settings.reese_can_list); }
   function render() {
     chips();
     var f = state.filter;
     var list = state.items.filter(function (i) { return f === 'all' || (f === 'live_issues' ? (i.status === 'listed' && i.live_issues && i.live_issues.length > 0) : i.status === f); });
     $('#list').innerHTML = list.length ? list.map(card).join('') : '<div class="empty">Nothing here.</div>';
-    var n = Object.keys(state.selected).filter(function (k) { return state.selected[k]; }).length;
+    var n = selectedSkus().length;
     var nh = Object.keys(state.hideSel).filter(function (k) { return state.hideSel[k]; }).length;
     $('#bar').classList.toggle('on', n > 0 || nh > 0 || !!state.bulk);
     var bb = $('#barbtn');
@@ -573,6 +575,7 @@ var CLIENT = String(function () {
         api('POST', '/api/listings2/' + sku + '/category', { category_id: $('#f1').value }).then(function (d) {
           if (!d.success) { var e = $('#caterr'); e.textContent = d.error || 'Could not change the category.'; e.style.display = 'block'; ok.disabled = false; ok.textContent = 'Check and save'; return; }
           closeSheet(); load();
+          if (d.checked === false) { setTimeout(function () { sheet('<h3>Category saved</h3><div class="err">eBay did not give the item specifics for this category: ' + esc(d.note || 'no answer') + '. Tap Check with eBay in Details to try again.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }, 50); }
         }).catch(function () { var e = $('#caterr'); e.textContent = 'Could not reach the server. Nothing was changed.'; e.style.display = 'block'; ok.disabled = false; ok.textContent = 'Check and save'; });
       };
     } else if (what === 'weight') {
@@ -709,7 +712,7 @@ var CLIENT = String(function () {
         listOne(sku).then(function (d) {
           delete state.busy[sku];
           if (!d.success) { sheet('<h3>eBay did not take it</h3><div class="err">' + esc(d.ebay_reason || d.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
-          load();
+          return load();
         }).catch(function () {
           delete state.busy[sku];
           sheet('<h3>No answer</h3><div class="err">The app did not get an answer, so it cannot say whether the listing went to eBay. Check the Listed filter before trying again.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
@@ -731,12 +734,13 @@ var CLIENT = String(function () {
   });
   $('#barbtn').onclick = function () {
     if (state.bulk) return;
-    var skus = Object.keys(state.selected).filter(function (k) { return state.selected[k]; });
+    var skus = selectedSkus();
     if (!skus.length) return;
     confirmSheet('List selected', 'List ' + skus.length + ' item' + (skus.length === 1 ? '' : 's') + ' on eBay?', 'List selected', function () {
       if (state.bulk) return;
       var out = [];
       state.bulk = { done: 0, total: skus.length };
+      skus.forEach(function (s) { state.busy[s] = true; });      // a card's own List button ignores taps while the run is going
       render();
       var step = function (i) {
         if (i >= skus.length) return Promise.resolve();
@@ -744,10 +748,10 @@ var CLIENT = String(function () {
         return listOne(skus[i]).then(function (d) { if (!d.success) out.push('SKU ' + skus[i] + ': ' + (d.ebay_reason || d.error)); }).catch(function () { out.push('SKU ' + skus[i] + ': no answer from the app, check the Listed filter before trying again'); }).then(function () { return step(i + 1); });
       };
       step(0).then(function () {
-        state.bulk = null; state.selected = {};
+        state.bulk = null; state.selected = {}; state.busy = {};
         if (out.length) { sheet('<h3>Some were not listed</h3><div class="err">' + out.map(esc).join('<br>') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
-        load();
-      });
+        return load();
+      }).catch(function () { state.bulk = null; state.busy = {}; render(); });
     });
   };
   // Take LISTED cards off the page (local only: photos and records stay). The server counts the real list first.
@@ -758,6 +762,7 @@ var CLIENT = String(function () {
       confirmSheet('Take off this page?', d.header + '. The photos and listing records stay on disk, and nothing on eBay changes. Items that are not listed stay on the page.', 'Take ' + d.count + ' off page', function () {
         api('POST', '/api/listings2/hide', Object.assign({ confirmed: true }, body)).then(function (r) {
           state.hideSel = {};
+          if (r.success && r.hidden < d.count) { setTimeout(function () { sheet('<h3>Take off this page</h3><div class="small">' + r.hidden + ' of ' + d.count + ' were taken off. The rest changed while you were looking.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }, 50); }
           if (!r.success) { sheet('<h3>Take off this page</h3><div class="err">' + esc(r.error || 'Could not hide them.') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
           load();
         }).catch(function () { sheet('<h3>No answer</h3><div class="err">The app did not get an answer. Nothing may have been hidden. Reload the page to see.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; });
