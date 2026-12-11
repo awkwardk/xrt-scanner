@@ -385,21 +385,20 @@ test('specifics over 65 characters are split on their commas, as the old publish
 });
 
 // ───────── 10. round 3: live switch safety, offers left off ─────────
-test('live sending turns itself off after two hours, and settings are written atomically', function () {
+// changed on purpose (round 5): live sending used to turn itself off after two hours and default OFF. It now defaults ON and stays on until Kendall turns it off.
+test('live sending defaults ON, has no timer, a saved off stays off, and settings are written atomically', function () {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrt-l2-s-'));
   const t0 = Date.now();
-  assert.equal(L.readL2Settings(dir, t0).live_send, false, 'off by default');
+  assert.equal(L.readL2Settings(dir, t0).live_send, true, 'on by default');
+  assert.equal(L.readL2Settings(dir, t0).live_send_expires_at, null, 'no expiry');
+  assert.equal(L.LIVE_SEND_MAX_MS, undefined, 'the two-hour limit is gone');
   const on = L.writeL2Settings(dir, { live_send: true, live_send_on_at: new Date(t0).toISOString() }, t0);
   assert.equal(on.live_send, true);
-  assert.equal(on.live_send_expires_at, new Date(t0 + 2 * 3600 * 1000).toISOString());
-  assert.equal(L.readL2Settings(dir, t0 + 119 * 60 * 1000).live_send, true, 'still on at 1 h 59 min');
-  assert.equal(L.readL2Settings(dir, t0 + 2 * 3600 * 1000 + 1000).live_send, false, 'off after two hours');
-  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'listings2-settings.json'), 'utf8'));
-  assert.equal(saved.live_send, false, 'and the off is saved, so it cannot come back on');
-  assert.equal(L.readL2Settings(dir, t0 + 60 * 1000).live_send, false);
-  // an "on" with no time stamp (an old file) is not trusted
-  fs.writeFileSync(path.join(dir, 'listings2-settings.json'), JSON.stringify({ live_send: true }));
-  assert.equal(L.readL2Settings(dir).live_send, false);
+  assert.equal(L.readL2Settings(dir, t0 + 30 * 3600 * 1000).live_send, true, 'still on a day later');
+  const off = L.writeL2Settings(dir, { live_send: false }, t0);
+  assert.equal(off.live_send, false);
+  assert.equal(L.readL2Settings(dir, t0 + 60 * 1000).live_send, false, 'a saved off stays off');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'listings2-settings.json'), 'utf8')).live_send, false);
   // atomic: no temp files are left behind, and the file is always whole JSON
   for (let i = 0; i < 20; i++) L.writeL2Settings(dir, { reese_can_list: i % 2 === 0, live_send: false });
   assert.deepEqual(fs.readdirSync(dir).filter(function (f) { return /tmp/.test(f); }), []);

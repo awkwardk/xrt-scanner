@@ -1,0 +1,100 @@
+'use strict';
+// Round 5b: drafts made through the regular Submit Item button (/api/submit-item -> queue -> processItem) get the same automatic
+// category + eBay specifics check and condition words as /api/fast-submit. Real server.js, fake eBay and a fake OpenRouter.
+// Run: node --test test/listings2-round5b-e2e.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const F = require('./listings2-fixtures');
+const { startServer } = require('./listings2-server');
+
+const ASPECTS = [
+  { name: 'Brand', required: true, values: [] },
+  { name: 'Model', required: true, values: [] },
+  { name: 'Lot Size', recommended: true, values: [] }
+];
+const CATS = { '36326': 'RFID Readers & Writers', '46701': 'Other Retail & Services' };
+const SUGG = { 'rfid': [{ id: 46701, name: 'Other Retail & Services', ancestors: ['Business'] }, { id: 36326, name: 'RFID Readers & Writers', ancestors: ['Business'] }] };
+// one answer that satisfies both the identification step and the listing step
+const AI = JSON.stringify({
+  item_name: 'Alien ALR-9800 RFID Reader', brand: 'Alien', model: 'ALR-9800', product_type: 'RFID Reader', category: 'RFID Reader',
+  title: 'Alien ALR-9800 RFID Reader Sealed Factory Sealed',
+  description_html: '<h3>Overview</h3><p>Alien ALR-9800 RFID reader.</p><p>This item is in used condition and sealed.</p><h3>Testing Notes</h3><p>Tested.</p>',
+  condition_box: 'Used condition.', item_specifics: { Brand: 'Alien', Model: 'ALR-9800', 'Country/Region of Manufacture': 'Japan' },
+  suggested_price: 120, avg_sold_price: 140, price_low: 90, price_high: 180, grade: 'B', claude_grade: 'B', available_quantity: 1, is_lot: false, lot_quantity: 1
+});
+const control = function () { return { aspects: ASPECTS, categories: CATS, category_suggestions: SUGG, openrouter: { status: 200, content: AI } }; };
+const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==', 'base64').toString('base64');
+
+async function submit(srv, sku, extra) {
+  const body = Object.assign({
+    sku: sku, grade: 'B', powerTest: 'Pass', notes: 'RFID reader, works', shelf: 'A1', weight_lbs: 3, weight_oz: 0, item_length: 10, item_width: 8, item_height: 4,
+    box_confirmed: true, box_length: 12, box_width: 10, box_height: 8, photos: [jpg, jpg, jpg, jpg, jpg, jpg],   // 5 listing photos + the scale shot timestamp: new Date().toISOString(),
+    photo_checklist: { override_reason: 'test run' }
+  }, extra || {});
+  return srv.kendall('POST', '/api/submit-item', body);
+}
+async function waitFor(srv, sku, pred, ms) {
+  const until = Date.now() + (ms || 40000);
+  while (Date.now() < until) {
+    try { const r = srv.record(sku); if (pred(r)) return r; } catch (e) { /* not written yet */ }
+    await new Promise(function (r) { setTimeout(r, 250); });
+  }
+  throw new Error('timed out waiting for SKU ' + sku + ': ' + (function () { try { return JSON.stringify(Object.keys(srv.record(sku))); } catch (e) { return 'no listing.json'; } })() + '\n' + srv.log().slice(-1500));
+}
+
+test('Submit Item draft (condition 7000): processItem writes it, the automatic check runs (category + specifics_checked), the title keeps For Parts, and no "used condition"', async function (t) {
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: control(), seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const r = await submit(srv, 9601, { grade: 'D', powerTest: 'Fail', condition_id: 7000 });
+  assert.equal(r.success, true, JSON.stringify(r));
+  const rec = await waitFor(srv, 9601, function (x) { return x.listing && x.l2 && x.l2.aspects; });
+  assert.ok(rec.l2.aspects.fetched_at, 'the specifics were read from eBay without anyone tapping Check');
+  assert.equal(String(rec.ebay_category_id || rec.listing.category_id), '36326', 'best-fit category, not the top hit');
+  assert.match(rec.listing.title, /For Parts/);
+  assert.ok(rec.listing.title.length <= 80);
+  assert.ok(!/used condition/i.test(rec.listing.description_html + ' ' + rec.listing.condition_box));
+  const review = (await srv.kendall('GET', '/api/listings2/review/9601')).review;
+  assert.equal(review.specifics_checked, true);
+  assert.equal(review.category.id, '36326');
+  assert.equal(srv.record(9601).listing.item_specifics['Country/Region of Manufacture'], undefined, 'a guessed country is not kept');
+});
+
+test('Submit Item draft (condition 1500): New Open Box in the title, no "sealed" in the title or text', async function (t) {
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: control(), seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const r = await submit(srv, 9602, { grade: 'A', condition_id: 1500 });
+  assert.equal(r.success, true, JSON.stringify(r));
+  const rec = await waitFor(srv, 9602, function (x) { return x.listing && x.l2 && x.l2.aspects; });
+  assert.match(rec.listing.title, /New Open Box$/);
+  assert.ok(!/sealed/i.test(rec.listing.title + ' ' + rec.listing.description_html + ' ' + rec.listing.condition_box), 'nothing says sealed');
+  assert.ok(rec.listing.title.length <= 80);
+  assert.equal(rec.l2.aspects.category_id, String(rec.ebay_category_id || rec.listing.category_id));
+});
+
+test('Submit Item draft for a protected SKU (3099, which l2Protected also matches): no automatic check, no category, no rewording', async function (t) {
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: control(), seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const r = await submit(srv, 3099, { grade: 'D', powerTest: 'Fail', condition_id: 7000 });
+  assert.equal(r.success, true, JSON.stringify(r));
+  const rec = await waitFor(srv, 3099, function (x) { return x.listing && x.listing.title; });
+  await new Promise(function (res) { setTimeout(res, 1500); });
+  const after = srv.record(3099);
+  assert.ok(!(after.l2 && after.l2.aspects), 'the automatic specifics check skipped the protected SKU');
+  assert.ok(!(after.l2 && after.l2.category), 'and set no category on it');
+  assert.ok(!/For Parts$/.test(after.listing.title) || /For Parts or Repair/.test(after.listing.title), 'the title was not reworded to add For Parts (only the generator\'s own wording)');
+  assert.match(srv.log(), /draft checked with eBay: \{"skipped":"protected"\}/);
+});
+
+test('wiring: processItem rewords the title, drops an unverified country, runs the automatic check, and schedules the audit only after it (same as /api/fast-submit)', function () {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const body = src.slice(src.indexOf('function processItem(item, callback) {'), src.indexOf('function processQueue') > 0 ? src.length : src.length);
+  const i = src.indexOf('function processItem(item, callback) {');
+  const seg = src.slice(i, i + 40000);
+  assert.match(seg, /applyConditionWords\(result\);/);
+  assert.match(seg, /dropUnverifiedCountry\(result\)/);
+  assert.match(seg, /if\(draftWritten\) autoCheckNewDraft\(sku, function\(\)\{ scheduleListingAudit\(sku\); \}\);/);
+  assert.ok(seg.indexOf('applyConditionWords(result);') < seg.indexOf('autoCheckNewDraft(sku'), 'words first, then the check');
+  assert.match(src, /function applyConditionWords\(record\)\{\s*try \{\s*if\(!record \|\| !record\.listing\) return;\s*if\(l2Protected\(/);
+});

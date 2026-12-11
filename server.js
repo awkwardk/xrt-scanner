@@ -1168,13 +1168,12 @@ function ensureLotInTitle(title, isLot, lotQty){
     return title;
   }
   if(new RegExp('\\blot of\\s+' + lotQty + '\\b', 'i').test(title)){
-    if(title.length > 80) title = title.slice(0, 80).trim();
+    title = require('./xrt-condition').trimTitleToWords(title, 80);
     return title;
   }
   if(/\blot of\s+\d+\b/i.test(title)) title = title.replace(/\blot of\s+\d+\b/i, 'Lot of ' + lotQty);
   else title = ('Lot of ' + lotQty + ' ' + title).trim();
-  if(title.length > 80) title = title.slice(0, 80).trim();
-  return title;
+  return require('./xrt-condition').trimTitleToWords(title, 80);
 }
 function applyLotSpecific(specifics, isLot, lotQty){
   if(!specifics || typeof specifics !== 'object' || Array.isArray(specifics)) return;
@@ -5454,8 +5453,7 @@ function buildCassiniTitle(p){
     if(next.length + reserve <= 80) title = next;
   });
   title = (title + ' ' + cond).replace(/\s+/g, ' ').trim();
-  if(title.length > 80) title = title.slice(0, 80).trim();
-  return title;
+  return title.length > 80 ? require('./xrt-condition').titleForCondition(title, partsRepair ? 7000 : 0, 80) : title;
 }
 
 // Turn a parsed transcript into the listing.json record the listings page renders.
@@ -5714,6 +5712,7 @@ function generateVoiceListingAI(sku, transcript, shelf, pvHints, weightLine, vis
       'NO INTERNAL LOGISTICS IN BUYER-FACING TEXT: never mention shelf/bin location, the internal SKU or item number, an inventory sticker, or a sticker number (never write "sticker labeled 3172" or "SKU 3172"), or raw scale-weighing instructions (e.g. "put it on the scale", "4 pounds 8 ounces") in the title, condition_box, or description_html — these are warehouse routing details, not something a buyer needs to read. They already flow into their own structured fields.\n' +
       'Keep the condition box strictly factual and concise (2-3 sentences max covering observed cosmetic flaws, testing result, and what is/isn\'t included).\n\n' +
       'LAPTOPS/COMPUTERS — REQUIRED ITEM SPECIFICS: If this item is a laptop, notebook, or netbook, item_specifics MUST include Screen Size, Processor, RAM Size, and Storage Type whenever that information is stated in the transcript or legible in the photos (a BIOS/system-info screen, a spec label on the bottom of the unit, a Windows System page). Only state what you can actually read or was actually spoken — never invent a screen size or processor model that was not confirmed.\n' +
+      'COUNTRY/REGION OF MANUFACTURE: leave it out unless a label or marking in a photo shows it, or the seller said it. Never guess it from the brand or product type.\n' +
       'ITEM SPECIFIC VALUES MUST BE CLEAN: an aspect value is a short controlled-vocabulary term, not a sentence. Never write a value like "HDD (Not Included)" or "SSD (Not Installed)" — if a component described by an aspect (storage, battery, etc.) is missing, put that fact in condition_box/description_html instead and give the aspect just the plain type (e.g. Storage Type: "HDD") or, if no type is known at all, omit the aspect rather than writing a compound phrase.';
     var chosenLine = '';
     try {
@@ -5787,8 +5786,15 @@ function transcribeVoiceAudio(base64Audio, mimeType, callback){
           { type: 'text', text: 'Transcribe this recording.' }
         ] }
       ]
-    }, function(err, text){
-      if(err || !text){ callback(err || new Error('empty transcription response')); return; }
+    }, function(err, text, meta){
+      if(err || !text){
+        // the real reason, with the HTTP status (402 = the OpenRouter account is out of credits)
+        var real = err || new Error(meta && meta.status && meta.status !== 200 ? ('OpenRouter HTTP ' + meta.status + (meta.error ? ': ' + meta.error : '')) : 'empty transcription response');
+        if(meta && meta.status && !real.status) real.status = meta.status;
+        if(meta && meta.error && real.message === 'Parse failed') real.message = 'OpenRouter HTTP ' + meta.status + ': ' + meta.error;
+        callback(real);
+        return;
+      }
       var clean = String(text).trim().replace(/^```[a-z]*\n?/i, '').replace(/```\s*$/, '').trim();
       if(!clean){ callback(new Error('empty transcript after cleanup')); return; }
       callback(null, clean);
@@ -5877,7 +5883,7 @@ function assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo
     autoFillRequiredSpecifics(specifics, CATEGORY_REQUIRED_ASPECTS['177'], { model: v.model || pvHints.model, isLot: isLot });
   }
 
-  var title = ensureLotInTitle(String(aiData.title || '').trim().slice(0, 80) ||
+  var title = ensureLotInTitle(require('./xrt-condition').trimTitleToWords(String(aiData.title || '').trim(), 80) ||
     buildCassiniTitle({ brand: v.brand || pvHints.brand, model: v.model || pvHints.model, product_type: v.category || pvHints.product_type,
                          features: pvHints.features, includes: pvHints.includes, grade: grade, parts_repair: partsRepair, is_lot: isLot, lot_quantity: lotQty }), isLot, lotQty);
 
@@ -6414,9 +6420,10 @@ function callOpenRouter(payload, callback) {
       try {
         var parsed = JSON.parse(data);
         var text = parsed.choices && parsed.choices[0] ? parsed.choices[0].message.content : '';
-        callback(null, text);
+        // third argument: what OpenRouter really said, for callers that want to show it (the voice route does)
+        callback(null, text, { status: res.statusCode, error: parsed && parsed.error ? String(parsed.error.message || parsed.error.code || '') : '' });
       }
-      catch(e) { callback(new Error('Parse failed')); }
+      catch(e) { callback(new Error('Parse failed'), undefined, { status: res.statusCode, error: String(data).slice(0, 200) }); }
     });
   });
   req.on('error', function(e) { console.log('[OPENROUTER] Network error:', e.message); callback(e); });
@@ -6663,6 +6670,8 @@ const server = http.createServer(function(req, res) {
         dataDir: DATA_DIR, role: req.xrtRole, readSettings: readSellerSettings,
         sender: l2LiveSend, priceSender: l2LivePriceSend, updateSender: l2LiveUpdate, fetchLiveItem: l2FetchLiveItem, fetchAspects: l2FetchAspects,
         lock: lockListingSend, withLock: withListingLock, isProtected: l2Protected,
+        validateCategory: l2ValidateCategory, resolveCategory: l2ResolveCategory,
+        afterHide: function(){ try { loadListings(); } catch(e){} },
         paymentPolicyId: function(){ var pol = readEbayPolicies(); return pol && pol.payment_id ? pol.payment_id : null; },
         onListed: function(){ try { recomputePricingRules(); } catch(e){ console.log('[PRICE] rules rebuild failed: ' + e.message); } },
         answerKey: appendAnswerKeyRow
@@ -7177,8 +7186,8 @@ const server = http.createServer(function(req, res) {
         var mimeType = parsed.mime_type || parsed.mimeType || 'audio/webm';
         transcribeVoiceAudio(audioB64, mimeType, function(tErr, transcript){
           if(tErr || !transcript){
-            console.log('[VOICE-TRANSCRIBE] failed: ' + (tErr ? tErr.message : 'empty transcript'));
-            sendJSON(res,200,{success:false, error:'Transcription failed — type the description instead'});
+            console.log('[VOICE-TRANSCRIBE] failed: ' + (tErr ? tErr.message : 'empty transcript') + (tErr && tErr.status ? ' (HTTP ' + tErr.status + ')' : ''));
+            sendJSON(res,200,{success:false, error: (tErr && tErr.status === 402) ? 'Transcription needs credits on OpenRouter — type the description instead' : 'Transcription failed — type the description instead'});
             return;
           }
           console.log('[VOICE-TRANSCRIBE] ok — ' + transcript.length + ' chars');
@@ -7300,8 +7309,10 @@ const server = http.createServer(function(req, res) {
               var fbRecord = buildVoiceListingRecord(sku, pv2, shelf, saved, {});
               if(manualPackage){ fbRecord.manual_package = manualPackage; }
               conditionPolicy.stampChosenCondition(fbRecord, chosenCondition, 'intake');
+              applyConditionWords(fbRecord);
               fs.writeFileSync(path.join(itemDir, 'meta.json'), JSON.stringify(fbRecord.meta, null, 2));
               fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(fbRecord, null, 2));
+              autoCheckNewDraft(sku);
               try { loadListings(); } catch(e){}
               console.log('[VOICE] SKU ' + sku + ' fallback listing written — "' + fbRecord.listing.title + '"');
             } catch(eFallback){ console.log('[VOICE] SKU ' + sku + ' fallback ALSO failed: ' + eFallback.message); }
@@ -7357,7 +7368,7 @@ const server = http.createServer(function(req, res) {
                               try { settleNewAiPrice(record, 'initial'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' settle error: ' + e.message); }
                               fs.writeFileSync(path.join(itemDir, 'meta.json'), JSON.stringify(record.meta, null, 2));
                               fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(record, null, 2));
-                              scheduleListingAudit(sku);
+                              autoCheckNewDraft(sku, function(){ scheduleListingAudit(sku); });
                               try { loadListings(); } catch(e){}
                               console.log('[VOICE] SKU ' + sku + ' generated — "' + record.listing.title + '" | grade ' + record.meta.grade +
                                 ' | condition ' + record.listing.condition_id + (record.listing.parts_repair ? ' | PARTS/REPAIR' : '') +
@@ -7367,6 +7378,7 @@ const server = http.createServer(function(req, res) {
                             function resolveCategoryThenWrite(){
                             if(manualPackage){ record.manual_package = manualPackage; }
                             conditionPolicy.stampChosenCondition(record, chosenCondition, 'intake');
+                            applyConditionWords(record);
 
                             // Error [87] prevention: resolve a real eBay LEAF category ID from the generated
                             // title BEFORE listing.json is written, so it never reaches /api/listings or the
@@ -10275,8 +10287,8 @@ function regenerateListing(sku, userNotes, callback){
       try { conditionPolicy.applyRecord(record); }
     catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' regen apply failed: ' + condErr.message); }
     var regenNotes = [meta.notes, meta.test_notes, meta.voice_transcript, userNotes].filter(Boolean).join('\n');
-    if(record.listing.description_html) record.listing.description_html = finishBuyerCopy(record.listing.description_html, regenNotes);
-    if(record.listing.condition_box) record.listing.condition_box = finishBuyerCopy(record.listing.condition_box, regenNotes, { closer: false });
+    if(record.listing.description_html) record.listing.description_html = finishBuyerCopy(record.listing.description_html, regenNotes, { conditionId: record.listing.condition_id });
+    if(record.listing.condition_box) record.listing.condition_box = finishBuyerCopy(record.listing.condition_box, regenNotes, { closer: false, conditionId: record.listing.condition_id });
     applySoldComps(record, function(){
       try { settleNewAiPrice(record, 'regenerate'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' regen settle error: ' + e.message); }
       try { fs.writeFileSync(lp, JSON.stringify(record, null, 2)); } catch(e){ callback({success:false, error:'Write failed'}); return; }
@@ -11296,7 +11308,7 @@ function processItem(item, callback) {
       if(isPartsRepair && partsRepairPrice > 0){
         listing.suggested_price = listing.suggested_price || partsRepairPrice;
         if(!/parts|as-?is|repair/i.test(listing.title || '')){
-          listing.title = ((listing.title ? listing.title + ' ' : '') + '- For Parts or Repair').slice(0, 80);
+          listing.title = require('./xrt-condition').titleForCondition((listing.title ? listing.title + ' ' : '') + 'For Parts or Repair', 7000, 80);
         }
       }
       // FIX 1: guarantee a non-zero price seed so a listing never blocks eBay posting with $0
@@ -11394,13 +11406,19 @@ function processItem(item, callback) {
         console.log('[CONDITION] SKU ' + sku + ' ' + (condDecision ? condDecision.source : '?') + ' -> ' + (result.listing && result.listing.condition_id));
       } catch(condErr){ console.log('[CONDITION] SKU ' + sku + ' batch apply failed: ' + condErr.message); }
       var batchNotes = [meta.notes, meta.test_notes, meta.voice_transcript].filter(Boolean).join('\n');
-      if(result.listing && result.listing.description_html) result.listing.description_html = finishBuyerCopy(result.listing.description_html, batchNotes);
-      if(result.listing && result.listing.condition_box) result.listing.condition_box = finishBuyerCopy(result.listing.condition_box, batchNotes, { closer: false });
+      if(result.listing && result.listing.description_html) result.listing.description_html = finishBuyerCopy(result.listing.description_html, batchNotes, { conditionId: result.listing.condition_id });
+      if(result.listing && result.listing.condition_box) result.listing.condition_box = finishBuyerCopy(result.listing.condition_box, batchNotes, { closer: false, conditionId: result.listing.condition_id });
+      // the same condition words as the voice intake: 7000 says For Parts, 1500 says New Open Box and never "sealed"
+      applyConditionWords(result);
+      try { var dropped5 = conditionPolicy.dropUnverifiedCountry(result); if(dropped5.length) console.log('[SPECIFICS] SKU ' + sku + ' ' + dropped5.join(', ') + ' was not read from a label or typed by a person: left blank'); } catch(cErr){}
       applySoldComps(result, function(){
         try { settleNewAiPrice(result, 'initial'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' settle error: ' + e.message); }
+        var draftWritten = true;
         try { fs.writeFileSync(path.join(itemDir, 'listing.json'), JSON.stringify(result, null, 2)); }
-        catch(e){ console.log('[LISTING] write error:', e.message); }
-        scheduleListingAudit(sku);
+        catch(e){ draftWritten = false; console.log('[LISTING] write error:', e.message); }
+        // the same automatic category + eBay item specifics check as /api/fast-submit; the audit waits for it
+        if(draftWritten) autoCheckNewDraft(sku, function(){ scheduleListingAudit(sku); });
+        else scheduleListingAudit(sku);
         callback(result);
       });
     });
@@ -11669,6 +11687,8 @@ function finishBuyerCopy(html, notes, opts){
   var CLOSER = 'Please see pictures for condition and what\'s included. Only the items shown are included.';
   var PARTS = ['hard drive', 'hdd', 'ssd', 'power cord', 'power supply', 'power adapter', 'battery', 'charger', 'remote control', 'remote', 'cable', 'adapter', 'manual', 'stand'];
   opts = opts || {};
+  var condId = parseInt(opts.conditionId, 10) || 0;
+  var SALES_FLUFF_RE = /\b(?:robust|demanding|precise(?:ly)?|cutting[\s-]edge|state[\s-]of[\s-]the[\s-]art|high[\s-]performance|ideal for|perfect for|designed for [^.]*applications?|built for [^.]*applications?)\b/i;
   function allow(phrase){
     var n = String(notes || '').toLowerCase();
     var p = String(phrase || '').toLowerCase();
@@ -11682,6 +11702,9 @@ function finishBuyerCopy(html, notes, opts){
     if(!plain) return '';
     if(/equipment\s+upgrade/i.test(plain) && !/equipment\s+upgrade/i.test(String(notes || ''))) return '';
     if(/see\s+(?:pictures|photos)\s+for\s+cosmetic\s+condition/i.test(plain)) return '';
+    if(SALES_FLUFF_RE.test(plain)) return '';                                              // plain, fact-based copy only
+    if(condId === 7000 && /\bused\s+condition\b/i.test(plain)) return '';                  // never "used condition" on a for-parts item
+    if(condId === 1500 && /\b(?:factory[\s-]+)?sealed\b/i.test(plain)) return '';          // open box is never "sealed"
     for(var i = 0; i < PARTS.length; i++){
       var part = PARTS[i];
       var re = new RegExp('\\b' + part.replace(/\s+/g, '\\s+') + '\\b', 'i');
@@ -11716,6 +11739,10 @@ function finishBuyerCopy(html, notes, opts){
   }
   s = s.replace(/<p>\s*<\/p>/gi, '').replace(/<li>\s*<\/li>/gi, '').replace(/\n{3,}/g, '\n\n').trim();
   if(opts.closer === false) return s;
+  // the closing line is always the LAST thing: lift it out of the middle (before Testing Notes / Specifications) and put it at the end
+  s = s.replace(/<p>\s*Please see pictures for condition and what(?:'|&#39;|&apos;)?s included\.(?:\s*Only the items shown are included\.)?\s*<\/p>/gi, '')
+       .replace(/Please see pictures for condition and what(?:'|&#39;|&apos;)?s included\.(?:\s*Only the items shown are included\.)?/gi, '')
+       .replace(/<p>\s*<\/p>/gi, '').replace(/\n{3,}/g, '\n\n').trim();
   if(s.toLowerCase().indexOf(CLOSER.toLowerCase()) < 0){
     s = (s ? s + '\n' : '') + '<p>' + CLOSER + '</p>';
   }
@@ -11731,9 +11758,14 @@ function sanitizeListingData(record){
   var listing = record.listing;
   var stripStickers = require('./xrt-pricing').stripInventoryStickers;
   var buyerNotes = [record.meta && record.meta.notes, record.meta && record.meta.test_notes, record.meta && record.meta.voice_transcript].filter(Boolean).join('\n');
-  if(listing.title) listing.title = stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.title))).trim();
-  if(listing.condition_box) listing.condition_box = finishBuyerCopy(stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.condition_box))), buyerNotes, { closer: false });
-  if(listing.description_html) listing.description_html = finishBuyerCopy(stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.description_html))), buyerNotes);
+  try { var droppedCountry = require('./xrt-condition').dropUnverifiedCountry(record); if(droppedCountry.length) console.log('[SPECIFICS] SKU ' + record.sku + ' ' + droppedCountry.join(', ') + ' was not read from a label or typed by a person: left blank'); } catch(cErr){}
+  if(listing.title){
+    listing.title = stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.title))).trim();
+    // 7000 always says For Parts, 1500 always says New Open Box (kept when the title is trimmed to 80 at a word boundary)
+    if(parseInt(listing.condition_id, 10) === 7000 || parseInt(listing.condition_id, 10) === 1500) listing.title = require('./xrt-condition').titleForCondition(listing.title, listing.condition_id, 80);
+  }
+  if(listing.condition_box) listing.condition_box = finishBuyerCopy(stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.condition_box))), buyerNotes, { closer: false, conditionId: listing.condition_id });
+  if(listing.description_html) listing.description_html = finishBuyerCopy(stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.description_html))), buyerNotes, { conditionId: listing.condition_id });
   if(listing.item_specifics && typeof listing.item_specifics === 'object'){
     Object.keys(listing.item_specifics).forEach(function(k){
       var v = listing.item_specifics[k];
@@ -12318,7 +12350,12 @@ function getSuggestedCategory(query, token, callback){
       var top = suggestions[0];
       var cat = top && top.category;
       if(!cat || !cat.categoryId){ callback(new Error('get_category_suggestions response missing category.categoryId')); return; }
-      callback(null, { category_id: cat.categoryId, category_name: cat.categoryName || '' });
+      // every suggestion is passed along (with its parent names) so the caller can reject a top hit that conflicts with the item
+      var candidates = suggestions.map(function(sg){
+        var c0 = (sg && sg.category) || {};
+        return { category_id: c0.categoryId, category_name: c0.categoryName || '', ancestors: (sg.categoryTreeNodeAncestors || []).map(function(a){ return a && a.categoryName; }).filter(Boolean) };
+      }).filter(function(c0){ return c0.category_id; });
+      callback(null, { category_id: cat.categoryId, category_name: cat.categoryName || '', candidates: candidates });
     });
   });
   req.on('error', function(e){ callback(e); });
@@ -12411,9 +12448,18 @@ function sanitizeTitleForCategoryQuery(title){
 // by the GetSuggestedCategories retirement; used here only to harvest conditions, never to
 // re-reject the suggestion — Taxonomy is trusted as the leaf authority now). callback(null,
 // {id,name,conditions}) on success, callback(err) if this query found nothing.
-function trySuggestedLeaf(query, token, callback){
+function trySuggestedLeaf(query, token, callback, item){
   getSuggestedCategory(query, token, function(scErr, cat){
     if(scErr || !cat){ callback(scErr || new Error('no suggestion for "' + query + '"')); return; }
+    // Do not blindly take the top hit: a later suggestion that fits the title, model and type beats one that conflicts with them
+    // (a toner in Ink Cartridges, an RFID reader in "Other Retail & Services").
+    try {
+      var pick = require('./xrt-category-pick').pickCategory(item && (item.title || item.model || item.product_type) ? item : { title: query }, cat.candidates);
+      if(pick && pick.index > 0){
+        console.log('[CATEGORY] top Taxonomy suggestion ' + cat.category_id + ' (' + cat.category_name + ') does not fit the item; using ' + pick.candidate.category_id + ' (' + pick.candidate.category_name + '): ' + pick.reason);
+        cat = { category_id: pick.candidate.category_id, category_name: pick.candidate.category_name, candidates: cat.candidates };
+      }
+    } catch(pickErr){}
     var categoryPick = require('./xrt-pricing');
     if(categoryPick.accessoryMismatch(query, cat.category_name)){
       callback(new Error('accessory category ' + cat.category_name + ' does not match the main item "' + query + '"'));
@@ -12458,7 +12504,7 @@ function resolveLeafCategoryFromTitle(item, token, callback){
       lastErr = err || lastErr;
       console.log('[CATEGORY] query "' + q + '" found no leaf' + (err ? (' (' + err.message + ')') : '') + ' — trying next query variant');
       tryQuery();
-    });
+    }, item);
   })();
 }
 // True when a category id looks like a real, resolvable eBay category — false for missing,
@@ -12500,6 +12546,69 @@ function rememberUnsupportedOfferCategory(cat){
       writeSellerSettings(st);
     }
   } catch(e){ console.log('[LISTINGS2] could not save the unsupported category: ' + e.message); }
+}
+// ── /listings2 category: check a typed category number, resolve one for a new draft, and the automatic check when a draft is created.
+// A typed category must be a real LEAF (GetCategoryFeatures, Trading API); its name comes from the Taxonomy API's getCategorySubtree.
+function l2ValidateCategory(id, callback){
+  getEbayToken(function(tErr, token){
+    if(tErr || !token){ callback(tErr || new Error('eBay is not connected')); return; }
+    l2TradingGate({ aggregate: 1 }, function(gErr){
+      if(gErr){ callback(gErr); return; }
+      getCategoryFeatures(id, token, function(fErr, feat){
+        if(fErr){ callback(new Error('eBay did not accept category ' + id + ': ' + fErr.message)); return; }
+        if(!feat || feat.leaf !== true){ callback(new Error('Category ' + id + ' is not a final category on eBay. Pick one with no sub-categories.')); return; }
+        var req = https.request({ hostname: EBAY_BASE.replace('https://', ''), method: 'GET',
+          path: '/commerce/taxonomy/v1/category_tree/0/get_category_subtree?category_id=' + encodeURIComponent(id),
+          headers: { 'Authorization': 'Bearer ' + token, 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US', 'Accept': 'application/json' } }, function(resp){
+          var d = ''; resp.on('data', function(c){ d += c; });
+          resp.on('end', function(){
+            var j = null; try { j = JSON.parse(d); } catch(e){ j = null; }
+            var node = j && j.categorySubtreeNode && j.categorySubtreeNode.category;
+            callback(null, { id: String(id), name: (node && node.categoryName) || '' });
+          });
+        });
+        req.on('error', function(){ callback(null, { id: String(id), name: '' }); });
+        req.end();
+      });
+    });
+  });
+}
+function l2ResolveCategory(record, callback){
+  getEbayToken(function(tErr, token){
+    if(tErr || !token){ callback(tErr || new Error('eBay is not connected')); return; }
+    var spec = (record.listing && record.listing.item_specifics) || {};
+    resolveLeafCategoryFromTitle({ brand: spec.Brand || '', model: spec.Model || '', product_type: spec.Type || '', title: (record.listing && record.listing.title) || '' }, token, function(e, cat){
+      callback(e, cat ? { id: cat.id, name: cat.name } : null);
+    });
+  });
+}
+function l2AutoCtx(){ return { isProtected: l2Protected, resolveCategory: l2ResolveCategory, fetchAspects: l2FetchAspects }; }
+// Called once a draft record is written: the category and eBay's specifics check run now, not when Kendall taps List.
+// `done` runs once the check has finished (or failed): the listing audit waits for it, because the check can add specifics and
+// the audit is thrown away when the record changes under it.
+// Once the condition is final (the intake stamps the one the processor chose): the title and buyer text follow its words.
+function applyConditionWords(record){
+  try {
+    if(!record || !record.listing) return;
+    if(l2Protected(record.sku || (record.meta && record.meta.sku))) return;   // 3099-B1 / 3100-B1 are never reworded
+    conditionPolicy.applyConditionWordsToTitle(record);
+    var id = parseInt(conditionPolicy.savedConditionId(record) || record.listing.condition_id, 10);
+    if(id !== 7000 && id !== 1500) return;
+    var notes = [record.meta && record.meta.notes, record.meta && record.meta.test_notes, record.meta && record.meta.voice_transcript].filter(Boolean).join('\n');
+    if(record.listing.description_html) record.listing.description_html = finishBuyerCopy(record.listing.description_html, notes, { conditionId: id });
+    if(record.listing.condition_box) record.listing.condition_box = finishBuyerCopy(record.listing.condition_box, notes, { closer: false, conditionId: id });
+  } catch(e){ console.log('[LISTING] condition wording skipped: ' + e.message); }
+}
+function autoCheckNewDraft(sku, done){
+  var finished = false;
+  function end(){ if(finished) return; finished = true; if(typeof done === 'function'){ try { done(); } catch(e){} } }
+  try {
+    listings2.autoCheckDraft(DATA_DIR, sku, l2AutoCtx(), function(e, out){
+      console.log('[LISTINGS2] SKU ' + sku + ' draft checked with eBay: ' + JSON.stringify(out || {}));
+      end();
+    });
+  } catch(err){ console.log('[LISTINGS2] SKU ' + sku + ' draft check failed: ' + err.message); end(); }
+  var guard = setTimeout(end, 20000); if(guard.unref) guard.unref();   // never hold the audit back longer than this
 }
 function l2Protected(sku){
   try { return packageRevisePolicy.isProtectedSku(sku); } catch(e){ return false; }

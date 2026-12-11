@@ -1,6 +1,6 @@
 # Turning on live sending from /listings2
 
-Live sending is OFF by default. The List button on /listings2 builds the package and shows it (Preview works), but nothing goes to eBay until Kendall turns the switch on. Only the admin PIN can turn it on.
+Live sending is ON by default (changed in round 5: it no longer defaults to off and has no two-hour timer; it stays on until Kendall turns it off in Tools, and a saved off stays off). The List button on /listings2 builds the package and shows it (Preview works), but nothing goes to eBay until Kendall turns the switch on. Only the admin PIN can turn it on.
 
 ## What changed in round 4 (read this first)
 

@@ -54,19 +54,37 @@ const rule = require('./xrt-weight-rule');
 const packedWeight = rule.packedWeight;
 const bandForPackedOz = rule.bandForPackedOz;
 
-/** Box: L x W x H, height last. Only the height of a stock box is cut. +4 in each way (+2 under 6 lb). */
+/**
+ * Box: L x W x H, height last. Only the height of a stock box is cut. +4 in each way (+2 under 6 lb).
+ * The item is laid FLAT: every choice of which side is the height is tried (the footprint is the other two sides, either
+ * way round) and the smallest finished package wins, so typing the longest side last no longer picks a huge box.
+ * Same selection as the server's selectBestBox: smallest cut package, then smallest stock box; none that fits, or one
+ * grossly oversized (a side 6 in too long, or 3x the padded volume), returns null so the saved box is used.
+ */
 function pickBox(dims, scaleOz) {
   if (!dims || !(num(dims.l) > 0) || !(num(dims.w) > 0) || !(num(dims.h) > 0)) return null;
   var pad = num(scaleOz) < 96 ? 2 : 4;
-  var needL = num(dims.l) + pad, needW = num(dims.w) + pad, needH = num(dims.h) + pad;
-  var fit = STOCK_BOXES.filter(function (b) {
-    var foot = (b[0] >= needL && b[1] >= needW) || (b[0] >= needW && b[1] >= needL);
-    return foot && b[2] >= needH;
-  }).sort(function (a, b) { return a[0] * a[1] * a[2] - b[0] * b[1] * b[2]; });
-  if (!fit.length) return null;
-  var b = fit[0];
-  var cutH = Math.ceil(needH);
-  return { l: b[0], w: b[1], h: Math.min(b[2], cutH), stock: b.join('x'), pad: pad, label: 'Item ' + dims.l + 'x' + dims.w + 'x' + dims.h + ' + ' + pad + ' in -> ' + b[0] + 'x' + b[1] + 'x' + Math.min(b[2], cutH) + ' (stock ' + b.join('x') + ')' };
+  var sides = [num(dims.l), num(dims.w), num(dims.h)];
+  var best = null;
+  [2, 1, 0].forEach(function (hi) {                       // the typed height first, so a tie keeps the typed order
+    var needH = sides[hi] + pad;
+    var foot = sides.filter(function (_, i) { return i !== hi; });
+    var needL = foot[0] + pad, needW = foot[1] + pad;
+    STOCK_BOXES.forEach(function (b) {
+      var fits = ((b[0] >= needL && b[1] >= needW) || (b[0] >= needW && b[1] >= needL)) && b[2] + 1e-9 >= needH;
+      if (!fits) return;
+      var cutH = b[2] > needH + 0.05 ? Math.min(b[2], Math.ceil(needH - 1e-9)) : b[2];
+      var vol = b[0] * b[1] * cutH, stockVol = b[0] * b[1] * b[2];
+      if (!best || vol < best.vol || (vol === best.vol && stockVol < best.stockVol)) best = { b: b, cutH: cutH, vol: vol, stockVol: stockVol, hi: hi };
+    });
+  });
+  if (!best) return null;
+  var padded = sides.map(function (x) { return x + pad; }).sort(function (a, b) { return b - a; });
+  var pk = [best.b[0], best.b[1], best.cutH].sort(function (a, b) { return b - a; });
+  var tooBig = pk.some(function (x, i) { return x - padded[i] > 6; }) || best.vol > padded[0] * padded[1] * padded[2] * 3;
+  if (tooBig) return null;
+  var b = best.b;
+  return { l: b[0], w: b[1], h: best.cutH, stock: b.join('x'), pad: pad, label: 'Item ' + dims.l + 'x' + dims.w + 'x' + dims.h + ' + ' + pad + ' in -> ' + b[0] + 'x' + b[1] + 'x' + best.cutH + ' (stock ' + b.join('x') + ')' };
 }
 
 function parseBox(text) {
@@ -125,7 +143,23 @@ function effectivePackage(record) {
       dims = { l: num(record.entered_length), w: num(record.entered_width), h: num(record.entered_height) };
     }
     var picked = dims && scale != null ? pickBox(dims, scale) : null;
-    if (picked) { out.box = { l: picked.l, w: picked.w, h: picked.h }; out.boxSource = 'picked'; out.boxPickLabel = picked.label; }
+    // A box already saved on the draft (the intake's own pick) that is no bigger than this pick stays: same dimensions, same box.
+    var savedBox = null;
+    if (picked) {
+      var tierS = record.shipping_tier || (record.meta && record.meta.shipping_tier) || null;
+      var savedTexts = [listing.box_dimensions, tierS && tierS.boxSize, listing.package_dimensions, listing.selected_box];
+      if (num(listing.package_length) > 0 && num(listing.package_width) > 0 && num(listing.package_height) > 0) savedTexts.unshift(listing.package_length + 'x' + listing.package_width + 'x' + listing.package_height);
+      for (var si = 0; si < savedTexts.length && !savedBox; si++) savedBox = parseBox(savedTexts[si]);
+      if (savedBox && savedBox.l * savedBox.w * savedBox.h > picked.l * picked.w * picked.h) savedBox = null;
+      // a saved box that is SMALLER than the pick is kept only if the padded item still fits it (any way round); a stale small box is not
+      if (savedBox && dims) {
+        var padS = num(scale) < 96 ? 2 : 4;
+        var needS = [num(dims.l) + padS, num(dims.w) + padS, num(dims.h) + padS].sort(function (a, b) { return b - a; });
+        var haveS = [savedBox.l, savedBox.w, savedBox.h].sort(function (a, b) { return b - a; });
+        if (haveS.some(function (x, i) { return x + 1e-9 < needS[i]; })) savedBox = null;
+      }
+    }
+    if (picked && !savedBox) { out.box = { l: picked.l, w: picked.w, h: picked.h }; out.boxSource = 'picked'; out.boxPickLabel = picked.label; }
     else {
       var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || null;
       var texts = [listing.box_dimensions, tier && tier.boxSize, listing.package_dimensions, listing.selected_box];
@@ -427,6 +461,7 @@ function specificsForPayload(record) {
   Object.keys(spec).forEach(function (k) {
     var v = String(spec[k] == null ? '' : spec[k]).trim();
     if (!v || PLACEHOLDER_RE.test(v)) return;
+    if (cond.isCountryOfMakeName(k) && !cond.countryVerified(record, k, v)) return;   // never a guess
     out[k] = matchAllowed(v, allowedFor(record, k));
   });
   var lot = lotSizeSpecific(record);
@@ -704,6 +739,11 @@ function attentionReasons(record, ctx) {
     // blocks only when your note and the description name two different counts (3192); a weight-only guess just asks
     add('lot_count', flag.text + '. Which is right?', flag.blocking, { kind: 'lot_choices', choices: flag.choices });
   }
+  // title and description words that must match the condition
+  var cidNow = cond.savedConditionId(record) || num(listing.condition_id) || 0;
+  if (cidNow === 7000 && !/\bfor parts\b/i.test(listing.title || '')) add('title_condition', 'Condition is For parts or not working, but the title does not say "For Parts".', false);
+  if (cidNow === 1500 && !/\bnew open box\b/i.test(listing.title || '')) add('title_condition', 'Condition is Open box, but the title does not say "New Open Box".', false);
+  if (cidNow === 1500 && /\bsealed\b/i.test((listing.title || '') + ' ' + (listing.description_html || '') + ' ' + (listing.condition_box || ''))) add('sealed_open_box', 'Condition is Open box, but the text says "sealed". Remove that word.', false);
   var tl = titleLotCount(listing.title);
   var ls = lotSizeOf(record);
   if (!flag && tl) {
@@ -885,7 +925,9 @@ function reviewRecord(record, ctx) {
     edit_history: (Array.isArray(listing.edit_history) ? listing.edit_history : []).slice(-30).concat(Array.isArray(l2.history) ? l2.history : []),
     description_problems: lintDescription(listing.description_html),
     price_basis: listing.price_basis || '', price_note: listing.price_note || '', comps: { sold: listing.sold_comps || [], asking: listing.new_comps || [] },
-    category_id: listing.category_id || null, grade: listing.grade || '', shelf: listing.custom_sku || ''
+    category_id: listing.category_id || null, grade: listing.grade || '', shelf: listing.custom_sku || '',
+    protected: !!(ctx.isProtected && ctx.isProtected(record.sku)),
+    category: { id: String(record.ebay_category_id || listing.category_id || ''), name: record.ebay_category_name || (record.meta && record.meta.category_name) || '', source: (l2.category && l2.category.source) || '', can_change: !record.ebay_item_id }
   };
 }
 
@@ -1186,7 +1228,6 @@ function readAll(dataDir) {
   return out;
 }
 function l2SettingsPath(dataDir) { return path.join(dataDir, 'listings2-settings.json'); }
-var LIVE_SEND_MAX_MS = 2 * 60 * 60 * 1000;   // live sending turns itself off after two hours
 /** Write a file atomically: a temp file in the same folder, then a rename, so a crash never leaves half a file. */
 function writeFileAtomic(file, text) {
   var tmp = file + '.tmp-' + process.pid + '-' + Date.now();
@@ -1194,25 +1235,18 @@ function writeFileAtomic(file, text) {
   fs.renameSync(tmp, file);
 }
 /**
- * Two switches, both off by default and both Kendall-only: Reese listing his own Ready items, and live sending to eBay.
- * Live sending carries the time it was turned on and expires after two hours; reading the settings past that time
- * turns it off and saves that, so an old "on" can never be picked up later.
+ * Two switches, both Kendall-only. Reese listing his own Ready items is OFF by default. Live sending to eBay is ON by default
+ * and stays on until Kendall turns it off (a saved "off" stays off). There is no timer.
  */
 function readL2Settings(dataDir, now) {
-  now = now || Date.now();
   var s = {};
   try { s = JSON.parse(fs.readFileSync(l2SettingsPath(dataDir), 'utf8')); } catch (e) { s = {}; }
-  var onAt = Date.parse(s.live_send_on_at || '');
-  var live = s.live_send === true && isFinite(onAt) && (now - onAt) < LIVE_SEND_MAX_MS && onAt <= now + 60000;
-  if (s.live_send === true && !live) {
-    try { writeFileAtomic(l2SettingsPath(dataDir), JSON.stringify({ reese_can_list: s.reese_can_list === true, live_send: false, live_send_on_at: null, live_send_expired_at: new Date(now).toISOString() }, null, 2)); } catch (e) { /* ignore */ }
-  }
-  return { reese_can_list: s.reese_can_list === true, live_send: live,
-    live_send_on_at: live ? new Date(onAt).toISOString() : null, live_send_expires_at: live ? new Date(onAt + LIVE_SEND_MAX_MS).toISOString() : null };
+  var live = s.live_send !== false;
+  return { reese_can_list: s.reese_can_list === true, live_send: live, live_send_on_at: live && s.live_send_on_at ? s.live_send_on_at : null, live_send_expires_at: null };
 }
 function writeL2Settings(dataDir, s, now) {
   now = now || Date.now();
-  var clean = { reese_can_list: s.reese_can_list === true, live_send: s.live_send === true, live_send_on_at: s.live_send === true ? (s.live_send_on_at || new Date(now).toISOString()) : null };
+  var clean = { reese_can_list: s.reese_can_list === true, live_send: s.live_send !== false, live_send_on_at: s.live_send !== false ? (s.live_send_on_at || new Date(now).toISOString()) : null };
   writeFileAtomic(l2SettingsPath(dataDir), JSON.stringify(clean, null, 2));
   return readL2Settings(dataDir, now);
 }
@@ -1238,7 +1272,7 @@ function clearError(dataDir, sku) {
 var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics'];
 var ADMIN_ONLY_FIELDS = ['price', 'accept_pct', 'actual_package', 'clear_box', 'clear_actual_package'];
 
-function who(role) { return role === 'admin' ? 'Kendall' : 'Reese'; }
+function who(role) { return role === 'admin' ? 'Kendall' : role === 'system' ? 'System' : 'Reese'; }
 function logEdit(record, field, from, to, role) {
   var listing = (record.listing = record.listing || {});
   listing.edit_history = Array.isArray(listing.edit_history) ? listing.edit_history : [];
@@ -1290,7 +1324,13 @@ function applyEdit(record, field, value, role, ctx) {
       listing.condition_id = cid; record.condition_id = cid; record.meta.condition_id = cid;
       record.condition_override = { id: cid, by: who(role).toLowerCase() };
       record.meta.condition_source = 'override';
-      logEdit(record, 'condition_id', from, cid, role); break;
+      logEdit(record, 'condition_id', from, cid, role);
+      // the title follows the condition words: 7000 says For Parts, 1500 says New Open Box (word-boundary trim to 80)
+      if ((cid === 7000 || cid === 1500) && listing.title) {
+        var retitled = cond.titleForCondition(listing.title, cid, 80);
+        if (retitled !== listing.title) { var oldT = listing.title; listing.title = retitled; logEdit(record, 'title', oldT, retitled, role); }
+      }
+      break;
     }
     case 'price': {
       var p = num(value, NaN);
@@ -1630,6 +1670,57 @@ function checkSpecifics(record, items, role, opts) {
   return filled;
 }
 
+/** Save a chosen eBay category on the draft. The saved aspect list belongs to the OLD category, so it is cleared and re-read. */
+function setCategory(record, id, name, by, source) {
+  record.listing = record.listing || {}; record.meta = record.meta || {}; record.l2 = record.l2 || {};
+  var from = String(record.ebay_category_id || record.listing.category_id || '');
+  record.ebay_category_id = /^\d+$/.test(String(id)) ? parseInt(id, 10) : id;
+  record.ebay_category_name = name || '';
+  record.listing.category_id = record.ebay_category_id; record.listing.primary_category_id = record.ebay_category_id;
+  record.meta.category_name = name || '';
+  record.l2.category = { id: String(id), name: name || '', source: source || 'app', by: by || '', at: new Date().toISOString() };
+  if (source === 'set by you') record.category_confirmed = true;       // same flag the old page sets for a person's choice
+  if (from && from !== String(id)) { delete record.l2.aspects; delete record.ebay_required_specifics; }
+  record.l2.history = (record.l2.history || []).concat([{ at: new Date().toISOString(), field: 'category', from: from, to: String(id) + (name ? ' ' + name : ''), by: by || 'System' }]);
+}
+/**
+ * When a draft is created (and again whenever its category changes): make sure it has a category and run eBay's specifics check,
+ * so specifics_checked is already true and Lot Size is filled where the category supports it before anyone taps List.
+ * Never touches a listed item or a protected SKU. ctx: { isProtected(sku), resolveCategory(record, cb(err, {id,name})), fetchAspects(id, cb) }.
+ * Never throws; cb(null, { category, checked, note }).
+ */
+function autoCheckDraft(dataDir, sku, ctx, cb) {
+  cb = cb || function () {};
+  ctx = ctx || {};
+  var rec = readRecord(dataDir, sku);
+  if (!rec) return cb(null, { skipped: 'no record' });
+  if (rec.ebay_item_id) return cb(null, { skipped: 'listed' });
+  if (typeof ctx.isProtected === 'function' && ctx.isProtected(sku)) return cb(null, { skipped: 'protected' });
+  function check(r) {
+    var id = r.ebay_category_id || (r.listing && r.listing.category_id);
+    if (!id || typeof ctx.fetchAspects !== 'function') return cb(null, { category: id || null, checked: false, note: id ? 'no eBay connection' : 'no category' });
+    ctx.fetchAspects(id, function (err, items) {
+      var fresh = readRecord(dataDir, sku) || r;
+      if (fresh.ebay_item_id) return cb(null, { skipped: 'listed' });
+      if (err || !Array.isArray(items)) return cb(null, { category: id, checked: false, note: String((err && err.message) || 'eBay did not return specifics') });
+      checkSpecifics(fresh, items, 'system', { fill: true });      // the automatic check is logged as System, not as a person
+      writeRecord(dataDir, fresh);
+      cb(null, { category: id, checked: true });
+    });
+  }
+  var have = rec.ebay_category_id || (rec.listing && rec.listing.category_id);
+  if (have && String(have) !== '0' && !/^\(?\s*set\s*\)?$/i.test(String(have))) return check(rec);
+  if (typeof ctx.resolveCategory !== 'function') return cb(null, { category: null, checked: false, note: 'no category' });
+  ctx.resolveCategory(rec, function (err, cat) {
+    if (err || !cat || !cat.id) return cb(null, { category: null, checked: false, note: String((err && err.message) || 'no category found') });
+    var fresh = readRecord(dataDir, sku) || rec;
+    setCategory(fresh, cat.id, cat.name, 'System', 'eBay suggestion');
+    writeRecord(dataDir, fresh);
+    check(fresh);
+  });
+}
+
+
 /**
  * Handles /listings2 and /api/listings2*. Returns true when it answered the request.
  * ctx: { dataDir, role, readSettings(), sender(payload, record, cb), priceSender(payload, record, cb),
@@ -1644,7 +1735,7 @@ function handleRequest(req, res, ctx) {
   function c2(all) {
     all = all || readAll(dataDir);
     return { paymentPolicyId: typeof ctx.paymentPolicyId === 'function' ? ctx.paymentPolicyId() : null, settings: ctx.readSettings ? ctx.readSettings() : {}, siblings: all, siblingIndex: makeSiblingIndex(all), lastErrors: readErrors(dataDir),
-      sender: ctx.sender, lock: ctx.lock, onListed: ctx.onListed };
+      sender: ctx.sender, lock: ctx.lock, onListed: ctx.onListed, isProtected: ctx.isProtected };
   }
   function locked(sku, fn) { if (typeof ctx.withLock === 'function') ctx.withLock(sku, res, fn); else fn(); }
 
@@ -1668,6 +1759,33 @@ function handleRequest(req, res, ctx) {
     send(res, 200, { success: true, review: reviewRecord(rec, c2()) });
     return true;
   }
+  if (req.method === 'POST' && u === '/api/listings2/hide') {
+    // Take LISTED cards off the page. Local only: the photos and saved records stay on disk, unlisted (Ready) items are never touched,
+    // and a protected SKU is left alone. The server counts the real list and says how many; nothing is hidden without confirmed:true.
+    if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall takes cards off the page.' }); return true; }
+    readBody(req, function (err, body) {
+      if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
+      var listedNow = readAll(dataDir).filter(function (r) { return !!r.ebay_item_id; });
+      var want = Array.isArray(body.skus) ? body.skus.map(String) : null;
+      var pool = want ? listedNow.filter(function (r) { return want.indexOf(String(r.sku)) >= 0; }) : (body.all_listed === true ? listedNow : []);
+      var targets = pool.filter(function (r) { return !(typeof ctx.isProtected === 'function' && ctx.isProtected(r.sku)); });
+      var skipped = pool.length - targets.length;
+      if (!targets.length) { send(res, 200, { success: true, hidden: 0, count: 0, skipped: skipped, note: 'No listed cards to hide.' }); return; }
+      var header = 'This will hide ' + targets.length + ' listed card' + (targets.length === 1 ? '' : 's') + ' from this page';
+      if (body.preview === true) { send(res, 200, { success: true, needs_confirm: true, count: targets.length, header: header }); return; }   // the question only: nothing is hidden
+      if (body.confirmed !== true) { send(res, 409, { success: false, needs_confirm: true, count: targets.length, header: header, error: header + '. Confirm first. Nothing was hidden.' }); return; }
+      var at = new Date().toISOString(), n = 0;
+      targets.forEach(function (r) {
+        var fresh = readRecord(dataDir, r.sku);
+        if (!fresh || !fresh.ebay_item_id) return;                       // changed since the count: never hide an unlisted item
+        fresh.hidden_from_page = true; fresh.hidden_at = at;
+        writeRecord(dataDir, fresh); n++;
+      });
+      if (typeof ctx.afterHide === 'function') { try { ctx.afterHide(); } catch (e) { /* the old page's cache only */ } }
+      send(res, 200, { success: true, hidden: n, count: targets.length, skipped: skipped });
+    });
+    return true;
+  }
   if (req.method === 'POST' && u === '/api/listings2/settings') {
     if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall can change Settings.' }); return true; }
     readBody(req, function (err, body) {
@@ -1676,7 +1794,7 @@ function handleRequest(req, res, ctx) {
       if (body.reese_can_list !== undefined) cur.reese_can_list = body.reese_can_list === true;
       if (body.live_send !== undefined) {
         var turnOn = body.live_send === true;
-        if (turnOn && !cur.live_send) cur.live_send_on_at = new Date().toISOString();       // a fresh two hours
+        if (turnOn && !cur.live_send) cur.live_send_on_at = new Date().toISOString();
         cur.live_send = turnOn;
       }
       send(res, 200, { success: true, settings: writeL2Settings(dataDir, cur) });
@@ -1724,15 +1842,55 @@ function handleRequest(req, res, ctx) {
     locked(skuS, function () {
       var recS = readRecord(dataDir, skuS);
       if (!recS) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + skuS }); return; }
+      if (typeof ctx.isProtected === 'function' && ctx.isProtected(skuS)) { send(res, 403, { success: false, error: 'SKU ' + skuS + ' is protected and is never changed from this page.' }); return; }
       if (recS.ebay_item_id && role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall works on a listed item.' }); return; }
       if (typeof ctx.fetchAspects !== 'function') { send(res, 503, { success: false, error: 'No eBay connection to read specifics from.' }); return; }
       var catId = recS.ebay_category_id || (recS.listing && recS.listing.category_id);
-      if (!catId) { send(res, 409, { success: false, error: 'This item has no category yet.' }); return; }
-      ctx.fetchAspects(catId, function (err, items) {
-        if (err || !Array.isArray(items)) { send(res, 502, { success: false, error: String((err && err.message) || 'eBay did not return the specifics for this category.') }); return; }
-        var filled = checkSpecifics(recS, items, role, { fill: !recS.ebay_item_id });
-        writeRecord(dataDir, recS);
-        send(res, 200, { success: true, filled: filled, listed: !!recS.ebay_item_id, review: reviewRecord(recS, c2()) });
+      function readAspects() {
+        ctx.fetchAspects(recS.ebay_category_id || (recS.listing && recS.listing.category_id), function (err, items) {
+          if (err || !Array.isArray(items)) { send(res, 502, { success: false, error: String((err && err.message) || 'eBay did not return the specifics for this category.') }); return; }
+          var filled = checkSpecifics(recS, items, role, { fill: !recS.ebay_item_id });
+          writeRecord(dataDir, recS);
+          send(res, 200, { success: true, filled: filled, listed: !!recS.ebay_item_id, review: reviewRecord(recS, c2()) });
+        });
+      }
+      if (catId && String(catId) !== '0') { readAspects(); return; }
+      // no category yet on a draft: find one (the best fit, not just eBay's first hit), then read its specifics
+      if (recS.ebay_item_id || typeof ctx.resolveCategory !== 'function') { send(res, 409, { success: false, error: 'This item has no category yet.' }); return; }
+      ctx.resolveCategory(recS, function (cErr, cat) {
+        if (cErr || !cat || !cat.id) { send(res, 409, { success: false, error: 'This item has no category yet, and eBay did not suggest one: ' + String((cErr && cErr.message) || 'no match') }); return; }
+        setCategory(recS, cat.id, cat.name, who(role), 'eBay suggestion');
+        readAspects();
+      });
+    });
+    return true;
+  }
+  if (req.method === 'POST' && (m = u.match(/^\/api\/listings2\/([0-9A-Za-z_-]+)\/category$/))) {
+    // Change the eBay category of a DRAFT before it is listed. The new category is checked with eBay (a real leaf) and its
+    // item specifics are re-read automatically. A listed item's category is not changed from this page.
+    var skuK = m[1];
+    readBody(req, function (err, body) {
+      if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
+      locked(skuK, function () {
+        var recK = readRecord(dataDir, skuK);
+        if (!recK) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + skuK }); return; }
+        if (typeof ctx.isProtected === 'function' && ctx.isProtected(skuK)) { send(res, 403, { success: false, error: 'SKU ' + skuK + ' is protected and is never changed from this page.' }); return; }
+        if (recK.ebay_item_id) { send(res, 409, { success: false, error: 'This item is listed on eBay. Its category is not changed from this page.' }); return; }
+        var newId = String(body.category_id == null ? '' : body.category_id).replace(/\D/g, '');
+        if (!newId) { send(res, 400, { success: false, error: 'Type the eBay category number.' }); return; }
+        if (typeof ctx.validateCategory !== 'function') { send(res, 503, { success: false, error: 'No eBay connection to check the category with.' }); return; }
+        ctx.validateCategory(newId, function (vErr, cat) {
+          if (vErr || !cat || !cat.id) { send(res, 400, { success: false, error: String((vErr && vErr.message) || 'eBay does not know that category.') }); return; }
+          var fresh = readRecord(dataDir, skuK) || recK;
+          if (fresh.ebay_item_id) { send(res, 409, { success: false, error: 'This item was listed while you were changing it.' }); return; }
+          setCategory(fresh, cat.id, cat.name, who(role), 'set by you');
+          reopen(fresh, role);
+          writeRecord(dataDir, fresh);
+          autoCheckDraft(dataDir, skuK, ctx, function (e2, out) {
+            var after = readRecord(dataDir, skuK) || fresh;
+            send(res, 200, { success: true, checked: !!(out && out.checked), note: (out && out.note) || '', review: reviewRecord(after, c2()) });
+          });
+        });
       });
     });
     return true;
@@ -1876,6 +2034,6 @@ module.exports = {
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,
   buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml, revisePriceXml: revisePriceXml, withOfferLeftOff: withOfferLeftOff,
   applyEdit: applyEdit, applyAction: applyAction, proposeChange: proposeChange, canList: canList, publish: publish,
-  readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings, writeFileAtomic: writeFileAtomic, LIVE_SEND_MAX_MS: LIVE_SEND_MAX_MS,
-  readErrors: readErrors, archivePhotoFile: archivePhotoFile, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
+  readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings, writeFileAtomic: writeFileAtomic,
+  autoCheckDraft: autoCheckDraft, setCategory: setCategory, readErrors: readErrors, archivePhotoFile: archivePhotoFile, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
 };

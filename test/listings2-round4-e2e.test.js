@@ -23,7 +23,7 @@ const recOf = function (srv, sku) { return srv.record(sku); };
 
 test('THE WHOLE WORKFLOW on a new item: draft -> specifics -> photos -> weight and box -> preview -> list (switch off, then on) -> edit live -> Update on eBay -> refusal', async function (t) {
   const protectedFile = 'protected-photo-bytes';
-  const srv = await startServer({ policies: true, control: { aspects: ASPECTS }, seed: function (d) {
+  const srv = await startServer({ liveOff: true, policies: true, control: { aspects: ASPECTS }, seed: function (d) {
     F.seedNewDraft(d, 9001);
     fs.mkdirSync(path.join(d, 'items', '3099-B1'), { recursive: true });
     fs.writeFileSync(path.join(d, 'items', '3099-B1', 'photo_1.jpg'), protectedFile);
@@ -334,7 +334,7 @@ test('one-tap buttons on a LISTED item need the confirmation; unlisted items kee
 });
 
 test('old page: a price edit no longer changes eBay by itself; the card says so; Send price to eBay asks, uses the switch, the lock and the call gate', async function (t) {
-  const srv = await startServer({ policies: true, seed: function (d) { F.seedDataDir(d, [3185]); } });
+  const srv = await startServer({ liveOff: true, policies: true, seed: function (d) { F.seedDataDir(d, [3185]); } });
   t.after(function () { srv.stop(); });
   const old = await srv.kendall('POST', '/api/send-to-ebay', { sku: 3185 });
   assert.equal(old.success, true, JSON.stringify(old));

@@ -676,7 +676,7 @@ function reviseXml(callName, itemId, proposed, live){
   return '<?xml version="1.0" encoding="utf-8"?>'
     + '<' + call + 'Request xmlns="urn:ebay:apis:eBLBaseComponents"><Item>'
     + '<ItemID>' + xmlEscape(id) + '</ItemID>'
-    + '<Title>' + xmlEscape(String(proposed.title || '').slice(0, 80)) + '</Title>'
+    + '<Title>' + xmlEscape(condition.trimTitleToWords(String(proposed.title || ''), 80)) + '</Title>'
     + '<Description><![CDATA[' + cdataSafe(proposed.description || '') + ']]></Description>'
     + '<ConditionID>' + xmlEscape(proposed.conditionId) + '</ConditionID>'
     + (String(proposed.conditionId) === '1000' ? '' : ('<ConditionDescription>' + xmlEscape(proposed.conditionDescription || '') + '</ConditionDescription>'))
