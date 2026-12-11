@@ -35,7 +35,8 @@ function tokenInTitle(tok, title) {
 }
 /** The model number decides the match. The first identity token is the model; later ones (CPU names and the like) are not required. */
 function matchesTokens(query, title) {
-  return !!(query.tokens && query.tokens.length) && tokenInTitle(query.tokens[0], title);
+  if (!(query.tokens && query.tokens.length) || !tokenInTitle(query.tokens[0], title)) return false;
+  return (query.extra || []).every(function (x) { return tokenInTitle(x, title); });       // the generation (G3 vs G4) is part of the model
 }
 function isAccessorySale(s, query) { return pricing.isAccessoryTitle ? pricing.isAccessoryTitle(s.title, query.tokens) : false; }
 function norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
@@ -63,6 +64,19 @@ function dateOnly(t) { return t ? new Date(t).toISOString().slice(0, 10) : ''; }
 
 // ───────────────────────── the query ─────────────────────────
 
+/**
+ * CPU names are not the product. "i5-1135G7", "i7-7700", "Ryzen 5 5600X" and "Xeon E5-2680" must never be what a sale is matched on
+ * (the model is "Latitude 5520", "EliteDesk 800", "OptiPlex 7080", "ThinkPad T480"). They are cut out of the text before model tokens are made.
+ */
+function stripCpu(text) {
+  return String(text == null ? '' : text)
+    .replace(/\b(?:intel\s+)?(?:core\s+)?(?:ultra\s+)?i[3579][- ]?\d{3,5}[a-z]{0,2}\d?\b/ig, ' ')       // i5-1135G7, i7-7700, i5 6300U
+    .replace(/\b(?:intel\s+)?core\s+(?:ultra\s+)?i[3579]\b/ig, ' ')                                         // Core i5
+    .replace(/\bryzen\s*[3579](?:\s+(?:pro\s+)?\d{4}[a-z]{0,2}\d?)?\b/ig, ' ')                              // Ryzen 5 5600X
+    .replace(/\b(?:xeon\s+)?(?:gold\s+|silver\s+|bronze\s+)?[ew][357]?-?\d{4}(?:\s?v\d)?\b(?=[^\w]|$)/ig, function (m) { return /xeon|^e[357]-?\d{4}|^w[357]?-?\d{4}/i.test(m) ? ' ' : m; })   // Xeon E5-2680 v4
+    .replace(/\bxeon\b/ig, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
 var STOP = /^(the|and|for|with|new|used|lot|of|in|to|a|an|or|pro|tested|working|parts|repair|only|oem|genuine|sealed|open|box|grade)$/i;
 /** What to look for, from whatever is known: { title, brand, model, keywords, conditionId, categoryId, lotSize }. */
 function buildQuery(input) {
@@ -72,12 +86,13 @@ function buildQuery(input) {
   var q = [brand, model].filter(Boolean).join(' ').trim();
   if (q.length < 3) q = String(input.keywords || '').trim() || title;
   q = q.replace(/\b(sealed|for parts or repair|for parts|for parts or not working|tested|grade\s+[abcd])\b/ig, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-  var tokens = pricing.identityTokens({ listing: { title: [title, model].filter(Boolean).join(' '), item_specifics: { Model: model } } });
+  var tokens = pricing.identityTokens({ listing: { title: stripCpu([title, model].filter(Boolean).join(' ')), item_specifics: { Model: stripCpu(model) } } });
   var cid = parseInt(input.conditionId, 10) || 0;
   var family = cid === 7000 ? 'parts' : (cid === 1000 || cid === 1500 || cid === 1750 ? 'new' : 'used');
   var lot = parseInt(input.lotSize, 10) || pricing.lotCount({ title: String(input.title || '') }) || 1;
   var words = q.toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length >= 3 && !STOP.test(w); });
-  return { q: q, tokens: tokens, words: words, family: family, conditionId: cid, categoryId: String(input.categoryId || '').replace(/\D/g, ''), lot: lot > 1 ? lot : 1 };
+  var gen = (stripCpu([title, model].join(' ')).match(/\bg([1-9]\d?)\b/i) || [])[0];
+  return { q: q, tokens: tokens, extra: gen ? [gen.toLowerCase()] : [], words: words, family: family, conditionId: cid, categoryId: String(input.categoryId || '').replace(/\D/g, ''), lot: lot > 1 ? lot : 1 };
 }
 
 /**
@@ -397,7 +412,7 @@ function scanVerdict(result, sellThreshold, lotThreshold) {
 }
 
 module.exports = {
-  SOURCE: SOURCE, LABEL: LABEL, HISTORY_DAYS: HISTORY_DAYS, PAGE_SIZE: PAGE_SIZE,
+  stripCpu: stripCpu, SOURCE: SOURCE, LABEL: LABEL, HISTORY_DAYS: HISTORY_DAYS, PAGE_SIZE: PAGE_SIZE,
   buildQuery: buildQuery, productResearchUrl: productResearchUrl, emptyCache: emptyCache, saleKey: saleKey,
   ordersToSales: ordersToSales, mergeSales: mergeSales, backfill: backfill, syncRecent: syncRecent, findOwnSolds: findOwnSolds,
   activeAsksPath: activeAsksPath, ownRowsForGrounding: ownRowsForGrounding, summarizeActives: summarizeActives, trimmedMedian: trimmedMedian,

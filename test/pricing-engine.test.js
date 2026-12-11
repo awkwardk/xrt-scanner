@@ -264,3 +264,27 @@ test('ordersToSales / mergeSales: partial refunds use the price kept, un-itemise
   assert.deepStrictEqual(Object.keys(cache.sales).sort(), ['c|Lc'], 'a and b are gone');
   assert.strictEqual(cache.sales['c|Lc'].unit_price, 70, 'c now has the price kept after the refund');
 });
+
+test('findOwnSolds: a CPU name never outranks the product model (Latitude 5520, EliteDesk 800, OptiPlex 7080, PowerEdge R730); T480 vs T480s and accessories are still rejected', function () {
+  const E2 = require('../xrt-price-engine');
+  const d = function (n) { return new Date(Date.now() - n * 86400000).toISOString(); };
+  const cacheOf = function (titles) { const c = E2.emptyCache(); titles.forEach(function (t, i) { c.sales['k' + i] = { key: 'k' + i, title: t[0], unit_price: t[1], qty: 1, lot: 1, sold_at: d(5 + i), condition_id: null }; }); return c; };
+  const own = function (cache, title) { return E2.findOwnSolds(cache, E2.buildQuery({ title: title })); };
+  // the CPU is not the match token
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Dell Latitude 5520 Laptop Intel Core i5-1135G7 8GB' }).tokens, ['latitude5520']);
+  assert.deepStrictEqual(E2.buildQuery({ title: 'HP EliteDesk 800 G3 SFF i7-7700' }).tokens, ['elitedesk800']);
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Dell OptiPlex 7080 Ryzen 5 5600X' }).tokens, ['optiplex7080']);
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Dell PowerEdge R730 Xeon E5-2680 v4' }).tokens, ['r730']);
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Cisco Catalyst 2960X-24TS' }).tokens, ['2960x24ts'], 'a switch model that looks a little like a CPU is kept');
+  assert.deepStrictEqual(E2.buildQuery({ title: 'Dell Latitude E5470 i5-6300U' }).tokens, ['e5470'], 'a Latitude E5470 is not a Xeon');
+  // scanned title with a CPU matches the saved sale without it
+  let r = own(cacheOf([['Dell Latitude 5520 Laptop i5', 310], ['Dell Latitude 5420 Laptop i5', 250]]), 'Dell Latitude 5520 Laptop Intel Core i5-1135G7 8GB');
+  assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 310);
+  r = own(cacheOf([['HP EliteDesk 800 G3', 120], ['HP EliteDesk 800 G4 SFF', 180], ['HP EliteDesk 705 G3', 90]]), 'HP EliteDesk 800 G3 SFF i7-7700');
+  assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 120);
+  // a saved sale that only shares the CPU is not a match
+  assert.strictEqual(own(cacheOf([['Dell Inspiron 3593 i5-1135G7 laptop', 400]]), 'Dell Latitude 5520 Laptop Intel Core i5-1135G7 8GB').count, 0);
+  // T480 vs T480s, and accessories, still rejected
+  r = own(cacheOf([['Lenovo ThinkPad T480s i7 laptop', 400], ['AC Adapter Charger for Lenovo ThinkPad T480', 20], ['Lenovo ThinkPad T480 laptop 8GB i5', 300]]), 'Lenovo ThinkPad T480 i5-8350U');
+  assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 300);
+});
