@@ -141,29 +141,55 @@ function ordersToSales(payload, lookup, skip) {
       }
       if (!(total > 0)) return;
       var extra = (typeof lookup === 'function' ? lookup(li) : null) || {};
+      var buy = buyerOf(order);
       var title = String(li.title || '');
       var lot = parseInt(extra.lotQuantity, 10) || pricing.lotCount({ title: title }) || 1;
       out.push({
         key: saleKey(order.orderId, li.lineItemId || li.legacyItemId), orderId: String(order.orderId || ''), itemId: String(li.legacyItemId || ''),
         sku: String(li.sku || ''), title: title, unit_price: round2(total / qty), qty: qty, lot: lot,
         sold_at: order.creationDate || '', condition_id: extra.conditionId ? parseInt(extra.conditionId, 10) : null,
-        tokens: pricing.identityTokens({ listing: { title: title } }), adjusted: adjusted
+        tokens: pricing.identityTokens({ listing: { title: title } }), adjusted: adjusted,
+        buyer_username: buy.buyer_username, buyer_name: buy.buyer_name
       });
     });
   });
   return out;
 }
-/** Put sale rows into the cache. The same order line is never stored twice. Returns { added, duplicates }. */
+/** The buyer's eBay user name and the ship-to name only (Fulfillment: order.buyer.username; shippingStep.shipTo.fullName, else buyer.buyerRegistrationAddress.fullName).
+ *  No street address, phone or email is ever read. eBay may leave either blank (fullName is not returned for orders over 90 days old). */
+function buyerOf(order) {
+  var str = function (v) { return typeof v === 'string' ? v.trim().slice(0, 120) : ''; };
+  var buyer = (order && order.buyer) || {};
+  var fsi = (order && order.fulfillmentStartInstructions) || [];
+  var shipTo = fsi[0] && fsi[0].shippingStep && fsi[0].shippingStep.shipTo;
+  var name = str(shipTo && shipTo.fullName) || str(buyer.buyerRegistrationAddress && buyer.buyerRegistrationAddress.fullName);
+  return { buyer_username: str(buyer.username), buyer_name: name };
+}
+/** Put sale rows into the cache. The same order line is never stored twice. Returns { added, duplicates, enriched }. */
 function mergeSales(cache, sales) {
   cache.sales = cache.sales || {};
-  var added = 0, dup = 0;
+  var added = 0, dup = 0, enriched = 0;
   (sales && sales.dropKeys || []).forEach(function (k) { if (cache.sales[k]) { delete cache.sales[k]; } });
   (sales || []).forEach(function (s) {
     if (!s || !s.key) return;
-    if (cache.sales[s.key]) { if (s.adjusted && cache.sales[s.key].unit_price !== s.unit_price) cache.sales[s.key] = s; dup++; return; }   // a later partial refund corrects the stored price
+    var old = cache.sales[s.key];
+    if (old) {
+      // a later partial refund corrects the stored price
+      if (s.adjusted && old.unit_price !== s.unit_price) { s.buyer_username = s.buyer_username || old.buyer_username || ''; s.buyer_name = s.buyer_name || old.buyer_name || ''; cache.sales[s.key] = s; old = s; }
+      // re-running the backfill fills in a buyer name the stored row lacks. Never counted as new, never overwrites a value already there.
+      else {
+        var filled = false;
+        if (!old.buyer_username && s.buyer_username) { old.buyer_username = s.buyer_username; filled = true; }
+        if (!old.buyer_name && s.buyer_name) { old.buyer_name = s.buyer_name; filled = true; }
+        if (filled) enriched++;
+      }
+      dup++; return;
+    }
     cache.sales[s.key] = s; added++;
   });
-  return { added: added, duplicates: dup };
+  var res = { added: added, duplicates: dup };
+  if (enriched) res.enriched = enriched;                                   // only present when a stored row got a buyer name filled in
+  return res;
 }
 
 /**
@@ -198,7 +224,7 @@ function backfill(cache, deps, opts, done) {
       var sales = ordersToSales(body, deps.lookup, deps.skip);
       var m = mergeSales(cache, sales);
       var got = (body.orders || []).length;
-      bf.added += m.added; bf.duplicates += m.duplicates; bf.pages++; pages++;
+      bf.added += m.added; bf.duplicates += m.duplicates; bf.enriched = (bf.enriched || 0) + (m.enriched || 0); bf.pages++; pages++;
       if (typeof body.total === 'number') bf.total = body.total;
       bf.offset += got; bf.error = '';
       var finished = got === 0 || got < limit || (bf.total != null && bf.offset >= bf.total);
@@ -414,7 +440,7 @@ function scanVerdict(result, sellThreshold, lotThreshold) {
 module.exports = {
   stripCpu: stripCpu, SOURCE: SOURCE, LABEL: LABEL, HISTORY_DAYS: HISTORY_DAYS, PAGE_SIZE: PAGE_SIZE,
   buildQuery: buildQuery, productResearchUrl: productResearchUrl, emptyCache: emptyCache, saleKey: saleKey,
-  ordersToSales: ordersToSales, mergeSales: mergeSales, backfill: backfill, syncRecent: syncRecent, findOwnSolds: findOwnSolds,
+  buyerOf: buyerOf, ordersToSales: ordersToSales, mergeSales: mergeSales, backfill: backfill, syncRecent: syncRecent, findOwnSolds: findOwnSolds,
   activeAsksPath: activeAsksPath, ownRowsForGrounding: ownRowsForGrounding, summarizeActives: summarizeActives, trimmedMedian: trimmedMedian,
   externalConfig: externalConfig, parseExternal: parseExternal, externalSoldTest: externalSoldTest,
   priceFor: priceFor, scanVerdict: scanVerdict

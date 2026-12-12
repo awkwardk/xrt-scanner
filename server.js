@@ -4596,6 +4596,18 @@ function handleSellerOps(req, res){
     sendJSON(res, 200, { orders: ops.ordersSince(feed.orders, query.since || ''), updated: feed.at || null });
     return true;
   }
+  if(pathOnly === '/api/ops/sold-history'){
+    // Read-only export of the saved sold-history.json, behind the same backup token as /api/ops/orders. It holds buyer user names and
+    // ship-to names, so it is never public and never read by an AI prompt. Nothing is written.
+    if(!buddyAuth(req, res)) return true;
+    if(req.method !== 'GET'){
+      sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This export only reads.' });
+      return true;
+    }
+    var shCache = readSoldHistory();
+    sendJSON(res, 200, { version: shCache.version || 1, sales: shCache.sales || {}, backfill: shCache.backfill || null, synced_at: shCache.synced_at || null, count: Object.keys(shCache.sales || {}).length });
+    return true;
+  }
   if(handleTextReviseRoute(req, res, pathOnly, query)) return true;
   if(handlePackageReviseRoute(req, res, pathOnly, query)) return true;
   if(pathOnly === '/api/ops/condition-fix'){

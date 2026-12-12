@@ -288,3 +288,66 @@ test('findOwnSolds: a CPU name never outranks the product model (Latitude 5520, 
   r = own(cacheOf([['Lenovo ThinkPad T480s i7 laptop', 400], ['AC Adapter Charger for Lenovo ThinkPad T480', 20], ['Lenovo ThinkPad T480 laptop 8GB i5', 300]]), 'Lenovo ThinkPad T480 i5-8350U');
   assert.strictEqual(r.count, 1); assert.strictEqual(r.median, 300);
 });
+
+// ── buyer username + ship-to name (Fulfillment: order.buyer.username, shippingStep.shipTo.fullName, buyer.buyerRegistrationAddress.fullName) ──
+const orderWithBuyer = function (id, extra) {
+  return Object.assign({ orderId: 'B' + id, creationDate: new Date(NOW - 5 * 86400000).toISOString(), orderPaymentStatus: 'PAID',
+    lineItems: [{ lineItemId: 'LB' + id, legacyItemId: '7' + id, sku: 'S' + id, title: 'Cisco 2960 switch', quantity: 1, lineItemCost: { value: '50' } }] }, extra || {});
+};
+test('ordersToSales: buyer_username and buyer_name come from the documented fields; ship-to first, registration name second; blank when missing or redacted; no address, phone or email is kept', function () {
+  const row = function (o) { return E.ordersToSales({ orders: [o] })[0]; };
+  // ship-to name wins
+  let r = row(orderWithBuyer(1, { buyer: { username: 'jane_doe', buyerRegistrationAddress: { fullName: 'Registered Name', email: 'a@b.c', primaryPhone: { phoneNumber: '5551234' }, contactAddress: { addressLine1: '1 Main St' } } },
+    fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: 'Jane Q Doe', email: 'x@y.z', primaryPhone: { phoneNumber: '5559999' }, contactAddress: { addressLine1: '9 Elm St', city: 'Reno' } } } }] }));
+  assert.strictEqual(r.buyer_username, 'jane_doe'); assert.strictEqual(r.buyer_name, 'Jane Q Doe');
+  const flat = JSON.stringify(r);
+  ['9 Elm', '1 Main', '5559999', '5551234', 'x@y.z', 'a@b.c', 'Reno'].forEach(function (leak) { assert.ok(flat.indexOf(leak) < 0, 'must not store ' + leak); });
+  // no ship-to (e.g. fulfilled by eBay): the registration name
+  r = row(orderWithBuyer(2, { buyer: { username: 'bob', buyerRegistrationAddress: { fullName: 'Bob Registered' } }, fulfillmentStartInstructions: [{ shippingStep: {} }] }));
+  assert.strictEqual(r.buyer_name, 'Bob Registered');
+  // ship-to name blank: falls back too
+  r = row(orderWithBuyer(3, { buyer: { username: 'c', buyerRegistrationAddress: { fullName: 'Cy Reg' } }, fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: '  ' } } }] }));
+  assert.strictEqual(r.buyer_name, 'Cy Reg');
+  // omitted entirely, redacted (old orders have no fullName), or odd types: blank strings, no crash
+  r = row(orderWithBuyer(4, {})); assert.strictEqual(r.buyer_username, ''); assert.strictEqual(r.buyer_name, '');
+  r = row(orderWithBuyer(5, { buyer: { username: 'dee' }, fulfillmentStartInstructions: [{ shippingStep: { shipTo: { contactAddress: { city: 'Reno' } } } }] })); assert.strictEqual(r.buyer_username, 'dee'); assert.strictEqual(r.buyer_name, '');
+  r = row(orderWithBuyer(6, { buyer: null, fulfillmentStartInstructions: [] })); assert.strictEqual(r.buyer_name, '');
+  r = row(orderWithBuyer(7, { buyer: { username: 42, buyerRegistrationAddress: { fullName: { x: 1 } } }, fulfillmentStartInstructions: 'bad' })); assert.strictEqual(r.buyer_username, ''); assert.strictEqual(r.buyer_name, '');
+});
+test('mergeSales: a re-run fills in a missing buyer name on the stored row, is not counted as new, never overwrites, and never makes a second row', function () {
+  const cache = E.emptyCache();
+  const bare = E.ordersToSales({ orders: [orderWithBuyer(1), orderWithBuyer(2, { buyer: { username: 'keep_me' }, fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: 'Old Name' } } }] })] });
+  assert.deepStrictEqual(E.mergeSales(cache, bare), { added: 2, duplicates: 0 });
+  const again = E.ordersToSales({ orders: [
+    orderWithBuyer(1, { buyer: { username: 'new_user' }, fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: 'New Name' } } }] }),
+    orderWithBuyer(2, { buyer: { username: 'changed' }, fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: 'Different' } } }] })] });
+  const m = E.mergeSales(cache, again);
+  assert.deepStrictEqual(m, { added: 0, duplicates: 2, enriched: 1 });
+  assert.strictEqual(Object.keys(cache.sales).length, 2);
+  assert.strictEqual(cache.sales['B1|LB1'].buyer_username, 'new_user'); assert.strictEqual(cache.sales['B1|LB1'].buyer_name, 'New Name');
+  assert.strictEqual(cache.sales['B2|LB2'].buyer_username, 'keep_me', 'a value already stored is never overwritten'); assert.strictEqual(cache.sales['B2|LB2'].buyer_name, 'Old Name');
+  // a third run changes nothing
+  assert.deepStrictEqual(E.mergeSales(cache, again), { added: 0, duplicates: 2 });
+  // an old row that predates the fields (undefined) is filled too, and a later blank never erases
+  cache.sales['B3|LB3'] = { key: 'B3|LB3', title: 't', unit_price: 5, sold_at: new Date().toISOString() };
+  E.mergeSales(cache, E.ordersToSales({ orders: [orderWithBuyer(3, { buyer: { username: 'late' } })] }));
+  assert.strictEqual(cache.sales['B3|LB3'].buyer_username, 'late');
+  E.mergeSales(cache, E.ordersToSales({ orders: [orderWithBuyer(3)] }));
+  assert.strictEqual(cache.sales['B3|LB3'].buyer_username, 'late');
+});
+test('backfill re-run enriches stored rows and reports how many (bf.enriched)', function () {
+  const cache = E.emptyCache();
+  const all = [orderWithBuyer(1), orderWithBuyer(2)];
+  const withBuyer = all.map(function (o, i) { return Object.assign({}, o, { buyer: { username: 'u' + i }, fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: 'N' + i } } }] }); });
+  const page = function (orders) { return function (p, cb) { cb(null, 200, { total: orders.length, offset: 0, limit: 200, orders: orders }); }; };
+  return new Promise(function (resolve) {
+    E.backfill(cache, { fetchPage: page(all), save: function () {} }, { now: NOW, delayMs: 0 }, function (err) {
+      assert.ifError(err);
+      E.backfill(cache, { fetchPage: page(withBuyer), save: function () {} }, { now: NOW, delayMs: 0, resume: false }, function (err2, bf) {
+        assert.ifError(err2); assert.strictEqual(bf.added, 0); assert.strictEqual(bf.enriched, 2);
+        assert.strictEqual(Object.keys(cache.sales).length, 2); assert.strictEqual(cache.sales['B2|LB2'].buyer_name, 'N1');
+        resolve();
+      });
+    });
+  });
+});
