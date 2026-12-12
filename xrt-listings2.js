@@ -1629,7 +1629,8 @@ function canList(record, role, l2settings, ctx) {
   if (blocks.length) return { ok: false, error: 'Cannot list yet: ' + blocks.map(function (b) { return b.text; }).join(' '), blocks: blocks };
   if (role === 'admin') return { ok: true };
   if (l2settings.reese_can_list) {
-    if (rv.status === STATUS.READY && !rv.attention.length) return { ok: true };
+    // Ready means clean, or approved by Kendall with the warnings he saw (no hard blocker, checked above). Both may be listed by Reese.
+    if (rv.status === STATUS.READY) return { ok: true };
     return { ok: false, error: 'Fix the items under Needs attention first.' };
   }
   return { ok: false, error: "Waiting for Kendall's approval." };

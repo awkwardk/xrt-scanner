@@ -351,3 +351,16 @@ test('Approve of a card Reese sent: price notes pass without a question, but a n
   assert.equal(ask.ok, false); assert.equal(ask.needs_confirm, true);
   assert.equal(L.applyAction(rec2, 'approve', { confirmed: true }, 'admin', CTX).ok, true);
 });
+
+test('Reese (when Kendall lets him list) can list a card Kendall approved with warnings, but not one still on Needs attention, and never one with a hard blocker', function () {
+  const settings = { reese_can_list: true };
+  const rec = F.buildRecord(3189);                                              // warnings only
+  assert.equal(L.canList(rec, 'staff', settings, CTX).ok, false, 'not approved yet');
+  L.applyAction(rec, 'approve', { confirmed: true }, 'admin', CTX);
+  assert.equal(review(rec).status, 'ready');
+  assert.equal(L.canList(rec, 'staff', settings, CTX).ok, true, 'approved with warnings: Reese may list it');
+  assert.equal(L.canList(rec, 'staff', {}, CTX).ok, false, 'only when Kendall allows it');
+  // a hard blocker that appears afterwards stops everyone
+  rec.listing.suggested_price = 0; rec.listing.price_is_fallback = false; delete rec.listing.price_override;
+  assert.equal(L.canList(rec, 'staff', settings, CTX).ok, false); assert.equal(L.canList(rec, 'admin', settings, CTX).ok, false);
+});

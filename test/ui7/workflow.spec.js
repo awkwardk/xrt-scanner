@@ -143,3 +143,26 @@ test('Back to listings goes to /listings2, and the Tools menu offers Sales intel
   await expect(s.page.locator('#toolsbox a[href="/intel"]')).toHaveCount(0);
   await s.ctx.close();
 });
+
+test('Reese (allowed to list): a card Kendall approved with warnings is Ready for him too, Select all Ready takes it, and a card still on Needs attention stays out', async ({ browser }) => {
+  const k = await open(browser, '1111');
+  const set = await k.ctx.request.post('/api/listings2/settings', { data: { reese_can_list: true } });
+  expect(set.ok()).toBeTruthy();
+  const ap = await k.ctx.request.post('/api/listings2/3189/action', { data: { action: 'approve', confirmed: true } });
+  expect((await ap.json()).success).toBe(true);
+  await k.ctx.close();
+  const { ctx, page, errors } = await open(browser, '2222');
+  await expect(card(page, '3189')).toHaveAttribute('data-status', 'ready');
+  await expect(card(page, '3189').locator('[data-act="list"]')).toBeEnabled();
+  await expect(card(page, '3188')).toHaveAttribute('data-status', 'needs_attention');      // warnings, never approved
+  await expect(page.locator('[data-act="approve_ready"]')).toHaveCount(0);
+  await page.locator('#selall').click();
+  await expect(card(page, '3189').locator('input.bulk')).toBeChecked();
+  await expect(card(page, '3188').locator('input.bulk')).not.toBeChecked();
+  expect(errors()).toEqual([]);
+  await ctx.close();
+  // put the switch back for the other tests
+  const k2 = await open(browser, '1111');
+  await k2.ctx.request.post('/api/listings2/settings', { data: { reese_can_list: false } });
+  await k2.ctx.close();
+});
