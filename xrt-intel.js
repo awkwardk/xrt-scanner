@@ -64,17 +64,18 @@ var CATEGORIES = [
 ];
 var R = {
   dock: /\b(dock(ing)?|docking station|port replicator|ultrabase|thunderbolt dock|usb[- ]?c dock)\b/i,
-  radio: /\b(two[- ]?way|walkie|handheld radio|repeater|baofeng|kenwood|icom|vertex standard|motorola (cp|dp|xpr|apx|xts|ht|rdx|sl)\d*|rdx|xts\s?\d)\b/i,
+  radio: /\b(two[- ]?way|walkie|handheld radio|baofeng|kenwood|icom|vertex standard|motorola (cp|dp|xpr|apx|xts|ht|rdx|sl)\d*|rdx|xts\s?\d)\b/i,
   rugged: /\b(toughbook|toughpad|rugged|getac|durabook|xplore|cf-?\d{2})\b/i,
   camera: /\b(cctv|nvr|dvr|security camera|ip camera|surveillance|poe camera|hikvision|dahua|lorex|swann|dome camera|bullet camera|ptz|axis (communications|p\d|m\d)|unifi protect|camera system)\b/i,
   pos: /\b(pos|point of sale|barcode|bar code|zebra|symbol|datalogic|verifone|ingenico|gilbarco|dresser wayne|wayne dresser|pin ?pad|card reader|cash drawer|receipt printer|label printer|gas pump|fuel dispenser|magtek|handheld terminal|mobile computer|honeywell (scanner|dolphin|eda)|epson tm-?\w+|star (tsp|micronics)|ls\d{4}|ds\d{4}|mc\d{4})\b/i,
   lab: /\b(medical|patient monitor|ekg|ecg|ultrasound|centrifuge|microscope|spectrometer|oscilloscope|laborator(y|ies)|lab equipment|industrial|plc|allen[- ]?bradley|simatic|hmi|multimeter|fluke|tektronix|keysight|agilent|analy[sz]er|incubator|pipette|autoclave|defibrillator|infusion|oximeter|dental|bench power|function generator|signal generator|spectrum)\b/i,
-  nintendo: /\bnintendo switch\b/i,
+  nintendo: /\b(nintendo switch|switch (lite|oled))\b/i,
   network: /\b(switch|router|access point|firewall|cisco|juniper|ubiquiti|unifi|aruba|netgear|tp-?link|meraki|fortinet|fortigate|sonicwall|poe|voip|ip phone|polycom|yealink|avaya|mitel|grandstream|transceiver|sfp\+?|modem|gateway|patch panel|media converter|pbx|telephone|catalyst|ethernet|wireless ap|network(ing)?)\b/i,
   printer: /\b(printer|laserjet|officejet|inkjet|toner|ink cartridge|scanner|mfp|copier|plotter|fuser|drum unit|imageclass)\b/i,
   power: /\b(ac adapter|dc adapter|power adapter|adapter|adaptor|charger|power supply|psu|ups|battery|batteries|cable|cord|power strip|surge|inverter|transformer|power brick|wall wart|extension cord|power cord)\b/i,
   computer: /\b(laptop|notebook|macbook|chromebook|thinkpad|latitude|elitebook|probook|inspiron|desktop|optiplex|elitedesk|prodesk|thinkcentre|workstation|poweredge|proliant|server|all[- ]?in[- ]?one|mini pc|nuc|thin client|tower|sff|imac|mac mini|precision|zbook|thinkstation|pavilion|vostro|ideapad)\b/i,
   parts: /\b(gpu|graphics card|video card|geforce|radeon|quadro|nvidia|ram|ddr\d|memory|dimm|sodimm|ssd|hdd|hard drive|nvme|motherboard|cpu|processor|xeon|ryzen|heatsink|raid|hba|pcie|nic|cooler)\b/i,
+  accessoryOf: /\b(laptop|notebook|desktop|server|macbook|thinkpad|latitude|elitebook|probook|chromebook|workstation|poweredge|proliant|optiplex|elitedesk)\s+(?!with\b|w\/|includes?\b|incl\b|and\b|plus\b)(?:\w+\s+)?(battery|batteries|charger|ac adapter|dc adapter|power adapter|power supply|power cord|adapter|adaptor)\b(?!\s+(included|incl\b|not included))/i,
   consumer: /\b(xbox|playstation|ps[2-5]|nintendo|gaming|console|television|tv|projector|speaker|soundbar|headphones?|receiver|amplifier|turntable|stereo|dslr|gopro|camcorder|drone|oculus|quest|iphone|ipad|tablet|smart ?watch|kindle|alexa|echo dot|roku|fire (tv|stick)|blu-?ray|dvd|vcr|monitor|display|camera)\b/i
 };
 function firstIndex(re, text) { var m = re.exec(text); return m ? m.index : -1; }
@@ -91,6 +92,7 @@ function classify(title) {
   if (R.nintendo.test(t)) return 'Consumer/Gaming/AV';
   if (R.network.test(t)) return 'Networking/Telecom/VoIP';
   if (R.printer.test(t)) return 'Printers/Scanners/Toner';
+  if (R.accessoryOf.test(t)) return 'Power/Adapters/Cables';                  // "Laptop Battery", "Server Power Supply": the part, not the machine
   var pw = firstIndex(R.power, t), pc = firstIndex(R.computer, t);
   if (pw >= 0 && (pc < 0 || pw < pc)) return 'Power/Adapters/Cables';          // "AC Adapter for Dell Latitude" is an adapter
   if (pc >= 0) return 'Laptops/Desktops/Servers';                              // "Latitude 7490 with charger" is a laptop
@@ -114,12 +116,11 @@ function valueTier(amount) {
 // ───────────────────────── sale rows ─────────────────────────
 
 /** The product model of a sale: first model token with CPU names cut out (so "i5-1135G7" never beats "Latitude 5520"). '' when none. */
+var SPEC_TOKEN = /^\d+(gb|tb|mb|kb|w|v|a|ghz|mhz|mah|hz|rpm|p|k|in|mm|cm|ft|pack|ct|pcs)$/;       // 16GB, 256GB, 65W, 1080P: a size, not a model
 function modelOf(sale) {
   var title = engine.stripCpu(sale && sale.title);
-  var toks = pricing.identityTokens({ listing: { title: title } });
-  if (toks.length) return toks[0];
-  var stored = (sale && sale.tokens) || [];
-  return stored.length ? String(stored[0]) : '';
+  var pick = function (list) { return (list || []).filter(function (t) { return t && !SPEC_TOKEN.test(String(t)); })[0] || ''; };
+  return pick(pricing.identityTokens({ listing: { title: title } })) || pick(sale && sale.tokens);
 }
 function buyerKey(sale) {
   var u = String((sale && sale.buyer_username) || '').trim();
@@ -275,6 +276,7 @@ function priceVsSpeed(activeItems, records, salesRows, now, opts) {
   var skip = typeof opts.skip === 'function' ? opts.skip : function () { return false; };
   var recBySku = {}, recByItem = {};
   (records || []).forEach(function (r) {
+    if (!r || typeof r !== 'object') return;
     [r.sku, r.custom_sku].forEach(function (s) { if (s) recBySku[String(s).toLowerCase()] = r; if (s) recBySku[skuFolder(s).toLowerCase()] = recBySku[skuFolder(s).toLowerCase()] || r; });
     if (r.itemId) recByItem[String(r.itemId)] = r;
   });

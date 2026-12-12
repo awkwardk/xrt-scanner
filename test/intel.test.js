@@ -269,3 +269,26 @@ test('/api/intel/summary with no data files at all: an empty summary, not an err
   assert.equal(sum.data.sales, 0); assert.equal(sum.stale.active_count, 0); assert.deepEqual(sum.models, []); assert.deepEqual(sum.buyers, []);
   const page = await fetch(srv.base + '/intel', { headers: { Cookie: srv.adminCookie } }); assert.equal(page.status, 200);
 });
+
+test('bug-hunt fixes: capacity words are not a model; a laptop/server part is Power, a laptop with a charger is a laptop; repeater and Switch Lite; a null record is skipped', function () {
+  // capacity / size tokens never become the repeat-model key
+  assert.equal(I.modelOf({ title: 'Dell Latitude 5520 Laptop 16GB' }), 'latitude5520');
+  assert.equal(I.modelOf({ title: 'Dell Latitude 7490 8GB 256GB SSD' }), 'latitude7490');
+  assert.equal(I.modelOf({ title: 'HP EliteBook 840 G5 Laptop 16GB RAM' }), 'elitebook840');
+  const a = function (id, title) { return { key: 'M' + id, orderId: 'M' + id, title: title, unit_price: 100, qty: 1, lot: 1, sold_at: new Date(NOW - DAY).toISOString() }; };
+  const s = I.buildSummary({ sales: mk([a(1, 'Dell Latitude 5520 Laptop 16GB'), a(2, 'Dell Latitude 7490 laptop 16GB')]), now: NOW });
+  assert.deepEqual(s.models, [], 'two different laptops that both say 16GB are not one repeat model');
+  // parts of a computer are Power/Adapters/Cables; a machine sold with its charger is a machine
+  assert.equal(I.classify('Dell Latitude E6430 Laptop Battery'), 'Power/Adapters/Cables');
+  assert.equal(I.classify('HP Laptop Charger 65W'), 'Power/Adapters/Cables');
+  assert.equal(I.classify('PowerEdge R740 Server Power Supply 750W'), 'Power/Adapters/Cables');
+  assert.equal(I.classify('Dell Latitude 7490 laptop with charger'), 'Laptops/Desktops/Servers');
+  assert.equal(I.classify('Dell Latitude 5520 Laptop 8GB w/ charger'), 'Laptops/Desktops/Servers');
+  assert.equal(I.classify('Dell Latitude 7490 laptop AC adapter included'), 'Laptops/Desktops/Servers');
+  assert.equal(I.classify('Dell 90W AC Adapter for Latitude'), 'Power/Adapters/Cables');
+  assert.notEqual(I.classify('WiFi Range Extender Repeater'), 'Two-Way Radios');
+  assert.equal(I.classify('Switch Lite Console Gray'), 'Consumer/Gaming/AV');
+  assert.equal(I.classify('Cisco Catalyst 2960 switch'), 'Networking/Telecom/VoIP');
+  // junk records do not throw
+  assert.doesNotThrow(function () { I.priceVsSpeed([], [null, 5, { sku: '1' }], [], NOW); });
+});
