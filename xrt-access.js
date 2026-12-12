@@ -77,7 +77,7 @@ function isPublicPath(method, url){
   if(p === '/ping' || p === '/ping/') return true;
   if(p === '/login' || p === '/api/login' || p === '/api/logout') return true;
   if(p === '/api/backup') return true;
-  if(p === '/api/ops/orders' || p === '/api/ops/payouts' || p === '/api/ops/offer-status' || p === '/api/ops/repair-photos' || p === '/api/ops/snapshots' || p === '/api/ops/snapshots/restore' || p === '/api/ops/disk' || p === '/api/ops/listing-condition' || p === '/api/ops/condition-fix' || p === '/api/ops/ship-check' || p === '/api/ops/package-audit' || p === '/api/ops/profit-checks' || p === '/api/ops/revenue-mtd' || p === '/api/ops/photo-check' || p === '/api/ops/ebay-usage') return true;
+  if(p === '/api/ops/orders' || p === '/api/ops/sold-history' || p === '/api/ops/payouts' || p === '/api/ops/offer-status' || p === '/api/ops/repair-photos' || p === '/api/ops/snapshots' || p === '/api/ops/snapshots/restore' || p === '/api/ops/disk' || p === '/api/ops/listing-condition' || p === '/api/ops/condition-fix' || p === '/api/ops/ship-check' || p === '/api/ops/package-audit' || p === '/api/ops/profit-checks' || p === '/api/ops/revenue-mtd' || p === '/api/ops/photo-check' || p === '/api/ops/ebay-usage') return true;
   if(/^\/api\/ops\/photos\/\d+$/.test(p)) return true;
   if(/^\/(manifest-.*\.json|icon-.*\.png|pick-icon\.svg|pick-manifest\.json|favicon\.ico)$/.test(p)) return true;
   return false;

@@ -200,3 +200,51 @@ test('the old sold-page scrape is gone from the source, and nothing in server.js
   const aud = src.slice(src.indexOf("'Active comp titles: '"), src.indexOf("'Price note: '"));
   assert.ok(!/sold_comps/.test(aud));
 });
+
+test('GET /api/ops/sold-history: backup token only (no token, bad token, a PIN session alone are all refused), read only (POST/PUT/DELETE refused), returns the saved file with buyer fields; buyer fields never reach a scan, the scan history, the settings status, the /listings2 review or an AI prompt', async function (t) {
+  const BUYER = 'BUYERMARK_zq', SHIPTO = 'Shipto Markname Qq';
+  const withBuyer = function (o, i) { return Object.assign({}, o, { buyer: { username: BUYER + i, buyerRegistrationAddress: { fullName: 'Reg Name', email: 'leak@example.com', contactAddress: { addressLine1: '123 Secret Lane' } } },
+    fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: SHIPTO + i, primaryPhone: { phoneNumber: '5550001111' }, contactAddress: { addressLine1: '456 Hidden Road' } } } }] }); };
+  const orders = OWN.map(withBuyer);
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: { openrouter: { status: 200, content: SWITCH }, fulfillment_orders: orders },
+    seed: function (d) { F.seedDataDir(d, [3185]); writeHistory(d, OWN); } });          // the cache starts WITHOUT buyer fields
+  t.after(function () { srv.stop(); });
+  const get = async function (headers, method) { const r = await fetch(srv.base + '/api/ops/sold-history', { method: method || 'GET', headers: headers || {} }); let j = null; try { j = await r.json(); } catch (e) {} return { status: r.status, body: j }; };
+  // auth
+  assert.equal((await get({})).status, 401, 'no token');
+  assert.equal((await get({ Authorization: 'Bearer wrong' })).status, 401, 'bad token');
+  assert.equal((await get({ 'x-backup-token': 'nope' })).status, 401, 'bad x-backup-token');
+  assert.equal((await get({ Cookie: srv.adminCookie })).status, 401, 'a logged-in admin without the token is refused');
+  for (const m of ['POST', 'PUT', 'DELETE']) assert.equal((await get({ Authorization: 'Bearer test-only-token' }, m)).status, 405, m + ' is refused');
+  assert.equal((await get({ Authorization: 'Bearer wrong' }, 'POST')).status, 401, 'a bad token on POST is refused before anything else');
+  // empty-of-buyers file: valid JSON, rows have no buyer fields yet
+  let ok = await get({ Authorization: 'Bearer test-only-token' });
+  assert.equal(ok.status, 200); assert.equal(ok.body.count, 3); assert.equal(Object.keys(ok.body.sales).length, 3);
+  assert.ok(ok.body.backfill && ok.body.backfill.status === 'done'); assert.ok('synced_at' in ok.body);
+  assert.ok(Object.keys(ok.body.sales).every(function (k) { return !ok.body.sales[k].buyer_name; }));
+  const same = await get({ 'x-backup-token': 'test-only-token' });
+  assert.equal(same.status, 200, 'x-backup-token header works too');
+  // re-run the backfill: rows are enriched in place, no duplicates
+  assert.equal((await srv.kendall('POST', '/api/pricing/sold-history/backfill', { delay_ms: 0, restart: true })).success, true);
+  let st; for (let i = 0; i < 80; i++) { st = (await srv.kendall('GET', '/api/pricing/sold-history')).status; if (!st.running && st.backfill.status === 'done' && st.backfill.enriched) break; await new Promise(function (r) { setTimeout(r, 150); }); }
+  assert.equal(st.backfill.added, 0); assert.equal(st.backfill.enriched, 3);
+  ok = await get({ Authorization: 'Bearer test-only-token' });
+  assert.equal(ok.body.count, 3, 'still three rows');
+  const rows = Object.keys(ok.body.sales).map(function (k) { return ok.body.sales[k]; });
+  assert.ok(rows.every(function (r) { return /^BUYERMARK_zq\d$/.test(r.buyer_username) && /^Shipto Markname Qq\d$/.test(r.buyer_name); }));
+  const raw = fs.readFileSync(path.join(srv.dataDir, 'sold-history.json'), 'utf8');
+  ['leak@example.com', '123 Secret Lane', '456 Hidden Road', '5550001111'].forEach(function (x) { assert.ok(raw.indexOf(x) < 0 && JSON.stringify(ok.body).indexOf(x) < 0, 'never stored: ' + x); });
+  // nothing else leaks the buyer
+  const leaks = function (text) { return text.indexOf('BUYERMARK') >= 0 || text.indexOf('Shipto Markname') >= 0; };
+  const sc = await scan(srv); assert.equal(sc.verdict, 'KEEP'); assert.ok(!leaks(JSON.stringify(sc)), 'scan answer');
+  assert.ok(!leaks(JSON.stringify(await srv.kendall('GET', '/api/scan-history?limit=50'))), 'scan history');
+  assert.ok(!leaks(JSON.stringify(await srv.kendall('GET', '/api/pricing/sold-history'))), 'settings status');
+  assert.ok(!leaks(fs.readFileSync(path.join(srv.dataDir, 'scan-history.json'), 'utf8')), 'scan-history.json on disk');
+  const prompts = calls(srv).filter(function (c) { return c.call === 'OPENROUTER'; }).map(function (c) { return c.body; }).join('\n');
+  assert.ok(!leaks(prompts), 'no AI prompt carries a buyer field');
+  assert.ok(!leaks(JSON.stringify(await srv.kendall('GET', '/listings2'))), '/listings2 page');
+  // the staff and admin PIN sessions never see the export
+  assert.equal((await srv.kendall('GET', '/api/ops/sold-history')).__status, 401);
+  assert.equal((await srv.reese('GET', '/api/ops/sold-history')).__status, 401);
+  assert.equal(srv.calls().filter(function (c) { return c.method && c.method !== 'GET' && /fulfillment/.test(c.path || ''); }).length, 0, 'only reads');
+});
