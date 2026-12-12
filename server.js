@@ -7,6 +7,7 @@ const child_process = require('child_process');
 const access = require('./xrt-access');
 const ops = require('./xrt-seller-ops');
 const profit = require('./xrt-profit');
+const intel = require('./xrt-intel');
 const conditionPolicy = require('./xrt-condition');
 const pricing = require('./xrt-pricing');
 var priceEngine = require('./xrt-price-engine');
@@ -3957,6 +3958,23 @@ function loadProfitListings(){
   });
   return rows;
 }
+// Saved listing records for Sales Intel: the profit rows plus the few fields the box and price checks need. Read only.
+function loadIntelRecords(){
+  var rows = [];
+  var names;
+  try { names = fs.readdirSync(path.join(DATA_DIR, 'items')); } catch(e){ return rows; }
+  names.forEach(function(name){
+    if(!name || name.indexOf('..') >= 0 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return;
+    var rec;
+    try { rec = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'items', name, 'listing.json'), 'utf8')); } catch(e){ return; }
+    var base = profit.listingFromRecord(rec);
+    var l = rec.listing || {};
+    rows.push({ sku: String(rec.sku || name), custom_sku: String(l.custom_sku || ''), itemId: base.itemId, title: base.title, listed_at: base.listedAt,
+      published_price: rec.published_price, suggested_price: l.price_override && l.price_override.price || l.suggested_price,
+      box: l.box_dimensions || l.package_dimensions || l.selected_box || '', listed_weight: l.listed_weight, listed_weight_unit: l.listed_weight_unit, shipping_weight: l.shipping_weight });
+  });
+  return rows;
+}
 function sendProfitReport(res, query, role, asJson){
   function finish(report){
     report = report || profit.buildProfitReport({ query: query, ebayError: 'Could not build the report' });
@@ -4696,6 +4714,29 @@ function handleSellerOps(req, res){
         sendJSON(res, 200, { success: true, week: result.bounds.label, summary: result.summary });
       });
     });
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/intel'){
+    // Sales Intel page (admin only, xrt-access). The numbers come from /api/intel/summary.
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(intel.pageHtml());
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/intel/summary'){
+    // Read only. Local files only (sold-history.json, active-listings.json, saved listing records); no eBay call, nothing written.
+    var intelSold = readSoldHistory();
+    var intelActive = readJsonFile(ACTIVE_LISTINGS_FILE, { items: [] });
+    var summary;
+    try {
+      summary = intel.buildSummary({ sales: intelSold.sales || {}, activeItems: (intelActive && intelActive.items) || [], records: loadIntelRecords(), now: Date.now(),
+        skip: function(sku){ return !!sku && l2Protected(String(sku)); } });
+    } catch(e){
+      console.log('[INTEL] summary failed: ' + e.message);
+      sendJSON(res, 500, { error: 'Could not build the numbers.' });
+      return true;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(summary));
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/settings'){
