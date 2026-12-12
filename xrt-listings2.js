@@ -682,7 +682,18 @@ function siblingsFor(record, ctx) {
  * is only a reason. A weight guess alone does not flag a count that the note and the description agree on,
  * unless it is far off.
  */
-var KIT_WORDS = /\b(dock(ing)?(\s+station)?s?|chargers?|power\s+suppl(y|ies)|power\s+adapters?|ac\s+adapters?|adapters?|power\s+cords?|power\s+bricks?|accessor(y|ies)|kits?|cables?)\b/i;
+// Docks, chargers and power supplies in the lot (not "cable", "kit" or "accessories": those words are in almost every description).
+// A mention that is denied ("no charger", "without power supply") does not count.
+var KIT_WORDS = /\b(dock(ing)?(\s+station)?s?|chargers?|power\s+suppl(y|ies)|power\s+adapters?|ac\s+adapters?|dc\s+adapters?)\b/ig;
+function hasKit(text) {
+  var t = String(text || ''), m;
+  KIT_WORDS.lastIndex = 0;
+  while ((m = KIT_WORDS.exec(t))) {
+    var before = t.slice(Math.max(0, m.index - 14), m.index).toLowerCase();
+    if (!/\b(no|without|not|missing|lacks?|w\/o)\s+(an?\s+|the\s+|any\s+)?(\w+\s+)?$/.test(before)) return true;
+  }
+  return false;
+}
 function kitText(record) {
   var l = (record && record.listing) || {}, m = (record && record.meta) || {};
   return [l.title, l.description_html, l.condition_box, m.notes, m.voice_transcript, l.notes].filter(Boolean).join(' ');
@@ -698,7 +709,7 @@ function countMismatch(record, trustedSibs) {
   }
   raw.blocking = raw.note > 0 && raw.described > 0 && raw.note !== raw.described;
   // A weight-only guess means little when the lot includes docks, chargers or power supplies: their weight is not the weight of N units.
-  if (!raw.blocking && KIT_WORDS.test(kitText(record))) return null;
+  if (!raw.blocking && hasKit(kitText(record))) return null;
   return raw;
 }
 /** Same fingerprint the old audit used. An audit of an older version of the listing is not shown. */
@@ -1522,7 +1533,7 @@ function addPhotoFiles(dataDir, record, images) {
     var n = 1, stem = '';
     while (n < 40) {
       stem = 'photo_' + n;
-      if (stem !== weightStem && !fs.existsSync(path.join(dir, stem + '.jpg')) && stems.indexOf(stem) < 0 && record.outputPhotos.indexOf(stem) < 0) break;
+      if (stem !== weightStem && !fs.existsSync(path.join(dir, stem + '.jpg')) && stems.indexOf(stem) < 0 && record.outputPhotos.map(function (x) { return String(x).replace(/\.jpg$/i, ''); }).indexOf(stem) < 0) break;
       n++;
     }
     if (n >= 40) break;
@@ -1530,7 +1541,7 @@ function addPhotoFiles(dataDir, record, images) {
     written.push(stem); stems.push(stem);
   }
   if (!stems.length) return { ok: false, status: 500, error: 'The photos could not be saved.' };
-  stems.forEach(function (st) { if (record.outputPhotos.indexOf(st) < 0) record.outputPhotos.push(st); });
+  stems.forEach(function (st) { if (record.outputPhotos.map(function (x) { return String(x).replace(/\.jpg$/i, ''); }).indexOf(st) < 0) record.outputPhotos.push(st); });
   record.photoCount = record.outputPhotos.length;
   record.meta = record.meta || {};
   record.meta.photoCount = record.outputPhotos.length;
@@ -1560,7 +1571,8 @@ function applyAction(record, action, body, role, ctx) {
     var fromStage = record.l2.stage === STAGES.RFK ? 'ready for Kendall' : 'needs attention';
     var accepted = rv.attention.filter(function (r) { return !r.blocking; });
     // Approving straight from Needs attention accepts the amber warnings, so it asks first (the page shows the list and a Yes / Cancel).
-    if (record.l2.stage !== STAGES.RFK && accepted.length && !(body && body.confirmed === true)) {
+    var needAsk = record.l2.stage === STAGES.RFK ? nonPriceReasons(accepted).length > 0 : accepted.length > 0;      // a card Reese sent only ever carries price notes silently
+    if (needAsk && !(body && body.confirmed === true)) {
       return { ok: false, status: 409, needs_confirm: true, warnings: accepted.map(function (r) { return r.text; }), error: 'Approve with these warnings?' };
     }
     record.l2.stage = STAGES.APPROVED; record.l2.approved_by = 'Kendall'; record.l2.approved_at = now; delete record.l2.reopened; delete record.l2.sent_back;
@@ -1723,9 +1735,9 @@ function archivePhotoFile(dataDir, sku, stem) {
 
 // ───────────────────────── HTTP ─────────────────────────
 
-function readBody(req, cb) {
-  var chunks = [];
-  req.on('data', function (c) { chunks.push(c); if (Buffer.concat(chunks).length > 2e6) { req.destroy(); } });
+function readBody(req, cb, limit) {
+  var chunks = [], size = 0, max = limit || 2e6;
+  req.on('data', function (c) { chunks.push(c); size += c.length; if (size > max) { req.destroy(); } });
   req.on('end', function () {
     try { cb(null, chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (e) { cb(e); }
   });
@@ -2075,7 +2087,9 @@ function handleRequest(req, res, ctx) {
           // Photos, weight, box, category, specifics and the SKU stay. The draft is sent back to Needs attention. eBay is never called.
           if (typeof ctx.regenerate !== 'function') { send(res, 503, { success: false, error: 'Regenerate is not connected.' }); return; }
           var fixNote = String(body.notes == null ? '' : body.notes).slice(0, 1000);
+          var answered = false;
           ctx.regenerate(sku, fixNote, function (out) {
+            if (answered) return; answered = true;
             if (!out || out.success === false) { send(res, 502, { success: false, error: String((out && out.error) || 'Could not regenerate this listing.') }); return; }
             var fresh = readRecord(dataDir, sku);
             if (!fresh) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + sku }); return; }
@@ -2126,7 +2140,7 @@ function handleRequest(req, res, ctx) {
         writeRecord(dataDir, record);
         send(res, 200, { success: true, review: reviewRecord(record, ctxNow) });
       });
-    });
+    }, kind === 'photos' ? 48e6 : undefined);
     return true;
   }
   return false;

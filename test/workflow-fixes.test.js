@@ -103,7 +103,8 @@ test('lot-count: a weight-only guess is silent when docks, chargers, power suppl
     return L.reviewRecord(rec, { siblings: [rec, heavy], settings: {} }).attention.filter(function (a) { return a.code === 'lot_count'; })[0];
   };
   assert.ok(make(''), 'a lot with no kit words still shows the weight warning');
-  ['Includes a charger.', 'Each with its power supply.', 'Comes with the dock and AC adapter.', 'With accessories.', 'Docking station kit.'].forEach(function (t) { assert.equal(make(t), undefined, t); });
+  ['No charger included.', 'Sold without power supply.', 'Comes with a cable and some accessories in a kit.', 'no dock'].forEach(function (t) { assert.ok(make(t), 'not a kit: ' + t); });
+  ['Includes a charger.', 'Each with its power supply.', 'Comes with the dock and AC adapter.', 'Docking station.'].forEach(function (t) { assert.equal(make(t), undefined, t); });
   const r92 = L.reviewRecord(F.buildRecord(3192), CTX).attention.filter(function (a) { return a.code === 'lot_count'; })[0];
   assert.equal(r92.blocking, true, 'note vs description disagreement still blocks');
 });
@@ -134,6 +135,7 @@ test('dictation clean-up: untrusted / untended / untasted -> untested, nothing e
   assert.equal(fns.cleanDictation('this one is untasted and the other is untended'), 'this one is untested and the other is untested');
   assert.equal(fns.cleanDictation('un tested'), 'untested');
   assert.equal(fns.cleanDictation('tested and working, model T480, lot of 3'), 'tested and working, model T480, lot of 3');
+  assert.equal(fns.cleanDictation('based on tested units, passed on tested ports'), 'based on tested units, passed on tested ports', 'a real pass is never turned into untested');
   assert.equal(fns.cleanDictation(''), ''); assert.equal(fns.cleanDictation(null), ''); assert.equal(fns.cleanDictation(undefined), '');
 });
 test('lot quantity guard: one "Lot of N" listing is eBay quantity 1 unless the notes state separate lots', function () {
@@ -280,4 +282,72 @@ test('every "Back to listings" link goes to /listings2 (page by page), and none 
     const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
     assert.ok(!/<a href="\/api\/listings">\s*(Back to listings|Back<|Listings<)/i.test(src), f);
   });
+});
+
+// ─────────────── category change: Taxonomy decides the leaf, GetCategoryFeatures is only the fallback ───────────────
+test('/listings2 category change: valid leaf categories save even when GetCategoryFeatures fails; Taxonomy decides leaf; fallback and errors are clear and logged', async function (t) {
+  const srv = await startServer({ policies: true, control: { categories: { '181708': 'Docking Stations & Port Replicators', '78192': 'Laptop Chargers & Adapters', '99999': 'Computers' }, non_leaf: ['99999'], features_fail: true },
+    seed: function (d) { F.seedDataDir(d, [3182]); } });
+  t.after(function () { srv.stop(); });
+  const change = function (id) { return srv.kendall('POST', '/api/listings2/3182/category', { category_id: id }); };
+  // GetCategoryFeatures is down (Ack=Failure), but the Taxonomy API knows these are leaves: the save works and GetCategoryFeatures is not even asked
+  let r = await change('181708');
+  assert.equal(r.success, true, JSON.stringify(r)); assert.equal(String(srv.record(3182).ebay_category_id), '181708');
+  assert.equal(srv.record(3182).ebay_category_name, 'Docking Stations & Port Replicators');
+  r = await change('78192'); assert.equal(r.success, true, JSON.stringify(r)); assert.equal(String(srv.record(3182).ebay_category_id), '78192');
+  assert.equal(srv.callsNamed('GetCategoryFeatures').length, 0, 'the Trading API is not used when the Taxonomy API answers');
+  assert.ok(srv.calls().some(function (c) { return /get_category_subtree\?category_id=78192/.test(c.path || ''); }));
+  // a category with sub-categories is refused, and nothing is saved
+  r = await change('99999'); assert.equal(r.success, false); assert.equal(r.__status, 400); assert.match(r.error, /not a final category/);
+  assert.equal(String(srv.record(3182).ebay_category_id), '78192');
+  // eBay has no such category (404): a plain message
+  r = await change('12345'); assert.equal(r.success, false); assert.match(r.error, /does not have a category numbered 12345/);
+  // the Taxonomy call is down (HTTP 500): fall back to GetCategoryFeatures; that fails too -> a clear "try again", and both are logged with status
+  srv.setControl({ categories: { '181708': 'Docking Stations' }, subtree_fail: 500, features_fail: true });
+  r = await change('181708'); assert.equal(r.success, false); assert.match(r.error, /Could not check category 181708 with eBay right now/);
+  assert.match(r.error, /GetCategoryFeatures Ack=Failure error 10007/);
+  assert.equal(String(srv.record(3182).ebay_category_id), '78192', 'nothing saved on a failed check');
+  const log = srv.log();
+  assert.match(log, /\[CATEGORY\] 181708 getCategorySubtree HTTP 500/);
+  assert.match(log, /\[CATEGORY\] 181708 GetCategoryFeatures HTTP 200 Ack=Failure error 10007/);
+  assert.match(log, /\[CATEGORY\] 181708 GetCategoryFeatures failed after the Taxonomy call \(HTTP 500/);
+  // the Taxonomy call is down but GetCategoryFeatures answers: the fallback still decides the leaf (and a non-leaf is still refused)
+  srv.setControl({ categories: { '181708': 'Docking Stations', '99999': 'Computers' }, non_leaf: ['99999'], subtree_fail: 500 });
+  r = await change('181708'); assert.equal(r.success, true, JSON.stringify(r)); assert.equal(String(srv.record(3182).ebay_category_id), '181708');
+  r = await change('99999'); assert.equal(r.success, false); assert.match(r.error, /not a final category/);
+  // protected SKU and listed items are still refused before any eBay call
+  const before = srv.calls().length;
+  const prot = await srv.kendall('POST', '/api/listings2/3099-B1/category', { category_id: '181708' });
+  assert.ok([403, 404].includes(prot.__status)); assert.equal(srv.calls().length, before);
+});
+
+// ─────────────── review findings (round 7) ───────────────
+test('Add photo: a normal phone upload (several 700 KB pictures, over 2 MB together) is accepted; the 8 MB and 12-picture limits still apply', async function (t) {
+  const srv = await startServer({ policies: true, seed: function (d) { F.seedDataDir(d, [3185]); } });
+  t.after(function () { srv.stop(); });
+  const before = srv.record(3185).outputPhotos.length;
+  const big = jpeg(700 * 1024);
+  const r = await srv.reese('POST', '/api/listings2/3185/photos', { images: [big, big, big, big, big] });      // about 4.7 MB of JSON
+  assert.equal(r.success, true, JSON.stringify(r).slice(0, 200)); assert.equal(r.added.length, 5);
+  assert.equal(srv.record(3185).outputPhotos.length, before + 5);
+  const tooMany = await srv.reese('POST', '/api/listings2/3185/photos', { images: new Array(13).fill(jpeg(500)) });
+  assert.equal(tooMany.success, false); assert.equal(tooMany.__status, 400);
+  assert.equal(srv.record(3185).outputPhotos.length, before + 5);
+});
+test('addPhotoFiles: photo entries saved as "photo_N.jpg" are recognised, so no duplicate entry is made', function () {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'xrt-ap2-'));
+  fs.mkdirSync(path.join(dir, 'items', '556'), { recursive: true });
+  const rec = { sku: 556, outputPhotos: ['photo_1.jpg', 'photo_2.jpg'], meta: {} };
+  const o = L.addPhotoFiles(dir, rec, [jpeg()]);
+  assert.equal(o.ok, true); assert.deepEqual(o.stems, ['photo_3']); assert.equal(rec.outputPhotos.length, 3);
+});
+test('Approve of a card Reese sent: price notes pass without a question, but a non-price warning that appeared since needs the Yes', function () {
+  const rec = F.buildRecord(3184);                                          // price estimate only
+  rec.l2 = rec.l2 || {}; rec.l2.stage = 'ready_for_kendall';
+  assert.equal(L.applyAction(rec, 'approve', {}, 'admin', CTX).ok, true, 'a price-only note does not need a question');
+  const rec2 = F.buildRecord(3189);                                         // lot_title + spec_missing + price
+  rec2.l2 = rec2.l2 || {}; rec2.l2.stage = 'ready_for_kendall';
+  const ask = L.applyAction(rec2, 'approve', {}, 'admin', CTX);
+  assert.equal(ask.ok, false); assert.equal(ask.needs_confirm, true);
+  assert.equal(L.applyAction(rec2, 'approve', { confirmed: true }, 'admin', CTX).ok, true);
 });

@@ -116,9 +116,9 @@
     {
       "id": "settings-back-to-listings",
       "page": "/settings",
-      "selector": "a[href='/api/listings']",
+      "selector": "a[href='/listings2']",
       "name": "Back to listings",
-      "result": { "kind": "navigation", "url": "/api/listings", "text": "Test Widget" }
+      "result": { "kind": "navigation", "url": "/listings2", "text": "Tools" }
     },
     {
       "id": "photo-check-run",

@@ -1080,7 +1080,7 @@ function firstExplicitAvailableQty(text){
 }
 // Speech-to-text turns "untested" into other words. Only these obvious slips are fixed; no fact (a count, a model, pass/fail) is touched.
 var DICTATION_FIXES = [
-  [/\b(un-?trusted|un-?tended|un-?tasted|un-?tested|in-?tested|un-?testing|on[ -]tested|un[ -]tested|untestd|untessed|untasted)\b/gi, 'untested']
+  [/\b(un-?trusted|un-?tended|un-?tasted|un-?tested|in-?tested|un[ -]tested|untestd|untessed)\b/gi, 'untested']
 ];
 function cleanDictation(text){
   var out = String(text == null ? '' : text);
@@ -6712,7 +6712,7 @@ const server = http.createServer(function(req, res) {
         dataDir: DATA_DIR, role: req.xrtRole, readSettings: readSellerSettings,
         sender: l2LiveSend, priceSender: l2LivePriceSend, updateSender: l2LiveUpdate, fetchLiveItem: l2FetchLiveItem, fetchAspects: l2FetchAspects,
         lock: lockListingSend, withLock: withListingLock, isProtected: l2Protected,
-        regenerate: function(sku, notes, cb){ try { regenerateListingPipeline(String(sku), 'sonnet', notes, cb); } catch(e){ cb({ success:false, error:'Regeneration error' }); } },
+        regenerate: function(sku, notes, cb){ var once = false; function done(out){ if(once) return; once = true; cb(out); } try { regenerateListingPipeline(String(sku), 'sonnet', notes, done); } catch(e){ done({ success:false, error:'Regeneration error' }); } },
         validateCategory: l2ValidateCategory, resolveCategory: l2ResolveCategory,
         afterHide: function(){ try { loadListings(); } catch(e){} },
         paymentPolicyId: function(){ var pol = readEbayPolicies(); return pol && pol.payment_id ? pol.payment_id : null; },
@@ -12461,7 +12461,10 @@ function getCategoryFeatures(categoryId, token, callback){
         callback(null, {leaf: null, conditions: parsedFeatures.ids, conditionEnabled: parsedFeatures.disabled ? false : null, unknown: !parsedFeatures.ids.length});
         return;
       }
-      callback(new Error('GetCategoryFeatures Ack=' + (ack || '?')));
+      var why = (parseXmlTag(body, 'ShortMessage') || parseXmlTag(body, 'LongMessage') || '').trim();
+      var code = (parseXmlTag(body, 'ErrorCode') || '').trim();
+      console.log('[CATEGORY] ' + categoryId + ' GetCategoryFeatures HTTP ' + sc + ' Ack=' + (ack || '?') + (code ? ' error ' + code : '') + (why ? ': ' + safeCompError(why) : ''));
+      callback(new Error('GetCategoryFeatures Ack=' + (ack || '?') + (code ? ' error ' + code : '') + (why ? ' ' + safeCompError(why) : '') + ' (HTTP ' + sc + ')'));
       return;
     }
     var leaf = String(parseXmlTag(scope, 'LeafCategory') || '').toLowerCase() === 'true';
@@ -12481,7 +12484,10 @@ function getCategoryFeatures(categoryId, token, callback){
       callback(null, {leaf: leaf, conditions: ids, conditionEnabled: conditionEnabled});
       return;
     }
-    callback(new Error('GetCategoryFeatures Ack=' + (ack || '?')));
+    var why2 = (parseXmlTag(body, 'ShortMessage') || parseXmlTag(body, 'LongMessage') || '').trim();
+    var code2 = (parseXmlTag(body, 'ErrorCode') || '').trim();
+    console.log('[CATEGORY] ' + categoryId + ' GetCategoryFeatures HTTP ' + sc + ' Ack=' + (ack || '?') + (code2 ? ' error ' + code2 : '') + (why2 ? ': ' + safeCompError(why2) : ''));
+    callback(new Error('GetCategoryFeatures Ack=' + (ack || '?') + (code2 ? ' error ' + code2 : '') + (why2 ? ' ' + safeCompError(why2) : '') + ' (HTTP ' + sc + ')'));
   });
 }
 // Resolve a numeric LEAF eBay category ID from an item title via the Taxonomy API's
@@ -12618,27 +12624,68 @@ function rememberUnsupportedOfferCategory(cat){
   } catch(e){ console.log('[LISTINGS2] could not save the unsupported category: ' + e.message); }
 }
 // ── /listings2 category: check a typed category number, resolve one for a new draft, and the automatic check when a draft is created.
-// A typed category must be a real LEAF (GetCategoryFeatures, Trading API); its name comes from the Taxonomy API's getCategorySubtree.
+// A typed category must be a real LEAF. The Taxonomy API decides it: getCategorySubtree returns leafCategoryTreeNode:true only for a leaf
+// (eBay's Taxonomy spec; a 404 means eBay has no such category). GetCategoryFeatures (Trading API) is only the fallback when the Taxonomy
+// call itself cannot be answered, and every failure of either call is logged with its HTTP status and eBay's own error text.
+function l2CategorySubtree(id, token, callback){
+  var chunks = [], size = 0, done = false;
+  function finish(err, out){ if(done) return; done = true; callback(err, out); }
+  var req = https.request({ hostname: EBAY_BASE.replace('https://', ''), method: 'GET',
+    path: '/commerce/taxonomy/v1/category_tree/0/get_category_subtree?category_id=' + encodeURIComponent(id),
+    headers: { 'Authorization': 'Bearer ' + token, 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US', 'Accept': 'application/json' } }, function(resp){
+    resp.on('data', function(c){
+      size += c.length;
+      // A category with sub-categories can come back very large. Past this size it plainly has children, so it is not a leaf.
+      if(size > 600000 && resp.statusCode === 200){ finish(null, { status: 200, leaf: false, name: '', big: true }); try { req.destroy(); } catch(e){} return; }
+      chunks.push(c);
+    });
+    resp.on('end', function(){
+      if(done) return;
+      var text = Buffer.concat(chunks).toString('utf8');
+      var j = null; try { j = JSON.parse(text); } catch(e){ j = null; }
+      if(resp.statusCode !== 200){
+        var msg = (j && j.errors && j.errors[0] && (j.errors[0].longMessage || j.errors[0].message)) || text.slice(0, 160);
+        console.log('[CATEGORY] ' + id + ' getCategorySubtree HTTP ' + resp.statusCode + ': ' + safeCompError(msg));
+        finish(null, { status: resp.statusCode, error: safeCompError(msg) });
+        return;
+      }
+      var node = j && j.categorySubtreeNode;
+      var cat = node && node.category;
+      if(!cat || String(cat.categoryId) !== String(id)){
+        console.log('[CATEGORY] ' + id + ' getCategorySubtree HTTP 200 but no matching category node');
+        finish(null, { status: 200, error: 'eBay returned no category node' });
+        return;
+      }
+      // leafCategoryTreeNode is only present (true) on a leaf; a node with children never has it.
+      finish(null, { status: 200, leaf: node.leafCategoryTreeNode === true && !(node.childCategoryTreeNodes && node.childCategoryTreeNodes.length), name: cat.categoryName || '' });
+    });
+  });
+  req.setTimeout(15000, function(){ console.log('[CATEGORY] ' + id + ' getCategorySubtree timed out'); try { req.destroy(new Error('timed out')); } catch(e){} });
+  req.on('error', function(e){ console.log('[CATEGORY] ' + id + ' getCategorySubtree failed: ' + safeCompError(e.message)); finish(null, { status: 0, error: safeCompError(e.message) }); });
+  req.end();
+}
 function l2ValidateCategory(id, callback){
   getEbayToken(function(tErr, token){
     if(tErr || !token){ callback(tErr || new Error('eBay is not connected')); return; }
-    l2TradingGate({ aggregate: 1 }, function(gErr){
-      if(gErr){ callback(gErr); return; }
-      getCategoryFeatures(id, token, function(fErr, feat){
-        if(fErr){ callback(new Error('eBay did not accept category ' + id + ': ' + fErr.message)); return; }
-        if(!feat || feat.leaf !== true){ callback(new Error('Category ' + id + ' is not a final category on eBay. Pick one with no sub-categories.')); return; }
-        var req = https.request({ hostname: EBAY_BASE.replace('https://', ''), method: 'GET',
-          path: '/commerce/taxonomy/v1/category_tree/0/get_category_subtree?category_id=' + encodeURIComponent(id),
-          headers: { 'Authorization': 'Bearer ' + token, 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US', 'Accept': 'application/json' } }, function(resp){
-          var d = ''; resp.on('data', function(c){ d += c; });
-          resp.on('end', function(){
-            var j = null; try { j = JSON.parse(d); } catch(e){ j = null; }
-            var node = j && j.categorySubtreeNode && j.categorySubtreeNode.category;
-            callback(null, { id: String(id), name: (node && node.categoryName) || '' });
-          });
+    l2CategorySubtree(id, token, function(_e, sub){
+      if(sub && sub.status === 200 && !sub.error){
+        if(!sub.leaf){ callback(new Error('Category ' + id + ' is not a final category on eBay. Pick one with no sub-categories.')); return; }
+        callback(null, { id: String(id), name: sub.name || '' });
+        return;
+      }
+      if(sub && (sub.status === 404 || sub.status === 400)){ callback(new Error('eBay does not have a category numbered ' + id + '.')); return; }
+      // The Taxonomy call could not be answered (eBay error or no connection). Ask the Trading API instead, and log why it fails too.
+      l2TradingGate({ aggregate: 1 }, function(gErr){
+        if(gErr){ callback(gErr); return; }
+        getCategoryFeatures(id, token, function(fErr, feat){
+          if(fErr){
+            console.log('[CATEGORY] ' + id + ' GetCategoryFeatures failed after the Taxonomy call (HTTP ' + (sub ? sub.status : '?') + (sub && sub.error ? ': ' + sub.error : '') + '): ' + fErr.message);
+            callback(new Error('Could not check category ' + id + ' with eBay right now (' + fErr.message + '). Try again in a minute.'));
+            return;
+          }
+          if(!feat || feat.leaf !== true){ callback(new Error('Category ' + id + ' is not a final category on eBay. Pick one with no sub-categories.')); return; }
+          callback(null, { id: String(id), name: '' });
         });
-        req.on('error', function(){ callback(null, { id: String(id), name: '' }); });
-        req.end();
       });
     });
   });
