@@ -1266,6 +1266,7 @@ function toolsNav(role){
     + link('/profit-checks', 'Profit checks')
     + link('/payouts', 'Payouts')
     + link('/promoted', 'Promoted')
+    + (role === 'admin' ? link('/intel', 'Sales intel') : '')
     + (role === 'admin' ? link('/package-audit', 'Package audit') : '')
     + (role === 'admin' ? link('/condition-fix', 'Fix sealed listings') : '')
     + (role === 'admin' ? link('/revise-text', 'Revise listing text') : '')
