@@ -124,20 +124,50 @@ function compFamily(comp){
   if(/\b(for parts|parts only)\b/.test(title.toLowerCase())) return 'parts';
   return 'unknown';
 }
+// What follows a leading "4x" when it is a SPEC count and not a quantity ("4x DDR4", "2x USB-C", "10x optical zoom").
+var SPEC_AFTER_MULT_RE = /^(?:usb(?:-?[a-c0-9])*|ddr\d?|hdmi|display\s*port|displayport|dp|optical|zoom|ports?|lan|ethernet|rj-?45|sata|pcie?|pci-?e|gb|tb|mb|ghz|mhz|cores?|cpu|dvi|vga|nvme|m\.?2|slots?|lanes?|bays?|fans?|speakers?|cameras?)\b/i;
+var SPEC_BEFORE_TRAILING_X_RE = /\b(?:pcie?|pci-?e|express|slots?|lanes?|link|width|usb|ports?)\s*$/i;
+/** A quantity written as a multiplier: a LEADING "10x Dell ..." / "3x Dell WD19S" / "x10 Dell ...", or a trailing "... x10". Never "2x2", "3x DDR4", a mid-title "2x USB-C". 0 when none. */
+function multiplierCount(title){
+  var t = String(title || '').trim(), m;
+  if((m = t.match(/^(\d{1,3})\s*x\s+(?!\d)(\S[\s\S]*)$/i)) && !SPEC_AFTER_MULT_RE.test(m[2])) return parseInt(m[1], 10) || 0;
+  if((m = t.match(/^x\s*(\d{1,3})\s+(?!\d)(\S[\s\S]*)$/i)) && !SPEC_AFTER_MULT_RE.test(m[2])) return parseInt(m[1], 10) || 0;
+  if((m = t.match(/^([\s\S]*\S)\s+(?:x\s*(\d{1,3})|(\d{1,3})\s*x)\s*$/i)) && !SPEC_BEFORE_TRAILING_X_RE.test(m[1]) && !/\d(?:\.\d+)?\s*[x\u00d7]\s*\d+(?:\.\d+)?\s*(?:in|inch|cm|mm|ft)?\s*$/i.test(m[1]) && !/(?:^|\s)\d{1,3}(?:\.\d+)?\s*(?:in|inch|cm|mm|ft)?$/i.test(m[1])) return parseInt(m[2] || m[3], 10) || 0;      // not a dimension (12 x 10 x 14, "Box 12 x 10"); a 4-digit model before it ("Latitude 5520 x10") is fine
+  return 0;
+}
+/** How many units the TITLE says: "Lot of N", "Lot N", "N pack" / "N-pack", "set of N", a leading "10x". 0 when it says nothing. */
+function lotCount(comp){
+  var title = String(comp && comp.title || '');
+  var best = 0;
+  var take = function(n){ n = parseInt(n, 10) || 0; if(n > best) best = n; };
+  var m = title.match(/\b(?:lot|set|pack)s?\s+of\s+(\d+)/i); if(m) take(m[1]);
+  if((m = title.match(/\blot\s+(\d{1,3})\b/i))) take(m[1]);                       // "Lot 4 Dell Docking Stations ..."
+  if((m = title.match(/\b(\d{1,3})\s*-?\s*packs?\b/i))) take(m[1]);                // "4 pack", "4-pack"
+  take(multiplierCount(title));
+  return best;
+}
+/**
+ * A lot whose title splits the count across different models ("Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S"): two or more
+ * "<count> <model number>" parts with different model numbers. It is not N of one model, so it cannot price a single unit or scale per unit.
+ */
+function isMixedLot(title){
+  var t = String(title || '');
+  var re = /\b(\d{1,3})\s+(?:[A-Za-z-]+\s+){0,3}?([A-Za-z]{1,6}\d{2,}[A-Za-z0-9-]*)\b/g, m, models = {}, n = 0;
+  while((m = re.exec(t))){ models[m[2].toLowerCase()] = 1; n++; re.lastIndex = m.index + m[1].length; }
+  return n >= 2 && Object.keys(models).length >= 2;
+}
 function isLotComp(comp){
+  if(lotCount(comp) > 1) return true;
   if(comp && comp.ownHistory && parseInt(comp.lot, 10) > 1) return true;       // XRT's own sale: the lot size saved with it
   return /\blot of\b|\blots of\b|\bset of\s+\d+|\b\d+\s*-\s*pack\b/i.test(String(comp && comp.title || ''));
 }
-function lotCount(comp){
-  var title = String(comp && comp.title || '');
-  var m = title.match(/\b(?:lot|set|pack)s?\s+of\s+(\d+)/i) || title.match(/\b(\d+)\s*-\s*pack\b/i);
-  return m ? (parseInt(m[1], 10) || 0) : 0;
-}
-// How many units a sold comp stands for: an own sale carries its lot size; any other comp is read from its title.
+// How many units a sold comp stands for. An own sale carries the lot size saved with it, but an older cached sale saved with lot 1 can still have
+// a multi-unit title, so it is the larger of the two. Any other comp is read from its title.
 function compLot(comp){
   var n = parseInt(comp && comp.lot, 10);
-  if(comp && comp.ownHistory && n > 0) return n;
-  return lotCount(comp);
+  var t = lotCount(comp);
+  if(comp && comp.ownHistory && n > 0) return Math.max(n, t);
+  return t;
 }
 // Fan, cable, cover, mount, and the same kind of add-on. A dock that is
 // "for Latitude" is still the dock; "fan for WD19S" is not.
@@ -162,11 +192,16 @@ function titleHead(text){
   return cut > 0 ? t.slice(0, cut) : t;
 }
 var DEVICE_WORD_RE = /\b(dock(?:ing)?(?:\s+stations?)?|laptops?|notebooks?|desktops?|monitors?|computers?|servers?|projectors?|printers?|consoles?|switches?|phones?|routers?|tablets?|chromebooks?|macbooks?|thin\s+clients?|ipads?)\b/i;
+var BRAND_SPEC_NOISE_RE = /\b(?:dell|hp|hewlett|lenovo|apple|asus|acer|toshiba|samsung|microsoft|sony|lg|msi|razer|compaq|ibm|panasonic|fujitsu|gateway|cisco|netgear|genuine|original|oem|new|lot|of|the|an?|and|with|for)\b|\b\d+(?:\.\d+)?\s*(?:w|v|a|watts?|volts?|amps?)\b|[^A-Za-z0-9]|\b\d+\b/ig;
 function isPowerSupplyItem(text){
   var t = String(text || '');
-  // "Dell Latitude 5520 Laptop 90W AC Adapter included": the adapter comes with the laptop, so this is a laptop.
+  // "Dell Latitude 5520 i5 8GB AC Adapter Included", "Lenovo T480 Charger Included": the adapter comes with the item, so the item is not the adapter.
+  // That needs real item words before it (more than a brand, a wattage and the like), so "Dell 90W AC Adapter Included" is still an adapter.
   var bundled = t.match(/\b(?:ac\s*adapters?|ac\/dc\s*adapters?|power\s*adapters?|power\s*supplies|power\s*supply|chargers?|psu)\s+(?:is\s+|are\s+)?(?:included|incl\.?)\b/i);
-  if(bundled && DEVICE_WORD_RE.test(t.slice(0, bundled.index))) t = t.slice(0, bundled.index);
+  if(bundled){
+    var before = t.slice(0, bundled.index);
+    if(DEVICE_WORD_RE.test(before) || String(before).replace(BRAND_SPEC_NOISE_RE, '').trim().length > 0) t = before;
+  }
   return SUPPLY_WORD_RE.test(titleHead(t));
 }
 // For an adapter listing a cord or "w/ Power Cords" is part of the product. A cord or cable sold on its own is an add-on, and so is anything
@@ -856,7 +891,7 @@ module.exports = {
   roundMoney: roundMoney,
   buyerTotal: buyerTotal,
   identityTokens: identityTokens,
-  isAccessoryTitle: isAccessoryTitle, isPowerSupplyItem: isPowerSupplyItem, titleConditionHint: titleConditionHint, compLot: compLot, blankOwnSaleMaybeNew: blankOwnSaleMaybeNew,
+  isAccessoryTitle: isAccessoryTitle, isPowerSupplyItem: isPowerSupplyItem, isMixedLot: isMixedLot, multiplierCount: multiplierCount, isLotComp: isLotComp, lotCount: lotCount, titleConditionHint: titleConditionHint, compLot: compLot, blankOwnSaleMaybeNew: blankOwnSaleMaybeNew,
   modelEstimate: modelEstimate,
   askGroundedListing: askGroundedListing,
   groundPrice: groundPrice,

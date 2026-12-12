@@ -648,3 +648,58 @@ test('PR #70 second review: longer cord phrases, "no cord", output spec isolatio
   assert.equal(own8(c, { title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 1750 }).count, 0);
   assert.equal(own8(c, { title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 1500 }).count, 1);
 });
+
+// ───────────── PR #70 cleanup: unrecorded lots, mixed-model lots, bundled adapters without a device word ─────────────
+test('SKU 3232 shape: a Lot of 2 WD19S (New) prices from the $63.75 single; the "Lot 4 ... 1 Thunderbolt WD19TBS & 3 WD19S" mixed lot (cached as lot 1) is not a WD19S', function () {
+  const single = mkSale(1, 'Dell WD19S 180W USB-C Docking Station New Open Box', 63.75, { lot: 1 });
+  const mixed = mkSale(2, 'Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S No AC Adapters', 89.99, { lot: 1, condition_id: null });
+  assert.equal(mixed.lot, 1, 'saved with lot 1, as in the cache');
+  const cache = cache8([single, mixed]);
+  const input = { title: 'Lot of 2 Dell WD19S Docking Stations', brand: 'Dell', model: 'WD19S', conditionId: 1000, lotSize: 2 };
+  const o = own8(cache, input);
+  assert.equal(o.count, 1); assert.equal(o.level, 'scaled'); assert.equal(o.median, 114.75);          // 63.75 x 2 x 0.9
+  assert.deepEqual(o.scaled.sizes, [1]);
+  assert.equal(ground8(cache, input).suggested_price, 114.75); assert.equal(ground8(cache, input).price_basis, 'unit_x_lot');
+  // the mixed lot is not one WD19S for a single-unit item either
+  const one = own8(cache, { title: 'Dell WD19S Docking Station', brand: 'Dell', model: 'WD19S', conditionId: 1000 });
+  assert.equal(one.count, 1); assert.equal(one.median, 63.75);
+  assert.equal(E.ownRowsForGrounding(cache, E.buildQuery(input)).length, 1);
+  assert.equal(P8.isMixedLot('Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S No AC Adapters'), true);
+  // a plain Lot of 4 of one model is not mixed
+  ['Lot of 4 Dell WD19S', 'Lot of 5 Dell WD19S 180W', 'Lot 4 Dell WD19S Docking Stations'].forEach(function (t) { assert.equal(P8.isMixedLot(t), false, t); });
+});
+test('lot counts the cache never recorded: "Lot N", "N pack", leading "10x" / "3x" / "x10" stored with lot 1 are lots; spec counts and dimensions are not', function () {
+  const lots = { 'Lot 4 Dell Docking Stations WD19S': 4, 'Lot 9 Dell WD19S': 9, 'Lot 5 Dell WD19S': 5, '10x Dell 90W AC Adapters LA90PM130': 10, '3x Dell WD19S Docking Station': 3, 'x10 Dell 90W AC Adapter': 10,
+    'Dell WD19S x10': 10, '4 pack Dell 90W Adapter': 4, 'Dell 90W Adapter 4-pack': 4, 'Set of 3 Dell WD19S': 3, 'Lot of 12 Dell LA90PM130': 12 };
+  Object.keys(lots).forEach(function (t) { assert.equal(P8.compLot({ title: t, ownHistory: true, lot: 1 }), lots[t], t); assert.equal(P8.isLotComp({ title: t, ownHistory: true, lot: 1 }), true, t); });
+  ['Dell Dock 2x USB-C 3x DisplayPort', '4x DDR4 8GB RAM', '10x Optical Zoom Camera', '3x2 inch label', '2x2 MIMO antenna', 'NVIDIA GTX 1060 PCIe x16', 'Dell Latitude 5520 Box 12 x 10 x 14', 'Box 12 x 10',
+    'Dell WD19S Docking Station 180W', 'Lot 12345 widgets', 'Lot 5A bracket', 'Dell 4x4 Router', 'HP 2x USB 3.0 Hub', 'Dell Dock USB x4', 'Dell 90W 4.62A 19.5V adapter pack', 'Dell Mount 4 x 4 in'].forEach(function (t) {
+    assert.equal(P8.compLot({ title: t, ownHistory: true, lot: 1 }), 1, t); assert.equal(P8.isLotComp({ title: t, ownHistory: true, lot: 1 }), false, t); });
+  // a saved lot is never lowered by the title, and a saved lot 1 never hides a multi-unit title
+  assert.equal(P8.compLot({ title: 'Dell WD19S', ownHistory: true, lot: 5 }), 5);
+  // through the engine: cached lot 1 sales with multi-unit titles are scaled, not taken as singles
+  const cache = cache8([mkSale(1, '3x Dell WD19S Docking Station', 210, { lot: 1 }), mkSale(2, 'Lot 5 Dell WD19S Docking Station', 300, { lot: 1 })]);
+  const single = own8(cache, { title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 3000 });
+  assert.equal(single.count, 0, 'no single sale: lots do not price a single');
+  const two = own8(cache, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 });
+  assert.equal(two.level, 'scaled'); assert.deepEqual(two.scaled.sizes, [5, 3]); assert.equal(two.count, 2); assert.equal(two.scaled.per_unit_low, 60); assert.equal(two.scaled.per_unit_high, 70);
+  const rows = E.ownRowsForGrounding(cache, E.buildQuery({ title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', lotSize: 2 }));
+  assert.deepEqual(rows.map(function (r) { return r.lot; }).sort(), [3, 5]);
+  assert.equal(ground8(cache, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 }).price_basis, 'unit_x_lot_scaled');
+  // queries that name a lot in a new way
+  assert.equal(E.buildQuery({ title: 'Lot 4 Dell WD19S Docking Stations', model: 'WD19S' }).lot, 4);
+  assert.equal(E.buildQuery({ title: '3x Dell WD19S Docking Station', model: 'WD19S' }).lot, 3);
+});
+test('an adapter that comes with a device is not an adapter, with or without a device word; real adapter listings still are', function () {
+  const bundled = ['Dell Latitude 5520 i5 8GB 256GB AC Adapter Included', 'Dell Latitude 5520 AC Adapter included', 'HP EliteBook 840 G5 AC Adapter Included', 'Lenovo T480 Charger Included', 'Dell Latitude 5520 Laptop 90W AC Adapter included'];
+  bundled.forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), false, t); });
+  ['Dell 90W AC Adapter Power Cord Included', 'Lot of 12 Dell LA90PM130 90W AC Adapters w/ Power Cords', 'Dell 90W AC Adapter included', 'Dell 90W AC Adapter', 'Lot of 12 Dell LA90PM130 90W AC Adapters'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), true, t); });
+  // the $25 charger sales cannot price these items
+  bundled.forEach(function (t) {
+    const model = (t.match(/Latitude 5520|EliteBook 840 G5|T480/) || [''])[0];
+    const q = E.buildQuery({ title: t, model: model });
+    assert.equal(q.powerSupply, false, t);
+    const sales = cache8([mkSale(1, '90W AC Adapter Charger for ' + (model || 'Dell Latitude 5520'), 25), mkSale(2, 'Dell AC Adapter Charger for ' + (model || 'Dell Latitude 5520') + ' laptop', 25)]);
+    assert.equal(E.ownRowsForGrounding(sales, q).length, 0, 'charger comps rejected for: ' + t);
+  });
+});

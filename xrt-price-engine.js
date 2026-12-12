@@ -320,6 +320,8 @@ function modelSales(cache, query, now) {
     var t = Date.parse(s.sold_at);
     return isFinite(t) && t >= now - (HISTORY_DAYS + 1) * DAY_MS && t <= now + DAY_MS;
   });
+  // A mixed-model lot ("1 Thunderbolt WD19TBS & 3 WD19S") is not N of this model, so it never prices a single or scales per unit.
+  all = all.filter(function (s) { return !pricing.isMixedLot(s.title); });
   var exact = all.filter(function (s) { return matchesTokens(query, s.title) && !isAccessorySale(s, query); });
   var out = exact.map(function (s) { return { s: s, bySpec: false }; });
   // "Fewer than 3 exact-model sales" counts only the sales this item can use (its condition), so exact sales of another condition cannot block the fallback.
@@ -342,9 +344,11 @@ function ownRowsForGrounding(cache, query, now) {
   return modelSales(cache, query, now).map(function (c) {
     var s = c.s;
     return { title: s.title, itemId: s.itemId, soldDate: s.sold_at, price: s.unit_price, shipping: 0, freeShipping: true, condition: '', conditionId: s.condition_id || '', ownHistory: true,
-      lot: Math.max(1, parseInt(s.lot, 10) || 1), bySpec: c.bySpec };
+      lot: saleLot(s), bySpec: c.bySpec };
   });
 }
+/** A sale's lot size: the one saved with it, or the one its title says when that is larger (older cached sales saved a multi-unit title as lot 1). */
+function saleLot(s) { return Math.max(1, parseInt(s.lot, 10) || 1, pricing.lotCount({ title: s.title })); }
 function lotLabel(n) { return n > 1 ? 'Lot of ' + n : 'single units'; }
 /**
  * Close matches first. A sale matches when its title has the model, and the condition is compatible (parts vs working are never mixed;
@@ -366,7 +370,7 @@ function findOwnSolds(cache, query, opts) {
     return chk.ok;
   });
   var target = query.lot || 1;
-  var lotOf = function (s) { return Math.max(1, parseInt(s.lot, 10) || 1); };
+  var lotOf = saleLot;
   var same = cands.filter(function (c) { return lotOf(c.s) === target; });
   var scaled = false, use = same;
   if (!same.length && target > 1) {
