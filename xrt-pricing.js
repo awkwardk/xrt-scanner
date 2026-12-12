@@ -95,6 +95,16 @@ function withinWindow(soldDate, now, windowMs){
   var end = Number(now) || Date.now();
   return t >= (end - (windowMs || WINDOW_MS)) && t <= (end + 36 * 60 * 60 * 1000);
 }
+// A sale with no condition id or text can still say "NOS", "New Old Stock", "Factory Sealed", "Sealed", "Brand New" or "New Open Box" in its title.
+// "unsealed" and "not sealed" do not count. Returns the words found (upper case), or '' when the title says nothing.
+function titleConditionHint(title){
+  var t = String(title || '');
+  // not new: "not sealed", "not factory sealed", "unsealed", "never sealed", and anything that says it was used, opened or refurbished
+  if(/\b(not|never|isn'?t|no\s+longer|was|un-?)\s*(?:\w+\s+)?(?:factory\s+)?sealed\b|\bunsealed\b|\b(used|pre-?owned|refurbished|opened|seal\s+broken|broken\s+seal)\b/i.test(t)) return '';
+  if(/\bNOS\b/.test(t)) return 'NOS';                                                  // upper case only: "Nos" is not New Old Stock
+  var m = t.match(/\b(new\s+old\s+stock|factory\s+sealed|sealed(?!\s+(?:lead|unit|beam|bearings?|enclosure|connectors?|switch|battery|batteries|cells?|relays?))|brand\s+new|new\s+open\s+box)\b/i);
+  return m ? m[1].replace(/\s+/g, ' ').toUpperCase() : '';
+}
 function compFamily(comp){
   var id = parseInt(comp && comp.conditionId, 10);
   var cond = String((comp && comp.condition) || '');
@@ -102,18 +112,25 @@ function compFamily(comp){
   var blob = (cond + ' ' + title).toLowerCase();
   if(id === 7000 || /\b(for parts|parts only|not working)\b/.test(blob)) return 'parts';
   if(id === 1000 || id === 1500 || /\bnew\b/.test(cond.toLowerCase())) return 'new';
-  if(/\bbrand new\b|\bfactory sealed\b|\bnew old stock\b/.test(title.toLowerCase()) && !cond) return 'new';
+  if(!id && !cond && titleConditionHint(title)) return 'new';
   if(id === 3000 || /\b(used|pre-?owned|refurbished)\b/.test(cond.toLowerCase())) return 'used';
   if(/\b(for parts|parts only)\b/.test(title.toLowerCase())) return 'parts';
   return 'unknown';
 }
 function isLotComp(comp){
+  if(comp && comp.ownHistory && parseInt(comp.lot, 10) > 1) return true;       // XRT's own sale: the lot size saved with it
   return /\blot of\b|\blots of\b|\bset of\s+\d+|\b\d+\s*-\s*pack\b/i.test(String(comp && comp.title || ''));
 }
 function lotCount(comp){
   var title = String(comp && comp.title || '');
   var m = title.match(/\b(?:lot|set|pack)s?\s+of\s+(\d+)/i) || title.match(/\b(\d+)\s*-\s*pack\b/i);
   return m ? (parseInt(m[1], 10) || 0) : 0;
+}
+// How many units a sold comp stands for: an own sale carries its lot size; any other comp is read from its title.
+function compLot(comp){
+  var n = parseInt(comp && comp.lot, 10);
+  if(comp && comp.ownHistory && n > 0) return n;
+  return lotCount(comp);
 }
 // Fan, cable, cover, mount, and the same kind of add-on. A dock that is
 // "for Latitude" is still the dock; "fan for WD19S" is not.
@@ -129,6 +146,29 @@ function titleMentionsModelAfterFor(title, tokens){
   }
   return false;
 }
+// The item being priced is itself an AC adapter, charger or power supply. Only the head of the title counts: what comes after "with", "w/",
+// "includes", "and", "plus" or "+" is something that comes with the item ("Thin Client w/ Power Adapter" is a thin client).
+var SUPPLY_WORD_RE = /\b(ac\s*adapters?|ac\/dc\s*adapters?|power\s*adapters?|power\s*supplies|power\s*supply|chargers?|psu)\b/i;
+function titleHead(text){
+  var t = String(text || '');
+  var cut = t.search(/\b(?:with|w\/o|includes?|included|including|incl|plus|and)\b|\bw\/|[+&,;]/i);
+  return cut > 0 ? t.slice(0, cut) : t;
+}
+function isPowerSupplyItem(text){
+  return SUPPLY_WORD_RE.test(titleHead(text));
+}
+// For an adapter listing a cord or "w/ Power Cords" is part of the product. A cord or cable sold on its own is an add-on, and so is anything
+// that is not the maker's own (replacement, compatible, aftermarket, generic, clone, universal).
+var ACCESSORY_TITLE_PS_RE = /\b(fans?|covers?|cases?|mounts?|mounting|brackets?|faceplates?|bezels?|screws?|stands?|cradles?|holsters?|skins?|sleeves?|heatsinks?|antennas?|latches?)\b/i;
+var NOT_OEM_RE = /\b(replacements?|compatible|aftermarket|generic|clones?|universal|third[- ]party)\b/i;
+function powerSupplyAccessory(title){
+  var t = String(title || '');
+  if(ACCESSORY_TITLE_PS_RE.test(t) || NOT_OEM_RE.test(t)) return true;
+  if(/\b(cords?|cables?)\s+only\b|\bonly\s+(an?\s+)?(power\s+)?(cords?|cables?)\b/i.test(t)) return true;       // "Power Cord Only", "Cable only"
+  var beforeFor = t.split(/\bfor\b/i)[0];
+  if(/\b(cords?|cables?)\b/i.test(beforeFor) && !SUPPLY_WORD_RE.test(beforeFor) && !/\b(adapters?|adaptors?)\b/i.test(beforeFor)) return true;   // "Power Cord for Dell 90W AC Adapter"
+  return false;
+}
 function powerSupplyOnly(title){
   var t = String(title || '');
   var supply = /\b(power\s*supplies|power\s*supply|power\s*adapters?|ac\s*adapters?|chargers?|psu)\b/i.test(t);
@@ -139,22 +179,28 @@ function powerSupplyOnly(title){
   if(device && !/\b(only|replacement|for)\b/i.test(t)) return false;
   return true;
 }
-function forModelAddon(title, tokens){
+function forModelAddon(title, tokens, powerSupply){
   if(!titleMentionsModelAfterFor(title, tokens)) return false;
   var low = String(title || '').toLowerCase();
   var at = low.search(/\bfor\b/);
   var before = title.slice(0, at);
-  if(ACCESSORY_TITLE_RE.test(before) || powerSupplyOnly(before)) return true;
+  if(powerSupply ? powerSupplyAccessory(before) : (ACCESSORY_TITLE_RE.test(before) || powerSupplyOnly(before))) return true;
   if(/\b(parts?|add-?ons?|accessories|modules?|boards?|pcb|kits?|trays?|cadd(?:y|ies)|feet|foot|doors?|lids?|filters?|handles?)\b/i.test(before)) return true;
   if(/\b(replacement|compatible|oem|spare|genuine)\b/i.test(before)) return true;
   return false;
 }
-function isAccessoryTitle(title, tokens){
+// opts.powerSupply: the item priced is itself an adapter / charger / power supply (see isPowerSupplyItem).
+function isAccessoryTitle(title, tokens, opts){
   var t = String(title || '');
   if(!t.trim()) return false;
+  var ps = !!(opts && opts.powerSupply);
+  if(ps){
+    if(powerSupplyAccessory(t)) return true;
+    return forModelAddon(t, tokens || [], true);
+  }
   if(ACCESSORY_TITLE_RE.test(t)) return true;
   if(powerSupplyOnly(t)) return true;
-  if(forModelAddon(t, tokens || [])) return true;
+  if(forModelAddon(t, tokens || [], false)) return true;
   return false;
 }
 function itemIsNew(opts){
@@ -199,7 +245,7 @@ function reviewActiveList(rows, bucket, opts, estimate){
     seen[key] = 1;
     var reason = '';
     if(!(total > 0)) reason = 'price';
-    else if(isAccessoryTitle(comp.title, tokens)) reason = 'accessory';
+    else if(isAccessoryTitle(comp.title, tokens, opts)) reason = 'accessory';
     else if(!activeLotOk(comp, opts)) reason = 'lot_size';
     else if(estimate > 0 && total < estimate * FAR_BELOW) reason = 'far_below';
     else if(wantsNew && bucket === 'used') reason = 'used_on_new';
@@ -221,7 +267,7 @@ function relevantSolds(solds, opts){
   var tokens = opts.identityTokens || [];
   var lotMode = opts.lotMode || (opts.isLot ? 'lot' : 'single');
   return (solds || []).filter(function(comp){
-    if(!compMatchesIdentity(comp, tokens)) return false;
+    if(!comp.bySpec && !compMatchesIdentity(comp, tokens)) return false;           // a sale matched by spec (brand + watts + volts + amps) has no model token
     if(!withinWindow(comp.soldDate, now, comp.ownHistory ? OWN_WINDOW_MS : WINDOW_MS)) return false;
     if(buyerTotal(comp) <= 0) return false;
     if(lotMode === 'any') return true;
@@ -280,7 +326,7 @@ function groundPrice(opts){
   var singlePool = relevantSolds(opts.solds, Object.assign({ lotMode: 'single' }, soldOpts));
   var lotPool = relevantSolds(opts.solds, Object.assign({ lotMode: 'lot' }, soldOpts)).filter(function(comp){
     if(!wantLot) return false;
-    var n = lotCount(comp);
+    var n = compLot(comp);
     return !n || n === lotQty;
   });
   var lotMatched = lotPool.filter(function(comp){ return usable(comp, familyWant); });
@@ -288,6 +334,19 @@ function groundPrice(opts){
   var useLot = wantLot && lotMatched.length > 0;
   var pool = useLot ? lotPool : singlePool;
   var matched = useLot ? lotMatched : singleMatched;
+  // No sale of this lot size and no single sale: lots of OTHER sizes are scaled per unit (price / their lot size).
+  var scaledRows = [];
+  if(wantLot && !useLot && !singleMatched.length){
+    relevantSolds(opts.solds, Object.assign({ lotMode: 'lot' }, soldOpts)).forEach(function(comp){
+      var n = compLot(comp);
+      if(!(n > 1) || n === lotQty || !usable(comp, familyWant)) return;
+      var perUnit = roundMoney(buyerTotal(comp) / n);
+      if(!(perUnit > 0)) return;
+      scaledRows.push(Object.assign({}, comp, { title: 'Scaled per unit from Lot of ' + n + ': ' + String(comp.title || ''), price: perUnit, shipping: 0, freeShipping: true, scaledFromLot: n }));
+    });
+    if(scaledRows.length){ pool = scaledRows; matched = scaledRows; }
+  }
+  var useScaled = scaledRows.length > 0 && matched === scaledRows;
   var working = pool.filter(function(comp){ return compFamily(comp) === 'used' || compFamily(comp) === 'unknown'; });
   var useUnits = wantLot && !useLot && (matched.length > 0 || (partsLike && working.length > 0));
   var shown = matched.map(shapeComp).sort(function(a, b){ return String(b.sold_date).localeCompare(String(a.sold_date)); }).slice(0, 8);
@@ -389,7 +448,13 @@ function groundPrice(opts){
     high = lotCap || suggested;
     low = unitLow > 0 ? roundMoney(unitLow * lotQty) : suggested;
     ceiling = high;
-    if(basis === 'sold_median'){
+    if(useScaled && basis === 'sold_median'){
+      var sizes = {}; scaledRows.forEach(function(c){ sizes[c.scaledFromLot] = 1; });
+      var sizeText = Object.keys(sizes).map(function(n){ return 'Lot of ' + n; }).join(' and ');
+      basis = 'unit_x_lot_scaled';
+      note = 'Scaled per unit: ' + scaledRows.length + ' sale' + (scaledRows.length === 1 ? '' : 's') + ' of ' + sizeText + ' ($' + dollars(unitLow) + (unitLow === unitHigh ? '' : '-$' + dollars(unitHigh)) + ' each) x ' + lotQty
+        + ', minus 10% lot discount = $' + dollars(suggested) + '. Not above the best per-unit price x ' + lotQty + ' ($' + dollars(lotCap) + ').';
+    } else if(basis === 'sold_median'){
       basis = 'unit_x_lot';
       note = 'Lot of ' + lotQty + ': no matching lot solds. Per-unit median $' + dollars(unitMid) + ' × ' + lotQty + ' = $' + dollars(unitMid * lotQty) + ', minus 10% lot discount = $' + dollars(suggested) + '. Not above the highest single sale ($' + dollars(unitHigh) + ') times ' + lotQty + '.';
     } else {
@@ -401,6 +466,13 @@ function groundPrice(opts){
     note = 'Lot of ' + lotQty + ': lot solds. ' + note;
   } else if(useLot && basis === 'parts_below_working'){
     note = 'Lot of ' + lotQty + ': lot solds. ' + note;
+  }
+  if(basis !== 'no_solds' && matched.length){
+    var fromTitle = {};
+    matched.forEach(function(c){ if(c.ownHistory && !parseInt(c.conditionId, 10) && !String(c.condition || '') && titleConditionHint(c.title)) fromTitle[titleConditionHint(c.title)] = 1; });
+    if(Object.keys(fromTitle).length) note += ' Condition from title (' + Object.keys(fromTitle).join(', ') + ').';
+    var bySpec = matched.filter(function(c){ return c.bySpec; }).length;
+    if(bySpec) note += ' ' + bySpec + ' sale' + (bySpec === 1 ? '' : 's') + ' matched by spec (brand, watts, volts, amps).';
   }
   suggested = roundMoney(suggested);
   var noSold = basis === 'no_solds';
@@ -460,6 +532,7 @@ function applyGroundedPrice(record, evidence, now){
     activeNew: (evidence && evidence.activeNew) || [],
     activeUsed: (evidence && evidence.activeUsed) || [],
     identityTokens: identityTokens(record),
+    powerSupply: isPowerSupplyItem([listing.title, listing.item_specifics && listing.item_specifics.Model].filter(Boolean).join(' ')),
     lookup: evidence && evidence.lookup,
     rawSoldCount: evidence && evidence.sold ? evidence.sold.length : 0,
     now: now || Date.now()
@@ -495,7 +568,7 @@ function applyGroundedPrice(record, evidence, now){
   listing.decline_price = roundMoney(grounded.suggested_price * 0.6);
   // Ask-capped fallbacks are not a real price. Leave price_is_fallback alone
   // so a $40 placeholder is not stored as the original AI price.
-  if(!grounded.no_sold_data && (grounded.price_basis === 'sold_median' || grounded.price_basis === 'lot_comps' || grounded.price_basis === 'unit_x_lot' || grounded.price_basis === 'parts_below_working')){
+  if(!grounded.no_sold_data && (grounded.price_basis === 'sold_median' || grounded.price_basis === 'lot_comps' || grounded.price_basis === 'unit_x_lot' || grounded.price_basis === 'unit_x_lot_scaled' || grounded.price_basis === 'parts_below_working')){
     listing.price_is_fallback = false;
   }
   return record;
@@ -669,6 +742,7 @@ function dateLabel(iso){
 function basisLine(listing){
   if(listing.price_basis === 'lot_comps') return 'Basis: lot solds (median of same-condition sales, not above the highest).';
   if(listing.price_basis === 'unit_x_lot') return 'Basis: per-unit solds × lot size, with a 10% lot discount. No matching lot solds.';
+  if(listing.price_basis === 'unit_x_lot_scaled') return 'Basis: lots of other sizes, scaled per unit × lot size, with a 10% lot discount. No sale of this lot size.';
   if(listing.price_basis === 'sold_median') return 'Basis: same-condition solds.';
   return '';
 }
@@ -752,7 +826,7 @@ module.exports = {
   roundMoney: roundMoney,
   buyerTotal: buyerTotal,
   identityTokens: identityTokens,
-  isAccessoryTitle: isAccessoryTitle,
+  isAccessoryTitle: isAccessoryTitle, isPowerSupplyItem: isPowerSupplyItem, titleConditionHint: titleConditionHint, compLot: compLot,
   modelEstimate: modelEstimate,
   askGroundedListing: askGroundedListing,
   groundPrice: groundPrice,
