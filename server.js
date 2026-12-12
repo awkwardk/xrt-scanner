@@ -1078,6 +1078,17 @@ function firstExplicitAvailableQty(text){
   });
   return best ? best.n : 0;
 }
+// Speech-to-text turns "untested" into other words. Only these obvious slips are fixed; no fact (a count, a model, pass/fail) is touched.
+var DICTATION_FIXES = [
+  [/\b(un-?trusted|un-?tended|un-?tasted|un-?tested|in-?tested|un[ -]tested|untestd|untessed)\b/gi, 'untested']
+];
+function cleanDictation(text){
+  var out = String(text == null ? '' : text);
+  DICTATION_FIXES.forEach(function(fix){
+    out = out.replace(fix[0], function(m){ return /^[A-Z]/.test(m) ? 'Untested' : 'untested'; });
+  });
+  return out;
+}
 function parseListingCounts(text){
   var out = { quantity:1, is_lot:false, lot_quantity:1, quantity_stated:false, lot_stated:false };
   var raw = expandListingNumberWords(String(text == null ? '' : text).replace(/\s+/g, ' ').trim());
@@ -1159,6 +1170,8 @@ function resolveListingCounts(notesText, model, hints){
     lotQty = hintLot;
     if(quantity === lotQty) quantity = 1;
   }
+  // One "Lot of N" listing is one purchase: eBay Quantity stays 1 unless the notes themselves state several separate lots ("3 lots of 2").
+  if(isLot && !notes.quantity_stated) quantity = 1;
   if(!(quantity > 0)) quantity = 1;
   if(!isLot) lotQty = 1;
   return { quantity: quantity, is_lot: isLot, lot_quantity: lotQty, quantity_stated: notes.quantity_stated, lot_stated: notes.lot_stated };
@@ -1721,7 +1734,7 @@ function pricingRulesHtml(rules, opts){
     ? '<script>function learn(kind,id){fetch("/api/learning/"+kind,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id})}).then(function(){location.reload();});}</script>'
     : '';
   return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Pricing rules</title></head><body style="font-family:Arial,sans-serif;max-width:760px;margin:32px auto;padding:0 16px;color:#222;">'
-    + '<p><a href="/api/listings">Back to listings</a></p>'
+    + '<p><a href="/listings2">Back to listings</a></p>'
     + '<h1>Pricing rules</h1>'
     + '<p>These are read from published listings that still have the original AI price. A sold price counts twice as much as the price at publish. A rule changes the suggested price only after ' + PRICING_RULE_MIN_SAMPLES + ' samples, or sooner when Kendall accepts a weekly suggestion. Publishing is never blocked.</p>'
     + '<p><strong>' + esc((rules.global && rules.global.plain) || '') + '</strong></p>'
@@ -6699,6 +6712,7 @@ const server = http.createServer(function(req, res) {
         dataDir: DATA_DIR, role: req.xrtRole, readSettings: readSellerSettings,
         sender: l2LiveSend, priceSender: l2LivePriceSend, updateSender: l2LiveUpdate, fetchLiveItem: l2FetchLiveItem, fetchAspects: l2FetchAspects,
         lock: lockListingSend, withLock: withListingLock, isProtected: l2Protected,
+        regenerate: function(sku, notes, cb){ var once = false; function done(out){ if(once) return; once = true; cb(out); } try { regenerateListingPipeline(String(sku), 'sonnet', notes, done); } catch(e){ done({ success:false, error:'Regeneration error' }); } },
         validateCategory: l2ValidateCategory, resolveCategory: l2ResolveCategory,
         afterHide: function(){ try { loadListings(); } catch(e){} },
         paymentPolicyId: function(){ var pol = readEbayPolicies(); return pol && pol.payment_id ? pol.payment_id : null; },
@@ -6972,6 +6986,7 @@ const server = http.createServer(function(req, res) {
         '2. Use the exact text you read to identify the brand and model.',
         '3. Use visual context only to fill in category and details that are not visible as text.',
         'Character accuracy is critical — never substitute similar-looking characters (1 vs 7, 1 vs I, 0 vs O, A vs M, etc).',
+        'Ignore any wooden board, swivel stand, turntable or lazy Susan under the item: it is a photo stand, not part of the item or its accessories.',
         'Return ONLY this JSON, no markdown:',
         '{',
         '  "item_name": "full descriptive name with brand and model",',
@@ -7257,7 +7272,7 @@ const server = http.createServer(function(req, res) {
     parseBody(req, function(err, parsed){
       try {
         if(err || !parsed){ sendJSON(res,400,{success:false, error:'Bad request'}); return; }
-        var transcript = String(parsed.transcript || parsed.voice_transcript || '').trim();
+        var transcript = cleanDictation(String(parsed.transcript || parsed.voice_transcript || '').trim());
         if(!transcript){ sendJSON(res,400,{success:false, error:'No transcript provided'}); return; }
         var chosenCondition = conditionPolicy.parseIntakeCondition(parsed.condition_id);
         if(!chosenCondition){
@@ -7632,6 +7647,7 @@ const server = http.createServer(function(req, res) {
   // Never crashes — always returns JSON. Preserves photos, weight, category, item_specifics, SKU.
   if(req.method==='POST' && /^\/api\/regenerate-listing\/\d+$/.test(req.url.split('?')[0])){
     var rgSku = req.url.split('?')[0].split('/').pop();
+    if(l2Protected(rgSku)){ sendJSON(res, 403, { success:false, error:'SKU ' + rgSku + ' is protected and is never regenerated.' }); return; }
     parseBody(req, function(rerr, rbody){
       var userNotes = (rbody && rbody.notes != null) ? String(rbody.notes) : '';
       // ADDITIVE: optional pipeline param — regenerates only that pipeline's listing and re-runs
@@ -8455,7 +8471,7 @@ const server = http.createServer(function(req, res) {
   if(req.method==='GET' && req.url.split('?')[0]==='/answer-key'){
     if(req.xrtRole !== 'admin'){
       res.writeHead(403, { 'Content-Type':'text/html; charset=utf-8' });
-      res.end('<p>Only Kendall can open the answer key.</p><p><a href="/api/listings">Back</a></p>');
+      res.end('<p>Only Kendall can open the answer key.</p><p><a href="/listings2">Back to listings</a></p>');
       return;
     }
     var keyRows = [];
@@ -10101,7 +10117,12 @@ function buildListingSystemPrompt(){
     '- If you see a specifications screen (BIOS, system info, device info, settings screen, or any display showing technical specifications) read every detail visible: processor, RAM, storage, OS, firmware version, or any other spec shown — these specs determine accurate pricing',
     '- If you see output or functionality evidence (a screen showing an image or video, a display lit up, a power indicator on, a device clearly operating) note exactly what was observed and what it confirms about the item',
     '',
+    'SELLER NOTES MAY COME FROM SPEECH-TO-TEXT:',
+    '- Fix obvious dictation slips before you write buyer text: "untrusted", "untended" and "untasted" mean "untested". Change only clear slips; never change a count, a model number, or a pass/fail fact.',
+    '- MPN: when no separate manufacturer part number is printed or found, use the model number as the MPN.',
+    '',
     'WHAT IS INCLUDED:',
+    '- A wooden board, swivel stand, turntable or lazy Susan under the items is the photo stand only. It is NEVER included hardware: do not mention it, count it, or list it as included.',
     '- Look at the first photo which shows the item with everything that is being sold laid out together',
     '- List ONLY what you can physically see in that photo',
     '- Do not assume what should be included based on what normally comes in a box',
@@ -10259,8 +10280,8 @@ function regenerateListing(sku, userNotes, callback){
   var catName = record.ebay_category_name || idItem.ebay_category_name || (record.ebay_category_id ? ('ID ' + record.ebay_category_id) : '');
   var includes = idItem.includes || vis.includes || 'See photos';
   var condNotes = idItem.condition_notes || vis.condition_notes || 'See photos';
-  var sellerNotes = [meta.test_notes, meta.notes].filter(Boolean).join(' | ') || 'None';
-  userNotes = userNotes ? String(userNotes).trim() : '';
+  var sellerNotes = cleanDictation([meta.test_notes, meta.notes].filter(Boolean).join(' | ')) || 'None';
+  userNotes = userNotes ? cleanDictation(String(userNotes).trim()) : '';
   console.log('[REGEN] SKU ' + sku + ' regenerating with notes: "' + userNotes + '"');
 
   var sysLines = [
@@ -11185,7 +11206,7 @@ function processItem(item, callback) {
 
     // Power test phrasing. Sealed / open-box items are not described as untested.
     var powerLabel;
-    var packagingNotes = [meta.notes || '', meta.test_notes || '', (idItem && idItem.sealed) ? 'sealed' : ''].join(' ');
+    var packagingNotes = cleanDictation([meta.notes || '', meta.test_notes || '', (idItem && idItem.sealed) ? 'sealed' : ''].join(' '));
     var packaging = conditionPolicy.classifyNotes(packagingNotes);
     if(meta.powerTest === 'N/A' || meta.powerTest === 'NA') {
       powerLabel = packaging.sealed ? 'Factory sealed in original packaging'
@@ -11201,8 +11222,8 @@ function processItem(item, callback) {
     var listingSystemPrompt = buildListingSystemPrompt();
 
     // CHANGE 4: structured, photo-primary user message. Detailed JSON-shaping instructions are pushed below.
-    var sellerCond = (visionData.condition_notes && String(visionData.condition_notes).trim() && visionData.condition_notes !== 'See photos') ? visionData.condition_notes : ((meta.notes && String(meta.notes).trim()) ? meta.notes : 'None provided');
-    var sellerTest = (meta.test_notes && String(meta.test_notes).trim()) ? meta.test_notes : 'None provided';
+    var sellerCond = cleanDictation((visionData.condition_notes && String(visionData.condition_notes).trim() && visionData.condition_notes !== 'See photos') ? visionData.condition_notes : ((meta.notes && String(meta.notes).trim()) ? meta.notes : 'None provided'));
+    var sellerTest = cleanDictation((meta.test_notes && String(meta.test_notes).trim()) ? meta.test_notes : 'None provided');
     var promptLines = [
       'Item identified as: '+itemName,
       'eBay Quantity: '+quantity+(isLot ? (' (one listing of a lot of '+lotQty+'; do NOT set available_quantity to '+lotQty+')') : (quantity > 1 ? ' (separately purchasable units — do NOT write "Lot of" in the title)' : ' (one unit)')),
@@ -11272,7 +11293,7 @@ function processItem(item, callback) {
     if(isPartsRepair){
       promptLines.push('This item FAILED testing but has parts/repair demand. Title MUST include "For Parts or Repair" or "As-Is". Use parts/repair pricing around $'+partsRepairPrice+'. Include a clear AS-IS banner in the description.');
     }
-    promptLines.push('Return an item_specifics object with key-value pairs for common eBay item specifics for this item type. Include: Brand, Model, MPN (model number), Type, Compatible Brand (if applicable), Features, Color, Connectivity, Form Factor, and any other specifics relevant to this item category. Use exact values eBay accepts — no vague descriptions.');
+    promptLines.push('Return an item_specifics object with key-value pairs for common eBay item specifics for this item type. Include: Brand, Model, MPN (model number; when no separate manufacturer part number is printed or found, set MPN to the same value as Model, never leave MPN blank or "Does Not Apply"), Type, Compatible Brand (if applicable), Features, Color, Connectivity, Form Factor, and any other specifics relevant to this item category. Use exact values eBay accepts — no vague descriptions.');
     promptLines.push('Populate the REQUIRED item specifics for this item\'s category (use the best-matching list below):');
     promptLines.push('- Business phones (VoIP / desk phones): Brand, Model, MPN, Type, Compatible Brand, Number of Lines, Connectivity, Color, Condition');
     promptLines.push('- Network switches / routers: Brand, Model, MPN, Type, Number of Ports, Connectivity, Transfer Rate, Compatible Brand, Form Factor');
@@ -11349,6 +11370,7 @@ function processItem(item, callback) {
       if(!listing.item_specifics.Brand && visionData.brand) listing.item_specifics.Brand = visionData.brand;
       if(!listing.item_specifics.Model && visionData.model) listing.item_specifics.Model = visionData.model;
       if(!listing.item_specifics.MPN && visionData.model) listing.item_specifics.MPN = visionData.model;
+      if(!listing.item_specifics.MPN && listing.item_specifics.Model && !/does not apply/i.test(String(listing.item_specifics.Model))) listing.item_specifics.MPN = listing.item_specifics.Model;   // no separate MPN: the model number
       listing.parts_repair = isPartsRepair || !!listing.parts_repair;
       if(isPartsRepair && partsRepairPrice > 0){
         listing.suggested_price = listing.suggested_price || partsRepairPrice;
@@ -12439,7 +12461,10 @@ function getCategoryFeatures(categoryId, token, callback){
         callback(null, {leaf: null, conditions: parsedFeatures.ids, conditionEnabled: parsedFeatures.disabled ? false : null, unknown: !parsedFeatures.ids.length});
         return;
       }
-      callback(new Error('GetCategoryFeatures Ack=' + (ack || '?')));
+      var why = (parseXmlTag(body, 'ShortMessage') || parseXmlTag(body, 'LongMessage') || '').trim();
+      var code = (parseXmlTag(body, 'ErrorCode') || '').trim();
+      console.log('[CATEGORY] ' + categoryId + ' GetCategoryFeatures HTTP ' + sc + ' Ack=' + (ack || '?') + (code ? ' error ' + code : '') + (why ? ': ' + safeCompError(why) : ''));
+      callback(new Error('GetCategoryFeatures Ack=' + (ack || '?') + (code ? ' error ' + code : '') + (why ? ' ' + safeCompError(why) : '') + ' (HTTP ' + sc + ')'));
       return;
     }
     var leaf = String(parseXmlTag(scope, 'LeafCategory') || '').toLowerCase() === 'true';
@@ -12459,7 +12484,10 @@ function getCategoryFeatures(categoryId, token, callback){
       callback(null, {leaf: leaf, conditions: ids, conditionEnabled: conditionEnabled});
       return;
     }
-    callback(new Error('GetCategoryFeatures Ack=' + (ack || '?')));
+    var why2 = (parseXmlTag(body, 'ShortMessage') || parseXmlTag(body, 'LongMessage') || '').trim();
+    var code2 = (parseXmlTag(body, 'ErrorCode') || '').trim();
+    console.log('[CATEGORY] ' + categoryId + ' GetCategoryFeatures HTTP ' + sc + ' Ack=' + (ack || '?') + (code2 ? ' error ' + code2 : '') + (why2 ? ': ' + safeCompError(why2) : ''));
+    callback(new Error('GetCategoryFeatures Ack=' + (ack || '?') + (code2 ? ' error ' + code2 : '') + (why2 ? ' ' + safeCompError(why2) : '') + ' (HTTP ' + sc + ')'));
   });
 }
 // Resolve a numeric LEAF eBay category ID from an item title via the Taxonomy API's
@@ -12596,27 +12624,68 @@ function rememberUnsupportedOfferCategory(cat){
   } catch(e){ console.log('[LISTINGS2] could not save the unsupported category: ' + e.message); }
 }
 // ── /listings2 category: check a typed category number, resolve one for a new draft, and the automatic check when a draft is created.
-// A typed category must be a real LEAF (GetCategoryFeatures, Trading API); its name comes from the Taxonomy API's getCategorySubtree.
+// A typed category must be a real LEAF. The Taxonomy API decides it: getCategorySubtree returns leafCategoryTreeNode:true only for a leaf
+// (eBay's Taxonomy spec; a 404 means eBay has no such category). GetCategoryFeatures (Trading API) is only the fallback when the Taxonomy
+// call itself cannot be answered, and every failure of either call is logged with its HTTP status and eBay's own error text.
+function l2CategorySubtree(id, token, callback){
+  var chunks = [], size = 0, done = false;
+  function finish(err, out){ if(done) return; done = true; callback(err, out); }
+  var req = https.request({ hostname: EBAY_BASE.replace('https://', ''), method: 'GET',
+    path: '/commerce/taxonomy/v1/category_tree/0/get_category_subtree?category_id=' + encodeURIComponent(id),
+    headers: { 'Authorization': 'Bearer ' + token, 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US', 'Accept': 'application/json' } }, function(resp){
+    resp.on('data', function(c){
+      size += c.length;
+      // A category with sub-categories can come back very large. Past this size it plainly has children, so it is not a leaf.
+      if(size > 600000 && resp.statusCode === 200){ finish(null, { status: 200, leaf: false, name: '', big: true }); try { req.destroy(); } catch(e){} return; }
+      chunks.push(c);
+    });
+    resp.on('end', function(){
+      if(done) return;
+      var text = Buffer.concat(chunks).toString('utf8');
+      var j = null; try { j = JSON.parse(text); } catch(e){ j = null; }
+      if(resp.statusCode !== 200){
+        var msg = (j && j.errors && j.errors[0] && (j.errors[0].longMessage || j.errors[0].message)) || text.slice(0, 160);
+        console.log('[CATEGORY] ' + id + ' getCategorySubtree HTTP ' + resp.statusCode + ': ' + safeCompError(msg));
+        finish(null, { status: resp.statusCode, error: safeCompError(msg) });
+        return;
+      }
+      var node = j && j.categorySubtreeNode;
+      var cat = node && node.category;
+      if(!cat || String(cat.categoryId) !== String(id)){
+        console.log('[CATEGORY] ' + id + ' getCategorySubtree HTTP 200 but no matching category node');
+        finish(null, { status: 200, error: 'eBay returned no category node' });
+        return;
+      }
+      // leafCategoryTreeNode is only present (true) on a leaf; a node with children never has it.
+      finish(null, { status: 200, leaf: node.leafCategoryTreeNode === true && !(node.childCategoryTreeNodes && node.childCategoryTreeNodes.length), name: cat.categoryName || '' });
+    });
+  });
+  req.setTimeout(15000, function(){ console.log('[CATEGORY] ' + id + ' getCategorySubtree timed out'); try { req.destroy(new Error('timed out')); } catch(e){} });
+  req.on('error', function(e){ console.log('[CATEGORY] ' + id + ' getCategorySubtree failed: ' + safeCompError(e.message)); finish(null, { status: 0, error: safeCompError(e.message) }); });
+  req.end();
+}
 function l2ValidateCategory(id, callback){
   getEbayToken(function(tErr, token){
     if(tErr || !token){ callback(tErr || new Error('eBay is not connected')); return; }
-    l2TradingGate({ aggregate: 1 }, function(gErr){
-      if(gErr){ callback(gErr); return; }
-      getCategoryFeatures(id, token, function(fErr, feat){
-        if(fErr){ callback(new Error('eBay did not accept category ' + id + ': ' + fErr.message)); return; }
-        if(!feat || feat.leaf !== true){ callback(new Error('Category ' + id + ' is not a final category on eBay. Pick one with no sub-categories.')); return; }
-        var req = https.request({ hostname: EBAY_BASE.replace('https://', ''), method: 'GET',
-          path: '/commerce/taxonomy/v1/category_tree/0/get_category_subtree?category_id=' + encodeURIComponent(id),
-          headers: { 'Authorization': 'Bearer ' + token, 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US', 'Accept': 'application/json' } }, function(resp){
-          var d = ''; resp.on('data', function(c){ d += c; });
-          resp.on('end', function(){
-            var j = null; try { j = JSON.parse(d); } catch(e){ j = null; }
-            var node = j && j.categorySubtreeNode && j.categorySubtreeNode.category;
-            callback(null, { id: String(id), name: (node && node.categoryName) || '' });
-          });
+    l2CategorySubtree(id, token, function(_e, sub){
+      if(sub && sub.status === 200 && !sub.error){
+        if(!sub.leaf){ callback(new Error('Category ' + id + ' is not a final category on eBay. Pick one with no sub-categories.')); return; }
+        callback(null, { id: String(id), name: sub.name || '' });
+        return;
+      }
+      if(sub && (sub.status === 404 || sub.status === 400)){ callback(new Error('eBay does not have a category numbered ' + id + '.')); return; }
+      // The Taxonomy call could not be answered (eBay error or no connection). Ask the Trading API instead, and log why it fails too.
+      l2TradingGate({ aggregate: 1 }, function(gErr){
+        if(gErr){ callback(gErr); return; }
+        getCategoryFeatures(id, token, function(fErr, feat){
+          if(fErr){
+            console.log('[CATEGORY] ' + id + ' GetCategoryFeatures failed after the Taxonomy call (HTTP ' + (sub ? sub.status : '?') + (sub && sub.error ? ': ' + sub.error : '') + '): ' + fErr.message);
+            callback(new Error('Could not check category ' + id + ' with eBay right now (' + fErr.message + '). Try again in a minute.'));
+            return;
+          }
+          if(!feat || feat.leaf !== true){ callback(new Error('Category ' + id + ' is not a final category on eBay. Pick one with no sub-categories.')); return; }
+          callback(null, { id: String(id), name: '' });
         });
-        req.on('error', function(){ callback(null, { id: String(id), name: '' }); });
-        req.end();
       });
     });
   });

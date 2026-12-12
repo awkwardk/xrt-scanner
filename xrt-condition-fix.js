@@ -730,7 +730,7 @@ function pageHtml(preview){
   return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
     + '<title>Fix sealed listings</title></head><body style="margin:0;background:#f4f4f4;color:#222;font-family:Arial,sans-serif;">'
     + '<div style="max-width:720px;margin:0 auto;padding:12px;">'
-    + '<p style="margin:0 0 8px;"><a href="/api/listings">Back to listings</a></p>'
+    + '<p style="margin:0 0 8px;"><a href="/listings2">Back to listings</a></p>'
     + '<h1 style="font-size:24px;margin:0 0 8px;">Fix sealed listings</h1>'
     + '<p style="margin:0 0 12px;">' + ready + ' ready to send. ' + ((preview.skipped || 0)) + ' will be left alone. Price, quantity, photos, shipping, and offers are not changed. Sold or ended listings are skipped.</p>'
     + '<div style="position:sticky;top:0;background:#f4f4f4;padding:8px 0 12px;z-index:2;">'

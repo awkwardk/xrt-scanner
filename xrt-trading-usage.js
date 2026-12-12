@@ -102,11 +102,15 @@ function limitFromXml(xml, now){
   if(!text) return null;
   var codes = xmlTexts(text, 'ErrorCode');
   var msg = xmlTexts(text, 'ShortMessage').concat(xmlTexts(text, 'LongMessage')).join(' ');
+  // Only a real daily usage limit halts the app: error 518 ("Call usage limit has been reached"), or an explicit usage-limit message.
+  // eBay's 21919xxx codes are listing validation errors (21919303 = a required item specific is missing); they never mean a limit,
+  // and neither does any other 21xxxxxx listing-validation code, even if its text happens to say "limit".
   var hit = '';
   for(var i = 0; i < codes.length; i++){
-    if(codes[i] === '518' || /^219193\d\d$/.test(codes[i])){ hit = codes[i]; break; }
+    if(codes[i] === '518'){ hit = '518'; break; }
   }
-  if(!hit && /usage limit|call limit has been reached/i.test(msg)) hit = codes[0] || '518';
+  var validation = codes.some(function(c){ return /^21\d{6}$/.test(c); });
+  if(!hit && !validation && /usage limit|call limit has been reached/i.test(msg)) hit = codes[0] || '518';
   if(!hit) return null;
   var when = nextPacificMidnight(now || Date.now());
   return UsageLimitError(hit, when.toISOString());

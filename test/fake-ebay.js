@@ -124,8 +124,14 @@ function reply(opts, body) {
   if (p.indexOf('/commerce/taxonomy/v1/category_tree/0/get_category_subtree') === 0) {
     const cid = decodeURIComponent((p.split('category_id=')[1] || '')).split('&')[0];
     const names = c.categories || {};
+    // control.subtree_fail: an HTTP status for every subtree call (the Taxonomy call is down). control.non_leaf: categories that have children.
+    if (c.subtree_fail) return { status: c.subtree_fail, headers: {}, body: JSON.stringify({ errors: [{ errorId: 62000, message: 'Taxonomy is unavailable' }] }) };
     if (!names[cid]) return { status: 404, headers: {}, body: JSON.stringify({ errors: [{ message: 'Category not found' }] }) };
-    return { status: 200, headers: {}, body: JSON.stringify({ categorySubtreeNode: { category: { categoryId: cid, categoryName: names[cid] } } }) };
+    const hasKids = c.non_leaf && c.non_leaf.indexOf(cid) >= 0;
+    const node = { category: { categoryId: cid, categoryName: names[cid] }, categoryTreeNodeLevel: 3 };
+    if (hasKids) node.childCategoryTreeNodes = [{ category: { categoryId: cid + '1', categoryName: names[cid] + ' child' }, categoryTreeNodeLevel: 4, leafCategoryTreeNode: true }];
+    else node.leafCategoryTreeNode = true;      // eBay returns this field only when it is true
+    return { status: 200, headers: {}, body: JSON.stringify({ categorySubtreeNode: node, categoryTreeId: '0' }) };
   }
   if (p.indexOf('/commerce/taxonomy/v1/') === 0) {
     const items = c.aspects || [];
@@ -169,6 +175,7 @@ function reply(opts, body) {
     if (call === 'GetCategoryFeatures') {
       const cid = tagOf(text, 'CategoryID');
       const names = c.categories || {};
+      if (c.features_fail) return { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '10007', short: 'Internal error to application.', long: 'The call could not be completed.' })) };   // control.features_fail: GetCategoryFeatures refuses
       if (!names[cid]) return { status: 200, headers: {}, body: xmlResp('Failure', errXml({ code: '87', short: 'Invalid category.', long: 'The category is not valid.' })) };
       const leaf = c.non_leaf && c.non_leaf.indexOf(cid) >= 0 ? 'false' : 'true';
       return { status: 200, headers: {}, body: xmlResp('Success', '<Category><CategoryID>' + cid + '</CategoryID><LeafCategory>' + leaf + '</LeafCategory><ConditionValues><Condition><ID>1000</ID></Condition><Condition><ID>1500</ID></Condition><Condition><ID>3000</ID></Condition><Condition><ID>7000</ID></Condition></ConditionValues></Category>') };

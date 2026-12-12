@@ -384,7 +384,7 @@ function pageHtml() {
     + '.wrap{overflow-x:auto;background:#fff;border-radius:8px;margin:8px 0}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:8px;border-bottom:1px solid #ddd;text-align:left}th{background:#eceff1}'
     + '.card{background:#fff;border-radius:8px;padding:10px 12px;margin:8px 0}.card h4{margin:0 0 6px}.card p{margin:4px 0;font-size:14px}.note{color:#666;font-size:13px}.empty{background:#fff;border-radius:8px;padding:14px;color:#555}'
     + 'input,select{padding:10px;font-size:15px;margin:0 8px 8px 0}</style></head><body><div class="page">'
-    + '<p style="margin:0 0 10px;"><a href="/settings">Back to Settings</a> &middot; <a href="/api/listings">Listings</a></p><h1>Sales Intel</h1>'
+    + '<p style="margin:0 0 10px;"><a href="/settings">Back to Settings</a> &middot; <a href="/listings2">Back to listings</a></p><h1>Sales Intel</h1>'
     + '<p class="note">Read only. Built from XRT\'s own saved sales and listings. Times are Pacific.</p>'
     + '<div class="tabs"><button class="tab on" id="t1" type="button">Categories</button><button class="tab" id="t2" type="button">Repeat items</button>'
     + '<button class="tab" id="t3" type="button">Repeat buyers</button><button class="tab" id="t4" type="button">Price vs speed</button></div>'

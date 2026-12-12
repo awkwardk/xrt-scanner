@@ -1278,7 +1278,7 @@ function pageShell(title, role, inner){
   return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'
     + htmlEscape(title) + '</title></head><body style="font-family:Arial,sans-serif;margin:0;background:#f4f4f4;color:#222;">'
     + '<div style="max-width:980px;margin:0 auto;padding:16px;">'
-    + '<p style="margin:0 0 10px;"><a href="/api/listings">Back to listings</a></p>'
+    + '<p style="margin:0 0 10px;"><a href="/listings2">Back to listings</a></p>'
     + toolsNav(role) + inner + '</div></body></html>';
 }
 function noteBox(text){

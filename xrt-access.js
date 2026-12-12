@@ -500,7 +500,7 @@ function answerKeyPageHtml(report){
     return '<li>SKU ' + esc(row.sku) + ' ' + esc(row.grade) + ' ' + esc(row.category) + ': AI $' + esc(row.ai_price) + ', kept $' + esc(row.final_price) + ' (' + esc(row.delta_pct) + '%)</li>';
   }).join('');
   return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Answer key</title></head><body style="font-family:Arial,sans-serif;max-width:760px;margin:32px auto;padding:0 16px;color:#222;">'
-    + '<p><a href="/api/listings">Back to listings</a></p><h1>Answer key</h1>'
+    + '<p><a href="/listings2">Back to listings</a></p><h1>Answer key</h1>'
     + '<p>' + report.count + ' saved answers. Where earlier examples existed, the grader was already close ' + (report.rate == null ? 'not yet' : report.rate + '% of the time') + ' (' + report.hits + ' of ' + report.judged + ').</p>'
     + '<h2>Is the AI getting closer?</h2><ul>' + (months || '<li>Not enough history yet.</li>') + '</ul>'
     + '<h2>Recent misses</h2><ul>' + (misses || '<li>None yet.</li>') + '</ul></body></html>';

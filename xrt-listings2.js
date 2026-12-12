@@ -498,6 +498,12 @@ function fillSpecificsFromFacts(record) {
       var inTitle = a.values.filter(function (v) { return v && new RegExp('(^|[^a-z0-9])' + String(v).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(title); });
       if (inTitle.length === 1) { val = inTitle[0]; from = 'title'; }
     }
+    // No separate manufacturer part number found: the model number is the MPN (never a blank, so MPN alone does not hold a card back).
+    if (!val && key === 'mpn') {
+      var modelKey = Object.keys(spec).filter(function (k) { return k.toLowerCase() === 'model'; })[0];
+      var modelVal = (modelKey && hasValue(spec, modelKey) ? String(spec[modelKey]) : '') || String(ident.model || '');
+      if (real(modelVal)) { val = modelVal.trim(); from = 'model number'; }
+    }
     if (!val || PLACEHOLDER_RE.test(val)) return;
     if (a.values && a.values.length) {
       var m = a.values.filter(function (v) { return String(v).toLowerCase() === val.toLowerCase(); })[0];
@@ -676,6 +682,22 @@ function siblingsFor(record, ctx) {
  * is only a reason. A weight guess alone does not flag a count that the note and the description agree on,
  * unless it is far off.
  */
+// Docks, chargers and power supplies in the lot (not "cable", "kit" or "accessories": those words are in almost every description).
+// A mention that is denied ("no charger", "without power supply") does not count.
+var KIT_WORDS = /\b(dock(ing)?(\s+station)?s?|chargers?|power\s+suppl(y|ies)|power\s+adapters?|ac\s+adapters?|dc\s+adapters?)\b/ig;
+function hasKit(text) {
+  var t = String(text || ''), m;
+  KIT_WORDS.lastIndex = 0;
+  while ((m = KIT_WORDS.exec(t))) {
+    var before = t.slice(Math.max(0, m.index - 14), m.index).toLowerCase();
+    if (!/\b(no|without|not|missing|lacks?|w\/o)\s+(an?\s+|the\s+|any\s+)?(\w+\s+)?$/.test(before)) return true;
+  }
+  return false;
+}
+function kitText(record) {
+  var l = (record && record.listing) || {}, m = (record && record.meta) || {};
+  return [l.title, l.description_html, l.condition_box, m.notes, m.voice_transcript, l.notes].filter(Boolean).join(' ');
+}
 function countMismatch(record, trustedSibs) {
   var raw = null;
   try { raw = cond.lotCountMismatch(record, trustedSibs || []); } catch (e) { raw = null; }
@@ -686,6 +708,8 @@ function countMismatch(record, trustedSibs) {
     if (Math.abs(raw.weight - raw.note) / raw.note <= 0.35) return null;
   }
   raw.blocking = raw.note > 0 && raw.described > 0 && raw.note !== raw.described;
+  // A weight-only guess means little when the lot includes docks, chargers or power supplies: their weight is not the weight of N units.
+  if (!raw.blocking && hasKit(kitText(record))) return null;
   return raw;
 }
 /** Same fingerprint the old audit used. An audit of an older version of the listing is not shown. */
@@ -796,9 +820,15 @@ function attentionReasons(record, ctx) {
 // approval, and they do not stop Kendall approving it (he sees the reason on the card and decides).
 var PRICE_CODES = ['price_estimate', 'audit', 'sold_check', 'lot_price'];
 function nonPriceReasons(reasons) { return reasons.filter(function (r) { return PRICE_CODES.indexOf(r.code) < 0; }); }
+function blockingReasons(reasons) { return (reasons || []).filter(function (r) { return r.blocking; }); }
+// Reasons nobody can wave through: a rule's pending text change has to be answered first.
+var MUST_RESOLVE = ['pending_change'];
+function mustResolve(reasons) { return (reasons || []).filter(function (r) { return MUST_RESOLVE.indexOf(r.code) >= 0; }); }
 function effectiveStatus(record, reasons) {
   if (record.ebay_item_id) return STATUS.LISTED;
   var st = record.l2 && record.l2.stage;
+  // Kendall approved it and nothing blocks listing: the amber warnings he saw are accepted, so the card is Ready.
+  if (st === STAGES.APPROVED && !blockingReasons(reasons).length && !mustResolve(reasons).length) return STATUS.READY;
   if (nonPriceReasons(reasons).length) return STATUS.ATTENTION;
   if (st === STAGES.RFK) return STATUS.RFK;
   if (st === STAGES.APPROVED) return STATUS.READY;
@@ -916,6 +946,8 @@ function reviewRecord(record, ctx) {
     },
     status: status, status_label: STATUS_LABEL[status], stage: l2.stage || null,
     can_send_for_approval: !record.ebay_item_id && nonPriceReasons(reasons).length === 0 && l2.stage !== STAGES.RFK,
+    can_approve: status === STATUS.ATTENTION && !record.ebay_item_id && l2.stage !== STAGES.APPROVED && blockingReasons(reasons).length === 0 && mustResolve(reasons).length === 0,
+    can_regenerate: !record.ebay_item_id,
     attention: reasons,
     approval: { stage: l2.stage || null, sent_by: l2.sent_by || null, sent_at: l2.sent_at || null, approved_by: l2.approved_by || null, approved_at: l2.approved_at || null,
       sent_back: l2.sent_back || null },
@@ -1469,6 +1501,53 @@ function applyEdit(record, field, value, role, ctx) {
 
 // ───────────────────────── actions: Reese flow, publish ─────────────────────────
 
+/**
+ * Append photos to a draft (the /listings2 Add Photo). Each image must be a real JPEG (the page re-encodes every upload to JPEG) under 8 MB;
+ * at most 12 at a time and 40 photo files per listing. Same naming as the old page: photo_N.jpg, never the scale photo's slot.
+ * Changes the draft's files and its outputPhotos list only. Never calls eBay. The caller saves the record.
+ */
+var MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+function addPhotoFiles(dataDir, record, images) {
+  var raws = Array.isArray(images) ? images : (images ? [images] : []);
+  if (!raws.length) return { ok: false, status: 400, error: 'No photo was sent.' };
+  if (raws.length > 12) return { ok: false, status: 400, error: 'Add up to 12 photos at a time.' };
+  var bufs = [];
+  for (var i = 0; i < raws.length; i++) {
+    var raw = String(raws[i] == null ? '' : raws[i]);
+    var comma = raw.indexOf(',');
+    var b64 = comma >= 0 ? raw.slice(comma + 1) : raw;
+    var buf = null;
+    try { buf = Buffer.from(b64, 'base64'); } catch (e) { buf = null; }
+    if (!buf || buf.length < 100) return { ok: false, status: 400, error: 'Photo ' + (i + 1) + ' could not be read.' };
+    if (buf.length > MAX_PHOTO_BYTES) return { ok: false, status: 413, error: 'Photo ' + (i + 1) + ' is too big (8 MB is the most).' };
+    if (!(buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF)) return { ok: false, status: 400, error: 'Photo ' + (i + 1) + ' is not a JPEG picture.' };
+    bufs.push(buf);
+  }
+  var dir = path.join(dataDir, 'items', String(record.sku));
+  if (!fs.existsSync(dir)) return { ok: false, status: 404, error: 'This listing has no photo folder.' };
+  var weightIdx = parseInt(record.weightPhotoIndex || (record.meta && record.meta.weightPhotoIndex) || 0, 10) || 0;
+  var weightStem = weightIdx ? ('photo_' + weightIdx) : '';
+  if (!Array.isArray(record.outputPhotos)) record.outputPhotos = [];
+  var stems = [], written = [];
+  for (var b = 0; b < bufs.length; b++) {
+    var n = 1, stem = '';
+    while (n < 40) {
+      stem = 'photo_' + n;
+      if (stem !== weightStem && !fs.existsSync(path.join(dir, stem + '.jpg')) && stems.indexOf(stem) < 0 && record.outputPhotos.map(function (x) { return String(x).replace(/\.jpg$/i, ''); }).indexOf(stem) < 0) break;
+      n++;
+    }
+    if (n >= 40) break;
+    try { fs.writeFileSync(path.join(dir, stem + '.jpg'), bufs[b]); } catch (e2) { continue; }
+    written.push(stem); stems.push(stem);
+  }
+  if (!stems.length) return { ok: false, status: 500, error: 'The photos could not be saved.' };
+  stems.forEach(function (st) { if (record.outputPhotos.map(function (x) { return String(x).replace(/\.jpg$/i, ''); }).indexOf(st) < 0) record.outputPhotos.push(st); });
+  record.photoCount = record.outputPhotos.length;
+  record.meta = record.meta || {};
+  record.meta.photoCount = record.outputPhotos.length;
+  return { ok: true, stems: stems };
+}
+
 function applyAction(record, action, body, role, ctx) {
   record.l2 = record.l2 || {};
   var now = new Date().toISOString();
@@ -1484,10 +1563,21 @@ function applyAction(record, action, body, role, ctx) {
   }
   if (action === 'approve') {
     if (role !== 'admin') return { ok: false, status: 403, error: 'Only Kendall can approve.' };
-    if (record.l2.stage !== STAGES.RFK) return { ok: false, status: 409, error: 'This item has not been sent for approval.' };
-    if (nonPriceReasons(rv.attention).length) return { ok: false, status: 409, error: 'This item needs attention first.' };
-    record.l2.stage = STAGES.APPROVED; record.l2.approved_by = 'Kendall'; record.l2.approved_at = now; delete record.l2.reopened;
-    record.l2.history = (record.l2.history || []).concat([{ at: now, field: 'stage', from: 'ready for Kendall', to: 'ready', by: 'Kendall' }]);
+    if (record.ebay_item_id) return { ok: false, status: 409, error: 'This item is already listed.' };
+    if (record.l2.stage === STAGES.APPROVED) return { ok: false, status: 409, error: 'This item is already approved.' };
+    var hard = blockingReasons(rv.attention);
+    if (hard.length) return { ok: false, status: 409, error: 'Fix this first: ' + hard.map(function (b) { return b.text; }).join(' ') };
+    if (mustResolve(rv.attention).length) return { ok: false, status: 409, error: 'Answer the rule change on this card first (use it or keep yours).' };
+    var fromStage = record.l2.stage === STAGES.RFK ? 'ready for Kendall' : 'needs attention';
+    var accepted = rv.attention.filter(function (r) { return !r.blocking; });
+    // Approving straight from Needs attention accepts the amber warnings, so it asks first (the page shows the list and a Yes / Cancel).
+    var needAsk = record.l2.stage === STAGES.RFK ? nonPriceReasons(accepted).length > 0 : accepted.length > 0;      // a card Reese sent only ever carries price notes silently
+    if (needAsk && !(body && body.confirmed === true)) {
+      return { ok: false, status: 409, needs_confirm: true, warnings: accepted.map(function (r) { return r.text; }), error: 'Approve with these warnings?' };
+    }
+    record.l2.stage = STAGES.APPROVED; record.l2.approved_by = 'Kendall'; record.l2.approved_at = now; delete record.l2.reopened; delete record.l2.sent_back;
+    record.l2.approved_warnings = accepted.map(function (r) { return r.code; });
+    record.l2.history = (record.l2.history || []).concat([{ at: now, field: 'stage', from: fromStage, to: 'ready' + (accepted.length ? ' (warnings accepted: ' + accepted.map(function (r) { return r.code; }).join(', ') + ')' : ''), by: 'Kendall' }]);
     return { ok: true };
   }
   if (action === 'send_back') {
@@ -1539,7 +1629,8 @@ function canList(record, role, l2settings, ctx) {
   if (blocks.length) return { ok: false, error: 'Cannot list yet: ' + blocks.map(function (b) { return b.text; }).join(' '), blocks: blocks };
   if (role === 'admin') return { ok: true };
   if (l2settings.reese_can_list) {
-    if (rv.status === STATUS.READY && !rv.attention.length) return { ok: true };
+    // Ready means clean, or approved by Kendall with the warnings he saw (no hard blocker, checked above). Both may be listed by Reese.
+    if (rv.status === STATUS.READY) return { ok: true };
     return { ok: false, error: 'Fix the items under Needs attention first.' };
   }
   return { ok: false, error: "Waiting for Kendall's approval." };
@@ -1645,9 +1736,9 @@ function archivePhotoFile(dataDir, sku, stem) {
 
 // ───────────────────────── HTTP ─────────────────────────
 
-function readBody(req, cb) {
-  var chunks = [];
-  req.on('data', function (c) { chunks.push(c); if (Buffer.concat(chunks).length > 2e6) { req.destroy(); } });
+function readBody(req, cb, limit) {
+  var chunks = [], size = 0, max = limit || 2e6;
+  req.on('data', function (c) { chunks.push(c); size += c.length; if (size > max) { req.destroy(); } });
   req.on('end', function () {
     try { cb(null, chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (e) { cb(e); }
   });
@@ -1970,7 +2061,7 @@ function handleRequest(req, res, ctx) {
     });
     return true;
   }
-  if (req.method === 'POST' && (m = u.match(/^\/api\/listings2\/([0-9A-Za-z_-]+)\/(edit|action|preview|publish)$/))) {
+  if (req.method === 'POST' && (m = u.match(/^\/api\/listings2\/([0-9A-Za-z_-]+)\/(edit|action|preview|publish|regenerate|photos)$/))) {
     var sku = m[1], kind = m[2];
     readBody(req, function (err, body) {
       if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
@@ -1992,6 +2083,34 @@ function handleRequest(req, res, ctx) {
         if (record.ebay_item_id && role !== 'admin') { send(res, 403, { success: false, error: 'This item is listed on eBay. Only Kendall changes a listed item.' }); return; }
         // The same protected-SKU check Update on eBay uses (ctx.isProtected is the server's l2Protected). Nothing is changed.
         if (typeof ctx.isProtected === 'function' && ctx.isProtected(sku)) { send(res, 403, { success: false, error: 'SKU ' + sku + ' is protected and is never changed from this page.' }); return; }
+        if (kind === 'regenerate') {
+          // Rewrites the title, condition text, description and price estimate from the photos and notes (+ the optional fix note).
+          // Photos, weight, box, category, specifics and the SKU stay. The draft is sent back to Needs attention. eBay is never called.
+          if (typeof ctx.regenerate !== 'function') { send(res, 503, { success: false, error: 'Regenerate is not connected.' }); return; }
+          var fixNote = String(body.notes == null ? '' : body.notes).slice(0, 1000);
+          var answered = false;
+          ctx.regenerate(sku, fixNote, function (out) {
+            if (answered) return; answered = true;
+            if (!out || out.success === false) { send(res, 502, { success: false, error: String((out && out.error) || 'Could not regenerate this listing.') }); return; }
+            var fresh = readRecord(dataDir, sku);
+            if (!fresh) { send(res, 404, { success: false, error: 'Listing not found for SKU ' + sku }); return; }
+            fresh.l2 = fresh.l2 || {};
+            fresh.l2.history = (fresh.l2.history || []).concat([{ at: new Date().toISOString(), field: 'regenerated', from: '', to: fixNote ? 'with note: ' + fixNote.slice(0, 120) : 'no note', by: who(role) }]);
+            reopen(fresh, role);
+            writeRecord(dataDir, fresh);
+            send(res, 200, { success: true, review: reviewRecord(fresh, ctxNow) });
+          });
+          return;
+        }
+        if (kind === 'photos') {
+          var added = addPhotoFiles(dataDir, record, body.images);
+          if (!added.ok) { send(res, added.status || 400, { success: false, error: added.error }); return; }
+          reopen(record, role);
+          record.l2.history = (record.l2.history || []).concat([{ at: new Date().toISOString(), field: 'photos', from: '', to: 'added ' + added.stems.length + ' (' + added.stems.join(', ') + ')', by: who(role) }]);
+          writeRecord(dataDir, record);
+          send(res, 200, { success: true, added: added.stems, photo_count: record.outputPhotos.length, review: reviewRecord(record, ctxNow) });
+          return;
+        }
         if (kind === 'edit') {
           var fields = body.fields && typeof body.fields === 'object' ? body.fields : (body.field ? (function () { var o = {}; o[body.field] = body.value; return o; })() : null);
           if (!fields) { send(res, 400, { success: false, error: 'Nothing to change.' }); return; }
@@ -2018,11 +2137,11 @@ function handleRequest(req, res, ctx) {
           send(res, 409, { success: false, needs_confirm: true, error: 'This item is listed. Confirm the change first. It only changes the app, not eBay, until you tap Update on eBay.' }); return;
         }
         result = applyAction(record, body.action, body, role, ctxNow);
-        if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error }); return; }
+        if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error, needs_confirm: result.needs_confirm || undefined, warnings: result.warnings || undefined }); return; }
         writeRecord(dataDir, record);
         send(res, 200, { success: true, review: reviewRecord(record, ctxNow) });
       });
-    });
+    }, kind === 'photos' ? 48e6 : undefined);
     return true;
   }
   return false;
@@ -2037,7 +2156,7 @@ module.exports = {
   lintDescription: lintDescription, includedLists: includedLists, specificsReport: specificsReport, specificsForPayload: specificsForPayload,
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,
   buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml, revisePriceXml: revisePriceXml, withOfferLeftOff: withOfferLeftOff,
-  applyEdit: applyEdit, applyAction: applyAction, proposeChange: proposeChange, canList: canList, publish: publish,
+  applyEdit: applyEdit, applyAction: applyAction, addPhotoFiles: addPhotoFiles, blockingReasons: blockingReasons, proposeChange: proposeChange, canList: canList, publish: publish,
   readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings, writeFileAtomic: writeFileAtomic,
   autoCheckDraft: autoCheckDraft, setCategory: setCategory, readErrors: readErrors, archivePhotoFile: archivePhotoFile, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
 };
