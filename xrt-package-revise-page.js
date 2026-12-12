@@ -32,7 +32,7 @@ function html(cfg){
     + '.bar{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:2px solid #1565c0;padding:10px 12px;z-index:5}'
     + '.bar .in{max-width:720px;margin:0 auto}.bar .two{display:flex;gap:8px}.bar .two>*{flex:1;min-width:0}'
     + '</style></head><body><div class="wrap">'
-    + '<p style="margin:0 0 8px"><a href="/settings">Back to settings</a> &middot; <a href="/api/listings">Listings</a></p>'
+    + '<p style="margin:0 0 8px"><a href="/settings">Back to settings</a> &middot; <a href="/listings2">Back to listings</a></p>'
     + '<h1>Revise package</h1>'
     + '<p class="muted" style="margin:0 0 12px">Changes only the package weight, box dimensions, and shipping policy of live listings. Title, price, photos, condition, and quantity are never sent. Nothing goes to eBay until you check listings and confirm. 3099-B1 and 3100-B1 are blocked. A light item stays off Heavy Calculated.</p>'
     + '<div class="card"><h2>1. Preview</h2>'

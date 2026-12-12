@@ -35,7 +35,7 @@ function html(cfg){
     + '.bar .in{max-width:720px;margin:0 auto}.bar .two{display:flex;gap:8px}.bar .two>*{flex:1;min-width:0}'
     + '.mini{display:inline-block;width:auto;min-height:36px;padding:0 12px;font-size:14px;margin:6px 6px 0 0}'
     + '</style></head><body><div class="wrap">'
-    + '<p style="margin:0 0 8px"><a href="/settings">Back to settings</a> &middot; <a href="/api/listings">Listings</a></p>'
+    + '<p style="margin:0 0 8px"><a href="/settings">Back to settings</a> &middot; <a href="/listings2">Back to listings</a></p>'
     + '<h1>Revise listing text</h1>'
     + '<p class="muted" style="margin:0 0 12px">Changes only the title, condition description, and description of live listings. Price, photos, condition, shipping, and quantity are never sent. Nothing goes to eBay until you check listings and confirm. 3099-B1 and 3100-B1 are blocked.</p>'
     + '<div class="card"><h2>1. Preview</h2>'

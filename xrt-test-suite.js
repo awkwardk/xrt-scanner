@@ -3826,8 +3826,19 @@ section('EBAY DAILY LIMIT');
   var summer = usage.nextPacificMidnight('2026-07-03T18:00:00.000Z');
   test('reset time is the next Pacific midnight', noon.toISOString() === '2026-12-04T08:00:00.000Z' && almost.toISOString() === '2026-12-04T08:00:00.000Z' && exactly.toISOString() === '2026-12-05T08:00:00.000Z' && summer.toISOString() === '2026-07-04T07:00:00.000Z' && usage.pacificDay(noon) === '2026-12-04');
   var limit518 = usage.limitFromXml('<GetItemResponse><Ack>Failure</Ack><Errors><ShortMessage>Call usage limit has been reached.</ShortMessage><ErrorCode>518</ErrorCode></Errors></GetItemResponse>', '2026-12-03T20:00:00.000Z');
-  var limitNew = usage.limitFromXml('<Errors><ErrorCode>21919300</ErrorCode><ShortMessage>Usage limit</ShortMessage></Errors>', '2026-12-03T20:00:00.000Z');
-  test('518 and 21919300 become a usage limit error with the reset time', usage.isUsageLimit(limit518) && limit518.name === 'UsageLimitError' && limit518.code === '518' && limit518.resetAt === '2026-12-04T08:00:00.000Z' && limit518.message === "eBay's daily limit is used up. Try again after 12:00 AM Pacific." && limitNew.code === '21919300' && usage.isUsageLimit(limitNew) && !usage.limitFromXml('<Ack>Success</Ack>'));
+  var limitMsg = usage.limitFromXml('<Errors><ErrorCode>10007</ErrorCode><ShortMessage>Call usage limit has been reached.</ShortMessage></Errors>', '2026-12-03T20:00:00.000Z');
+  // Changed on purpose (round 7): 21919300 used to count as a usage limit. eBay's 21919xxx codes are listing validation errors
+  // (21919303 = a required item specific is missing), so they never halt the app. 518 and an explicit usage-limit message still do.
+  var itemSpec = '<AddFixedPriceItemResponse><Ack>Failure</Ack><Errors><ShortMessage>The item specific MPN is missing.</ShortMessage><LongMessage>The item specific MPN is missing. Add MPN to this listing, enter a valid value, and then try again.</LongMessage><ErrorCode>21919303</ErrorCode><SeverityCode>Error</SeverityCode></Errors></AddFixedPriceItemResponse>';
+  test('518 and an explicit usage-limit message become a usage limit error with the reset time', usage.isUsageLimit(limit518) && limit518.name === 'UsageLimitError' && limit518.code === '518' && limit518.resetAt === '2026-12-04T08:00:00.000Z' && limit518.message === "eBay's daily limit is used up. Try again after 12:00 AM Pacific." && usage.isUsageLimit(limitMsg) && !usage.limitFromXml('<Ack>Success</Ack>'));
+  test('21919303 (missing item specific) and other 21919xxx validation codes never become a usage limit', usage.limitFromXml(itemSpec, '2026-12-03T20:00:00.000Z') === null && usage.limitFromXml('<Errors><ErrorCode>21919300</ErrorCode><ShortMessage>Usage limit</ShortMessage></Errors>') === null && usage.limitFromXml('<Errors><ErrorCode>21919301</ErrorCode></Errors>') === null && usage.limitFromXml('<Errors><ErrorCode>21916587</ErrorCode><LongMessage>Limit exceeded: usage limit</LongMessage></Errors>') === null);
+  usage.resetForTests();
+  var at = Date.parse('2026-12-03T20:00:00.000Z');
+  usage.trip(usage.asLimit(new Error('eBay rejected the listing'), itemSpec, at));
+  test('an item-specific error (21919303) does not trip the halt lock', usage.currentHalt(at) === null);
+  usage.trip(usage.asLimit(new Error('limit'), '<Errors><ErrorCode>518</ErrorCode></Errors>', at));
+  test('a 518 still trips the halt lock until the next Pacific midnight', !!usage.currentHalt(at) && usage.currentHalt(Date.parse('2026-12-04T08:00:01.000Z')) === null);
+  usage.resetForTests();
   var logs = [];
   var realLog = console.log;
   console.log = function(){ logs.push(Array.prototype.slice.call(arguments).join(' ')); };

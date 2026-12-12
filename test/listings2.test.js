@@ -298,7 +298,12 @@ test('count mismatch: a weight-only guess is a reason that never blocks; note vs
   // weight-only: note and description agree on 5, the weight says 9 units -> a reason, not a block
   const rec = F.buildRecord(3191);
   const heavy = F.buildRecord(3193);
-  heavy.listing.title = 'Dell WD19S docking station'; heavy.shipping_tier = { rawLbs: 2, rawOz: 0 };      // one dock weighs 2 lb
+  // Changed on purpose (round 7): a lot with docks, chargers or power supplies no longer raises a weight-only count warning (the kit weighs more
+  // than N bare units). This test keeps checking the weight-only warning for a lot with none of those words, so they are taken out of the text.
+  const noKit = function (t) { return String(t || '').replace(/dock(ing)?(\s+station)?s?|chargers?|power\s+suppl(y|ies)|adapters?|power\s+cords?|accessor(y|ies)|kits?|cables?/ig, 'unit'); };
+  ['title', 'description_html', 'condition_box'].forEach(function (k) { rec.listing[k] = noKit(rec.listing[k]); });
+  rec.meta = rec.meta || {}; rec.meta.notes = noKit(rec.meta.notes); rec.meta.voice_transcript = noKit(rec.meta.voice_transcript);
+  heavy.listing.title = 'Dell WD19S unit'; heavy.shipping_tier = { rawLbs: 2, rawOz: 0 };      // one unit weighs 2 lb
   rec.shipping_tier = { rawLbs: 18, rawOz: 0 };                                                       // 18 lb / 2 lb = 9, but the note and description say 5
   const sibs = [rec, heavy];
   const rv = L.reviewRecord(rec, { siblings: sibs, settings: {} });

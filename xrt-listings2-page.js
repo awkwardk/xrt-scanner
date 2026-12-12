@@ -51,6 +51,11 @@ var CSS = [
   '.val{font-weight:700}',
   '.edit{min-height:44px;min-width:60px;color:#1a5fd0;background:#fff;border-color:#c8d3e6}',
   '.status{display:flex;align-items:center;gap:8px;padding:8px 12px;font-weight:700}',
+  '.statusrow{display:flex;align-items:center;gap:8px;padding-right:12px}',
+  '.statusrow.needs_attention{background:#fff1d6}',
+  '.statusrow.ready,.statusrow.ready_for_kendall{background:#e6f4ea}',
+  '.statusrow .status{flex:1 1 auto;background:transparent!important}',
+  '.statusrow button{flex:0 0 auto;font-size:13px;padding:0 10px}',
   '.status a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}',
   '.status.ready,.status.listed{background:#e6f4ea;color:#14602b}',
   '.status.needs_attention{background:#fff1d6;color:#7a4a00}',
@@ -61,6 +66,7 @@ var CSS = [
   '.reasons button{min-height:44px;margin:4px 6px 0 0;background:#fff;border-color:#d9b36a}',
   '.actions{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px}',
   '.actions button{flex:1 1 0;font-size:13px;padding:0 6px}',
+  'button.approvebtn{background:#1f7a3a;color:#fff;border-color:#1f7a3a;font-weight:700}',
   'button.main{background:#1a5fd0;color:#fff;border-color:#1a5fd0;font-weight:700;font-size:16px;flex-basis:100%}',
   'button.main[disabled]{background:#9db5db;border-color:#9db5db}',
   '.note{padding:8px 12px;font-size:13px;color:#3d444d;background:#eceef1}',
@@ -100,6 +106,8 @@ var CSS = [
   '.sheet .err{background:#fff1d6;color:#7a4a00;padding:8px;border-radius:8px;margin-top:8px}',
   '.thumbs{display:flex;gap:6px;overflow-x:auto;padding:6px 12px 2px;border-top:1px solid #eceef1}',
   '.th{position:relative;flex:0 0 auto;width:64px;height:64px;min-width:64px;min-height:64px;padding:0;border-radius:6px;overflow:hidden;background:#e4e6ea}',
+  '.addtile{flex:0 0 auto;width:64px;height:64px;min-width:64px;min-height:64px;box-sizing:border-box;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:1px dashed #8a929c;background:#f4f6f8;color:#1a5fd0;font-size:16px;line-height:16px;font-weight:700;cursor:pointer}',
+  '.addtile span{font-size:13px;line-height:14px;text-align:center}',
   '.th img{width:100%;height:100%;object-fit:cover;display:block}',
   '.th b{position:absolute;left:0;right:0;bottom:0;background:rgba(29,33,37,.85);color:#fff;font-size:13px;line-height:16px;text-align:center}',
   '.thcount{padding:2px 12px 6px;color:#5f6670;font-size:13px}',
@@ -212,7 +220,14 @@ var CLIENT = String(function () {
     if (it.status === 'needs_attention') t += ' (' + it.attention.length + ')';
     if (it.status === 'listed' && it.listed) t = 'Listed. <a href="' + esc(it.listed.url) + '" target="_blank" rel="noopener">eBay item ' + esc(it.listed.item_id) + '</a>';
     if (it.status === 'ready_for_kendall' && it.approval && it.approval.sent_by) t += ' (' + esc(it.approval.sent_by) + ')';
-    return '<div class="status ' + it.status + '">' + (it.status === 'listed' ? t : esc(t).replace(/&amp;/g, '&')) + '</div>';
+    var line = '<div class="status ' + it.status + '">' + (it.status === 'listed' ? t : esc(t).replace(/&amp;/g, '&')) + '</div>';
+    // Approve (mark Ready) and Regenerate sit beside the status, so the card does not grow a row. Never on a listed card.
+    var btns = '';
+    if (it.status !== 'listed') {
+      if (ROLE === 'admin' && it.status === 'needs_attention' && it.can_approve) btns += '<button class="approvebtn" data-act="approve_ready" data-sku="' + it.sku + '" aria-label="Approve and mark Ready">Approve</button>';
+      if (it.can_regenerate) btns += '<button data-act="regen" data-sku="' + it.sku + '">Regenerate</button>';
+    }
+    return btns ? '<div class="statusrow ' + it.status + '">' + line + btns + '</div>' : line;
   }
 
   function buttonsHtml(it) {
@@ -281,10 +296,11 @@ var CLIENT = String(function () {
 
   function thumbsHtml(it) {
     var n = (it.photos || []).length;
-    if (!n) return '';
-    return '<div class="thumbs" id="th_' + it.sku + '">' + it.photos.map(function (p, i) {
+    var tile = it.status === 'listed' ? '' : '<label class="addtile">+<span>Add photo</span><input type="file" accept="image/*" multiple hidden data-addphoto="' + it.sku + '"></label>';
+    if (!n && !tile) return '';
+    return '<div class="thumbs" id="th_' + it.sku + '">' + (it.photos || []).map(function (p, i) {
       return '<button class="th" data-act="viewer" data-sku="' + it.sku + '" data-i="' + i + '" aria-label="Photo ' + (i + 1) + ' of ' + n + '"><img alt="" loading="lazy" src="/api/photo/' + esc(it.sku) + '/' + esc(p) + '">' + (i === 0 ? '<b>Main</b>' : '') + '</button>';
-    }).join('') + '</div><div class="thcount" id="phcount_' + it.sku + '">' + n + ' photo' + (n === 1 ? '' : 's') + '</div>';
+    }).join('') + tile + '</div><div class="thcount" id="phcount_' + it.sku + '">' + n + ' photo' + (n === 1 ? '' : 's') + '</div>';
   }
   function card(it) {
     var photo = it.photos && it.photos.length ? '<img alt="" loading="lazy" src="/api/photo/' + esc(it.sku) + '/' + esc(it.photos[0]) + '">' : '<div class="nophoto small">No photos yet</div>';
@@ -662,6 +678,42 @@ var CLIENT = String(function () {
     tb.style.maxHeight = Math.max(120, window.innerHeight - top - 8) + 'px';
   }
   window.addEventListener('resize', sizeTools);
+  // Add photo: each picture is re-encoded to a JPEG no wider than 1600 px, then sent to the app (it checks it is a real JPEG).
+  function readJpeg(file) {
+    return new Promise(function (resolve) {
+      var fr = new FileReader();
+      fr.onerror = function () { resolve(null); };
+      fr.onload = function () {
+        var img = new Image();
+        img.onerror = function () { resolve(null); };
+        img.onload = function () {
+          var max = 1600, w = img.width, h = img.height;
+          if (w > max || h > max) { if (w > h) { h = Math.round(h * max / w); w = max; } else { w = Math.round(w * max / h); h = max; } }
+          var c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+          var out = c.toDataURL('image/jpeg', 0.85), i = out.indexOf(',');
+          resolve(i >= 0 ? out.slice(i + 1) : null);
+        };
+        img.src = String(fr.result || '');
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+  document.addEventListener('change', function (ev) {
+    var inp = ev.target; if (!inp || !inp.dataset || !inp.dataset.addphoto) return;
+    var sku = inp.dataset.addphoto, files = Array.prototype.slice.call(inp.files || []);
+    var msg = function (text, bad) { var m = $('#phcount_' + sku); if (!m) return; m.style.color = bad ? '#b3261e' : '#1f7a3a'; m.style.fontWeight = '700'; m.textContent = text; };
+    inp.value = '';
+    if (!files.length) return;
+    msg('Adding ' + files.length + ' photo' + (files.length === 1 ? '' : 's') + '...', false);
+    Promise.all(files.map(readJpeg)).then(function (list) {
+      var images = list.filter(Boolean);
+      if (!images.length) { msg('Those pictures could not be read.', true); return; }
+      return api('POST', '/api/listings2/' + sku + '/photos', { images: images }).then(function (d) {
+        if (!d.success) { msg(d.error || 'Could not add the photo.', true); return; }
+        return load().then(function () { msg('Added ' + d.added.length + ' photo' + (d.added.length === 1 ? '' : 's') + '. Now ' + d.photo_count + '. eBay was not changed.', false); });
+      });
+    }).catch(function () { msg('No answer from the app. Nothing was changed.', true); });
+  });
   document.addEventListener('click', function (ev) {
     var t = ev.target.closest('button,a,input,[data-edit],[data-act]'); if (!t) { $('#toolsbox').classList.remove('open'); return; }
     if (t.id === 'tools') { var tb = $('#toolsbox'); tb.classList.toggle('open'); sizeTools(); return; }
@@ -702,6 +754,31 @@ var CLIENT = String(function () {
     else if (act === 'specifics') { t.textContent = 'Checking...'; api('POST', '/api/listings2/' + sku + '/specifics', {}).then(function (d) { if (!d.success) alert(d.error); load(); }); }
     else if (act === 'rfk') api('POST', '/api/listings2/' + sku + '/action', { action: 'ready_for_kendall' }).then(function (d) { if (!d.success) alert(d.error); load(); });
     else if (act === 'approve') api('POST', '/api/listings2/' + sku + '/action', { action: act }).then(function (d) { if (!d.success) alert(d.error); load(); });
+    else if (act === 'approve_ready') {
+      // Straight from Needs attention: the server lists the amber warnings first, and only a Yes sends confirmed:true.
+      api('POST', '/api/listings2/' + sku + '/action', { action: 'approve' }).then(function (d) {
+        if (d.success) { load(); return; }
+        if (!d.needs_confirm) { alert(d.error || 'Could not approve.'); load(); return; }
+        sheet('<h3>Approve with these warnings?</h3><ul>' + (d.warnings || []).map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul><p>It moves to Ready. Nothing is sent to eBay.</p><div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Approve</button></div>');
+        $('#cancel').onclick = closeSheet;
+        $('#ok').onclick = function () {
+          $('#ok').disabled = true;
+          api('POST', '/api/listings2/' + sku + '/action', { action: 'approve', confirmed: true }).then(function (r) { if (!r.success) { sheetError(r.error || 'Could not approve.'); $('#ok').disabled = false; return; } closeSheet(); load(); })
+            .catch(function () { sheetError('No answer from the app. Nothing was changed.'); $('#ok').disabled = false; });
+        };
+      }).catch(function () { alert('No answer from the app. Nothing was changed.'); });
+    }
+    else if (act === 'regen') {
+      sheet('<h3>Regenerate</h3><p>Rewrites the title, condition text, description and price estimate from the photos and notes. Photos, weight, box, category and specifics stay. The card goes back to Needs attention. Nothing is sent to eBay.</p><label for="rgnote">What should it fix? (optional)</label><textarea id="rgnote" placeholder="e.g. it has a charger; the screen is cracked"></textarea><div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Regenerate</button></div>');
+      $('#cancel').onclick = closeSheet;
+      $('#ok').onclick = function () {
+        var ok = $('#ok'); ok.disabled = true; ok.textContent = 'Regenerating...';
+        api('POST', '/api/listings2/' + sku + '/regenerate', { notes: $('#rgnote').value }).then(function (d) {
+          if (!d.success) { sheetError(d.error || 'Could not regenerate.'); ok.disabled = false; ok.textContent = 'Regenerate'; return; }
+          closeSheet(); load();
+        }).catch(function () { sheetError('No answer from the app. Check the card before trying again.'); ok.disabled = false; ok.textContent = 'Regenerate'; });
+      };
+    }
     else if (act === 'use_change' || act === 'keep_mine') { var itu = find(sku); liveConfirm(itu, act === 'use_change' ? 'The rule\'s change replaces your text in the app.' : 'Your text stays as it is in the app.', act === 'use_change' ? 'Use the change' : 'Keep mine', function () { api('POST', '/api/listings2/' + sku + '/action', { action: act, confirmed: true }).then(function (d) { if (!d.success) alert(d.error); load(); }); }); }
     else if (act === 'sendback') {
       sheet('<h3>Send back</h3><label for="nt">Short note for Reese</label><textarea id="nt"></textarea><div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Send back</button></div>');
@@ -797,7 +874,7 @@ var CLIENT = String(function () {
 
 function tools(role) {
   var L = [['/orders', 'Orders'], ['/stale-stock', 'Stale stock'], ['/ship-check', 'Shipping check'], ['/markdown', 'Markdowns'], ['/profit-checks', 'Profit checks'], ['/payouts', 'Payouts'], ['/promoted', 'Promoted']];
-  if (role === 'admin') L = L.concat([['/package-audit', 'Package audit'], ['/condition-fix', 'Fix sealed listings'], ['/revise-text', 'Revise listing text'], ['/revise-package', 'Revise package'], ['/settings', 'Settings']]);
+  if (role === 'admin') L = L.concat([['/package-audit', 'Package audit'], ['/condition-fix', 'Fix sealed listings'], ['/revise-text', 'Revise listing text'], ['/revise-package', 'Revise package'], ['/intel', 'Sales intel'], ['/settings', 'Settings']]);
   L.push(['/api/listings', 'Old listings page']);
   var links = L.map(function (l) { return '<a href="' + l[0] + '">' + l[1] + '</a>'; }).join('');
   // Kendall's switches come first, so they are never below the fold on a small window
