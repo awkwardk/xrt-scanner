@@ -108,10 +108,12 @@ function parseAdapterSpec(text) {
 }
 /** The OUTPUT numbers from a description ("Output: 19.5V == 4.62A"). Input ranges and input amps ("100-240V", "1.5A") are never read. */
 function parseOutputSpec(html) {
-  var text = String(html == null ? '' : html).replace(/<[^>]+>/g, '\n').replace(/&nbsp;/g, ' ');
+  // bounded work: at most 6000 characters, and a tag is at most 300 characters (no runaway pattern on junk)
+  var text = String(html == null ? '' : html).slice(0, 6000).replace(/<[^<>]{0,300}>/g, '\n').replace(/&nbsp;/g, ' ');
   var out = { watts: 0, volts: 0, amps: 0 }, re = /\boutput\b[^\n]{0,80}/ig, m;
   while ((m = re.exec(text))) {                                   // every "Output ..." line fills what is still missing
-    var got = parseAdapterSpec(m[0].replace(/\d+(?:\.\d+)?\s*[-\u2013]\s*\d+(?:\.\d+)?\s*(?:v|a|hz|w)\b/ig, ' '));
+    var seg = m[0].split(/\binput\b|[;|]/i)[0];                  // stops at "Input ..." on the same line
+    var got = parseAdapterSpec(seg.replace(/\d+(?:\.\d+)?\s*[-\u2013]\s*\d+(?:\.\d+)?\s*(?:v|a|hz|w)\b/ig, ' '));
     out.watts = out.watts || got.watts; out.volts = out.volts || got.volts; out.amps = out.amps || got.amps;
   }
   return out;
@@ -298,7 +300,7 @@ function conditionCheck(query, s) {
   var comp = { conditionId: s.condition_id, title: s.title, condition: '', ownHistory: true };
   var fam = pricing.compFamily(comp), ok, hint = '', blankNew = false;
   if (fam === 'unknown') {
-    if (query.family === 'new') { ok = pricing.blankOwnSaleMaybeNew(comp); blankNew = ok; }
+    if (query.family === 'new') { ok = (query.conditionId === 1000 || query.conditionId === 1500) && pricing.blankOwnSaleMaybeNew(comp); blankNew = ok; }      // 1750 is priced as used by the grounded price, so it takes no blank sales as New
     else ok = query.family === 'used';          // a sale of unknown condition is used, or New when the title does not say otherwise (above)
   }
   else if (query.family === 'parts') ok = fam === 'parts';

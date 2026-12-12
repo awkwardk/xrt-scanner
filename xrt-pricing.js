@@ -110,7 +110,7 @@ function titleConditionHint(title){
 function blankOwnSaleMaybeNew(comp){
   if(!comp || !comp.ownHistory) return false;
   if(parseInt(comp.conditionId, 10) || String(comp.condition || '').trim()) return false;
-  return !/\b(used|pre-?owned|refurbished|for\s+parts|parts\s+only|as[- ]is|not\s+working)\b/i.test(String(comp.title || ''));
+  return !/\b(used|pre-?owned|refurbished|for\s+parts|parts\s+only|as[- ]is|not\s+working|untested|tested|damaged|broken|defective|repair|salvage|pulled|scratched|worn|grade\s+[a-d])\b/i.test(String(comp.title || ''));
 }
 function compFamily(comp){
   var id = parseInt(comp && comp.conditionId, 10);
@@ -179,13 +179,19 @@ function powerSupplyAccessory(title){
   if(/\b(cords?|cables?)\s+only\b|\bonly\s+(an?\s+)?(power\s+)?(cords?|cables?)\b/i.test(t)) return true;       // "Power Cord Only", "Cable only"
   var beforeFor = t.split(/\bfor\b/i)[0];
   if(/\b(cords?|cables?)\b/i.test(beforeFor) && !SUPPLY_WORD_RE.test(beforeFor) && !/\b(adapters?|adaptors?)\b/i.test(beforeFor)) return true;   // "Power Cord for Dell 90W AC Adapter"
-  // A cord or cable counts as part of the adapter only when the title says it comes WITH it ("w/ Power Cords", "with Power Cord", "+ Power Cord",
+  // A cord or cable counts as part of the adapter only when the title says it comes WITH it ("w/ Genuine Dell Power Cord", "with Power Cord", "+ Power Cord",
   // "Power Cord Included"). "AC Adapter Power Cable", "AC Adapter DC Power Jack Cable" and "Charger Cable" are the cable sold on its own.
+  // "No Power Cord" / "Power Cord Not Included" only say it is missing: the adapter is still the product.
+  var MARK = /\bwith\b|\bw\/|\bw\b|\+|\bplus\b|\bincludes?\b|\bincluding\b|\bincl\b|&|\band\b/i;
   var re = /\b(?:cords?|cables?)\b/ig, m;
   while((m = re.exec(t))){
-    var before = t.slice(Math.max(0, m.index - 24), m.index);
-    var after = t.slice(m.index + m[0].length, m.index + m[0].length + 14);
-    var together = /(?:\bwith|\bw\/|\+|\bplus|\bincludes?|\bincluding|\bincl\.?|&|\band)\s*(?:an?\s+|the\s+|\d+\s*)?(?:[\w-]+\s+){0,2}$/i.test(before) || /^\s*(?:s\b)?\s*(?:included|incl\b)/i.test(after);
+    var upTo = t.slice(0, m.index);
+    var after = t.slice(m.index + m[0].length, m.index + m[0].length + 24);
+    if(/\b(?:no|without|w\/o|missing)\s+(?:[\w-]+\s+){0,2}$/i.test(upTo) || /^\s*(?:s\b)?\s*(?:is\s+|are\s+)?(?:not|n't)\s+included/i.test(after)) continue;
+    var lastSupply = -1, sm, sre = new RegExp(SUPPLY_WORD_RE.source, 'ig');
+    while((sm = sre.exec(upTo))) lastSupply = sm.index + sm[0].length;
+    var between = lastSupply >= 0 ? upTo.slice(lastSupply) : upTo;                 // what stands between the adapter words and this cord
+    var together = MARK.test(between) || /^\s*(?:s\b)?\s*(?:included|incl\b)/i.test(after);
     if(!together) return true;
   }
   return false;

@@ -623,3 +623,28 @@ test('a laptop or dock that INCLUDES an adapter is not an adapter, so charger sa
   assert.equal(q.powerSupply, false);
   assert.equal(E.ownRowsForGrounding(cache8([mkSale(1, '90W AC Adapter Charger for Dell Latitude 5520', 25), mkSale(2, 'Dell Latitude 5520 Laptop i5', 300)]), q).length, 1);
 });
+
+test('PR #70 second review: longer cord phrases, "no cord", output spec isolation, used-looking blank sales, condition 1750, bounded parsing', function () {
+  const ps = { powerSupply: true }, tok = ['la90pm130'];
+  ['Dell 90W AC Adapter w/ Genuine Dell Power Cord', 'Dell 90W AC Adapter with Original Dell 3-Prong Power Cord', 'Dell 90W AC Adapter w/ 6ft 3-Prong AC Power Cord', 'Dell 90W AC Adapter w/ Mickey Mouse Style Power Cord',
+    'Dell 90W AC Adapter w Power Cord', 'Dell 90W AC Adapter w/ Power Cord (Cable)', 'Dell 90W AC Adapter & Power Cord', 'Dell 90W AC Adapter and Cord', 'Dell 90W AC Adapter + Cord',
+    'Dell 90W AC Adapter Cords Included', 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords'].forEach(function (t) { assert.equal(P8.isAccessoryTitle(t, tok, ps), false, 'kept: ' + t); });
+  // the cord is only said to be missing: still the adapter
+  ['Dell 90W AC Adapter No Power Cord', 'Dell 90W AC Adapter Power Cord Not Included', 'Dell 90W AC Adapter without cord', 'Dell 90W AC Adapter w/o Power Cord'].forEach(function (t) { assert.equal(P8.isAccessoryTitle(t, tok, ps), false, 'kept: ' + t); });
+  ['Dell 90W AC Adapter Power Cable LA90PM130', 'Dell LA90PM130 AC Adapter DC Power Jack Cable', 'Dell 90W 19.5V 4.62A Charger Cable LA90PM130', 'Power Cord for Dell 90W AC Adapter', 'Dell AC Adapter Power Cord Only'].forEach(function (t) { assert.equal(P8.isAccessoryTitle(t, tok, ps), true, 'rejected: ' + t); });
+  // the OUTPUT line only: input numbers on the same line are never read
+  assert.deepEqual(E.parseOutputSpec('Output: 19.5V Input: 100-240V~1.5A'), { watts: 0, volts: 19.5, amps: 0 });
+  assert.deepEqual(E.parseOutputSpec('Output: 19.5V 90W  Input: AC 120V 1.5A'), { watts: 90, volts: 19.5, amps: 0 });
+  assert.deepEqual(E.parseOutputSpec('Output Voltage: 19.5V; Input Current 1.5A'), { watts: 0, volts: 19.5, amps: 0 });
+  assert.deepEqual(E.parseOutputSpec('<li>Max. Output Power: 90W</li><li>Output: 19.5V == 4.62A</li>'), { watts: 90, volts: 19.5, amps: 4.62 });
+  const t0 = Date.now(); E.parseOutputSpec('<'.repeat(200000)); E.parseOutputSpec('<a'.repeat(100000)); assert.ok(Date.now() - t0 < 2000, 'junk markup is cheap to parse');
+  // a blank sale that reads like a used one does not price a New item
+  ['Dell 90W Adapter Tested', 'Dell 90W Adapter untested', 'Dell 90W Adapter damaged', 'Dell 90W Adapter Grade B', 'Dell 90W Adapter pulled from working unit', 'Dell 90W Adapter defective'].forEach(function (t) {
+    assert.equal(P8.blankOwnSaleMaybeNew({ ownHistory: true, title: t }), false, t); });
+  assert.equal(P8.blankOwnSaleMaybeNew({ ownHistory: true, title: 'Dell 90W Adapter LA90PM130' }), true);
+  assert.equal(P8.blankOwnSaleMaybeNew({ ownHistory: true, title: 'Dell 90W Adapter', conditionId: 3000 }), false);
+  // New with defects (1750): the grounded price treats it as used, so a blank sale is not taken as New here either
+  const c = cache8([mkSale(1, 'Dell WD19S Docking Station', 100)]);
+  assert.equal(own8(c, { title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 1750 }).count, 0);
+  assert.equal(own8(c, { title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 1500 }).count, 1);
+});
