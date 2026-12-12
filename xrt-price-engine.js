@@ -120,8 +120,9 @@ function adapterSpecOf(input, title, model, brand) {
 }
 function sameSpec(sale, spec) {
   var t = parseAdapterSpec(sale.title);
-  var eq = function (x, y) { return x > 0 && Math.abs(x - y) < 0.011; };
-  return brandOf(sale.title) === spec.brand && eq(t.watts, spec.watts) && eq(t.volts, spec.volts) && eq(t.amps, spec.amps);       // all three, never watts alone
+  var eq = function (x, y, tol) { return x > 0 && Math.abs(x - y) <= tol; };
+  // all three, never watts alone. 4.62A and 4.6A are the same adapter; 19.5V and 19V are not.
+  return brandOf(sale.title) === spec.brand && eq(t.watts, spec.watts, 0.5) && eq(t.volts, spec.volts, 0.05) && eq(t.amps, spec.amps, 0.03);
 }
 
 /**
@@ -289,7 +290,7 @@ function syncRecent(cache, deps, opts, done) {
 function modelSales(cache, query, now) {
   now = now || Date.now();
   var all = Object.keys((cache && cache.sales) || {}).map(function (k) { return cache.sales[k]; }).filter(function (s) {
-    if (!s || typeof s !== 'object') return false;
+    if (!s || typeof s !== 'object' || !(num(s.unit_price) > 0)) return false;
     var t = Date.parse(s.sold_at);
     return isFinite(t) && t >= now - (HISTORY_DAYS + 1) * DAY_MS && t <= now + DAY_MS;
   });
@@ -345,7 +346,12 @@ function findOwnSolds(cache, query, opts) {
   var lotOf = function (s) { return Math.max(1, parseInt(s.lot, 10) || 1); };
   var same = cands.filter(function (c) { return lotOf(c.s) === target; });
   var scaled = false, use = same;
-  if (!same.length) { use = cands.filter(function (c) { return lotOf(c.s) !== target; }); scaled = use.length > 0; }
+  if (!same.length && target > 1) {
+    // Another lot size: single sales first (the same rule the grounded price uses), else lots of other sizes scaled per unit.
+    var others = cands.filter(function (c) { return lotOf(c.s) !== target; });
+    var singles = others.filter(function (c) { return lotOf(c.s) === 1; });
+    use = singles.length ? singles : others; scaled = use.length > 0;
+  }
   if (!use.length) return out;
   use.forEach(function (c) { if (c.hint) fromTitle[c.hint] = 1; });
   var rows = use.map(function (c) { return c.s; });
@@ -363,13 +369,13 @@ function findOwnSolds(cache, query, opts) {
   } else {
     var per = rows.map(function (s) { return s.unit_price / lotOf(s); });
     var best = Math.max.apply(null, per), lo = Math.min.apply(null, per);
-    var disc = target > 1 ? 0.9 : 1;
+    var disc = 0.9;
     out.median = round2(Math.min(median(per) * target * disc, best * target));
-    out.low = round2(lo * target); out.high = round2(best * target);
+    out.low = Math.min(out.median, round2(lo * target)); out.high = round2(best * target);
     out.level = 'scaled';
     var sizes = {}; rows.forEach(function (s) { sizes[lotOf(s)] = 1; });
     out.scaled = { n: rows.length, sizes: Object.keys(sizes).map(Number).sort(function (a, b) { return b - a; }), per_unit_low: round2(lo), per_unit_high: round2(best), target: target };
-    out.note = 'Scaled per unit: ' + rows.length + ' sale' + (rows.length === 1 ? '' : 's') + ' of ' + out.scaled.sizes.map(lotLabel).join(' and ') + ' ($' + lo.toFixed(2) + (lo === best ? '' : '-$' + best.toFixed(2)) + ' each) x ' + target + (disc < 1 ? ', minus 10% lot discount' : '') + '.';
+    out.note = 'Scaled per unit: ' + rows.length + ' sale' + (rows.length === 1 ? '' : 's') + ' of ' + out.scaled.sizes.map(lotLabel).join(' and ') + ' ($' + lo.toFixed(2) + (lo === best ? '' : '-$' + best.toFixed(2)) + ' each) x ' + target + ', minus 10% lot discount.';
   }
   out.rows = rows.slice(0, 8).map(function (s) { return { title: s.title, price: s.unit_price, lot: lotOf(s), sold_at: s.sold_at, itemId: s.itemId, condition_id: s.condition_id }; });
   return out;

@@ -99,8 +99,10 @@ function withinWindow(soldDate, now, windowMs){
 // "unsealed" and "not sealed" do not count. Returns the words found (upper case), or '' when the title says nothing.
 function titleConditionHint(title){
   var t = String(title || '');
-  if(/\b(not\s+sealed|un-?sealed|no\s+longer\s+sealed)\b/i.test(t)) return '';
-  var m = t.match(/\b(new\s+old\s+stock|nos|factory\s+sealed|sealed|brand\s+new|new\s+open\s+box)\b/i);
+  // not new: "not sealed", "not factory sealed", "unsealed", "never sealed", and anything that says it was used, opened or refurbished
+  if(/\b(not|never|isn'?t|no\s+longer|was|un-?)\s*(?:\w+\s+)?(?:factory\s+)?sealed\b|\bunsealed\b|\b(used|pre-?owned|refurbished|opened|seal\s+broken|broken\s+seal)\b/i.test(t)) return '';
+  if(/\bNOS\b/.test(t)) return 'NOS';                                                  // upper case only: "Nos" is not New Old Stock
+  var m = t.match(/\b(new\s+old\s+stock|factory\s+sealed|sealed(?!\s+(?:lead|unit|beam|bearings?|enclosure|connectors?|switch|battery|batteries|cells?|relays?))|brand\s+new|new\s+open\s+box)\b/i);
   return m ? m[1].replace(/\s+/g, ' ').toUpperCase() : '';
 }
 function compFamily(comp){
@@ -144,19 +146,27 @@ function titleMentionsModelAfterFor(title, tokens){
   }
   return false;
 }
-// The item being priced is itself an AC adapter, charger or power supply (not a dock or laptop that comes with one).
-function isPowerSupplyItem(text){
+// The item being priced is itself an AC adapter, charger or power supply. Only the head of the title counts: what comes after "with", "w/",
+// "includes", "and", "plus" or "+" is something that comes with the item ("Thin Client w/ Power Adapter" is a thin client).
+var SUPPLY_WORD_RE = /\b(ac\s*adapters?|ac\/dc\s*adapters?|power\s*adapters?|power\s*supplies|power\s*supply|chargers?|psu)\b/i;
+function titleHead(text){
   var t = String(text || '');
-  if(!/\b(ac\s*adapters?|ac\/dc\s*adapters?|power\s*adapters?|power\s*supplies|power\s*supply|chargers?|psu)\b/i.test(t)) return false;
-  if(/\b(dock(?:ing)?(?:\s+stations?)?|switches?|phones?|laptops?|notebooks?|projectors?|monitors?|routers?|printers?|computers?|servers?|consoles?|desktops?)\b/i.test(t)) return false;
-  return true;
+  var cut = t.search(/\b(?:with|w\/o|includes?|included|including|incl|plus|and)\b|\bw\/|[+&,;]/i);
+  return cut > 0 ? t.slice(0, cut) : t;
 }
-// For an adapter listing a cord or "w/ Power Cords" is part of the product. Only a cord or cable sold on its own is an add-on.
+function isPowerSupplyItem(text){
+  return SUPPLY_WORD_RE.test(titleHead(text));
+}
+// For an adapter listing a cord or "w/ Power Cords" is part of the product. A cord or cable sold on its own is an add-on, and so is anything
+// that is not the maker's own (replacement, compatible, aftermarket, generic, clone, universal).
 var ACCESSORY_TITLE_PS_RE = /\b(fans?|covers?|cases?|mounts?|mounting|brackets?|faceplates?|bezels?|screws?|stands?|cradles?|holsters?|skins?|sleeves?|heatsinks?|antennas?|latches?)\b/i;
+var NOT_OEM_RE = /\b(replacements?|compatible|aftermarket|generic|clones?|universal|third[- ]party)\b/i;
 function powerSupplyAccessory(title){
   var t = String(title || '');
-  if(ACCESSORY_TITLE_PS_RE.test(t)) return true;
-  if(/\b(cords?|cables?)\b/i.test(t) && !/\b(adapters?|adaptors?|chargers?|power\s*suppl(?:y|ies)|psu)\b/i.test(t)) return true;
+  if(ACCESSORY_TITLE_PS_RE.test(t) || NOT_OEM_RE.test(t)) return true;
+  if(/\b(cords?|cables?)\s+only\b|\bonly\s+(an?\s+)?(power\s+)?(cords?|cables?)\b/i.test(t)) return true;       // "Power Cord Only", "Cable only"
+  var beforeFor = t.split(/\bfor\b/i)[0];
+  if(/\b(cords?|cables?)\b/i.test(beforeFor) && !SUPPLY_WORD_RE.test(beforeFor) && !/\b(adapters?|adaptors?)\b/i.test(beforeFor)) return true;   // "Power Cord for Dell 90W AC Adapter"
   return false;
 }
 function powerSupplyOnly(title){
@@ -332,7 +342,7 @@ function groundPrice(opts){
       if(!(n > 1) || n === lotQty || !usable(comp, familyWant)) return;
       var perUnit = roundMoney(buyerTotal(comp) / n);
       if(!(perUnit > 0)) return;
-      scaledRows.push(Object.assign({}, comp, { price: perUnit, shipping: 0, freeShipping: true, scaledFromLot: n }));
+      scaledRows.push(Object.assign({}, comp, { title: 'Scaled per unit from Lot of ' + n + ': ' + String(comp.title || ''), price: perUnit, shipping: 0, freeShipping: true, scaledFromLot: n }));
     });
     if(scaledRows.length){ pool = scaledRows; matched = scaledRows; }
   }

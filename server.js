@@ -1676,7 +1676,8 @@ function engineSummary(res){
 }
 function priceInputFromRecord(record){
   var l = (record && record.listing) || {}, spec = l.item_specifics || {};
-  var numOf = function(v){ var m = String(v == null ? '' : v).match(/\d+(?:\.\d+)?/); return m ? parseFloat(m[0]) : 0; };
+  // A range such as "100-240V" (an adapter's INPUT) is not the output number: ignored.
+  var numOf = function(v){ var t = String(v == null ? '' : v); if(/\d\s*(?:-|to)\s*\d/i.test(t)) return 0; var m = t.match(/\d+(?:\.\d+)?/); return m ? parseFloat(m[0]) : 0; };
   // Wattage / Voltage / Amperage (an adapter's own specifics), when the record has them: they let the engine match an adapter by spec.
   return { title: l.title, brand: spec.Brand, model: spec.Model, conditionId: l.condition_id, categoryId: (record && record.ebay_category_id) || l.category_id, lotSize: l.is_lot ? l.lot_quantity : 1,
     watts: numOf(spec.Wattage), volts: numOf(spec.Voltage || spec['Output Voltage']), amps: numOf(spec.Amperage || spec['Output Current']) };

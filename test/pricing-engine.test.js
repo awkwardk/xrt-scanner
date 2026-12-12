@@ -477,10 +477,11 @@ test('edge cases: lot size 0 or 1 is a single, singles are unchanged, empty or m
   const o = own8(cache, { title: 'Dell WD19S Docking Station', model: 'WD19S', lotSize: 1 });
   assert.equal(o.count, 2); assert.equal(o.median, 80); assert.equal(o.level, 'close');              // the Lot of 5 is not a single
   assert.equal(ground8(cache, { title: 'Dell WD19S Docking Station', model: 'WD19S' }).price_basis, 'sold_median');
-  // only lots sold, a single is wanted: scaled per unit with no discount
+  // only lots sold, a single is wanted: a single is never priced from a bulk lot (not by the engine, not by the grounded price)
   const lotsOnly = cache8([mkSale(1, 'Lot of 5 Dell WD19S Docking Station', 300)]);
   const s1 = own8(lotsOnly, { title: 'Dell WD19S Docking Station', model: 'WD19S', lotSize: 1 });
-  assert.equal(s1.level, 'scaled'); assert.equal(s1.median, 60); assert.doesNotMatch(s1.note, /discount/);
+  assert.equal(s1.count, 0); assert.equal(s1.level, 'none');
+  assert.equal(ground8(lotsOnly, { title: 'Dell WD19S Docking Station', model: 'WD19S' }).no_sold_data, true);
   // empty / missing history: nothing, and the price check keeps the no-data message
   [E.emptyCache(), null, undefined, { sales: null }].forEach(function (c) {
     const e = own8(c, { title: 'Dell WD19S Docking Station', model: 'WD19S', lotSize: 2 });
@@ -505,4 +506,37 @@ test('scaled price end to end: applyGroundedPrice on a Lot of 2 / Lot of 12 draf
   const keep = mkRec('Lot of 2 Dell WD19S Docking Stations', 'WD19S', 2); keep.listing.price_override = { price: 150 };
   P8.applyGroundedPrice(keep, { sold: E.ownRowsForGrounding(cache, E.buildQuery({ title: keep.listing.title, model: 'WD19S', lotSize: 2 })), activeNew: [], activeUsed: [] }, Date.now());
   assert.equal(keep.listing.price_basis, 'override');
+});
+
+test('review fixes (round 8): adapter detection, cord-only and clone listings, condition words, spec numbers, singles vs lots, junk prices', function () {
+  // a thin client, laptop or tablet that comes with a charger is not an adapter; an adapter listing is, whatever it says it is for
+  ['Dell Wyse 5070 Thin Client w/ Power Adapter', 'Lenovo ThinkPad T480 w/ charger', 'Microsoft Surface Pro 7 with charger', 'Apple iPad 9th gen with charger', 'Dell WD19S Docking Station with 180W Power Adapter'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), false, t); });
+  ['Dell 90W AC Adapter for Latitude Laptop', 'Laptop Charger 65W', 'Lot of 12 Dell LA90PM130 90W AC Adapters', 'Monitor Power Adapter', 'Printer Power Supply'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), true, t); });
+  // the thin client keeps the strict rules: an adapter "for" it is an accessory
+  assert.equal(P8.isAccessoryTitle('Dell Wyse 5070 AC Adapter for Wyse 5070', ['wyse5070'], { powerSupply: P8.isPowerSupplyItem('Dell Wyse 5070 Thin Client w/ Power Adapter') }), true);
+  // a cord or cable sold alone, or a clone, is not a real adapter sale; the real listing with a cord is
+  ['Power Cord for Dell 90W AC Adapter', 'Dell AC Adapter Power Cord Only', 'AC Adapter Charger Cable Only', 'Replacement for Dell 90W 19.5V 4.62A Charger', 'Compatible Dell 90W Charger LA90PM130', 'Generic 90W adapter LA90PM130'].forEach(function (t) {
+    assert.equal(P8.isAccessoryTitle(t, ['la90pm130'], { powerSupply: true }), true, t); });
+  ['Dell 90W AC Adapter w/ Power Cord LA90PM130', 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', 'Dell LA90PM130 90W Charger Power Supply'].forEach(function (t) {
+    assert.equal(P8.isAccessoryTitle(t, ['la90pm130'], { powerSupply: true }), false, t); });
+  // "sealed" / NOS words in titles that are not about the product's condition
+  ['Sealed Lead Acid Battery APC RBC', 'Honeywell Sealed Unit', 'Dell XPS not factory sealed open box', 'Used NOS Lot', 'Nos Dell charger', 'Dell dock seal broken'].forEach(function (t) { assert.equal(P8.titleConditionHint(t), '', t); });
+  assert.equal(P8.titleConditionHint('Dell 90W NOS'), 'NOS'); assert.equal(P8.titleConditionHint('Factory Sealed Dell dock'), 'FACTORY SEALED'); assert.equal(P8.titleConditionHint('Dell dock Brand New'), 'BRAND NEW');
+  // input range voltage is ignored; 4.62A and 4.6A are the same adapter, 19.5V and 19V are not
+  assert.deepEqual(E.buildQuery({ title: 'Dell LA90PM130 90W 19.5V 4.62A AC Adapter', brand: 'Dell', model: 'LA90PM130', watts: 90, volts: 19.5, amps: 4.62 }).spec, { brand: 'dell', watts: 90, volts: 19.5, amps: 4.62 });
+  const q = E.buildQuery({ title: 'Dell LA90PM130 90W 19.5V 4.62A AC Adapter', brand: 'Dell', model: 'LA90PM130', conditionId: 1000 });
+  const sp = cache8([mkSale(1, 'Dell 01XMKR 90W 19.5V 4.6A NOS', 28), mkSale(2, 'Dell 90W 19V 4.62A NOS', 29), mkSale(3, 'Replacement for Dell 90W 19.5V 4.62A NOS', 9)]);
+  assert.equal(E.findOwnSolds(sp, q).count, 1); assert.equal(E.findOwnSolds(sp, q).median, 28);
+  // a lot with single sales available uses the singles (same as the grounded price), and the range never has low above the price
+  const mixed = cache8([mkSale(1, 'Dell WD19S Docking Station', 70), mkSale(2, 'Lot of 5 Dell WD19S Docking Station', 100)]);
+  const m = own8(mixed, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 });
+  assert.equal(m.level, 'scaled'); assert.equal(m.scaled.sizes.join(), '1'); assert.equal(m.median, 126); assert.ok(m.low <= m.median && m.median <= m.high);
+  assert.equal(ground8(mixed, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 }).suggested_price, 126);
+  // a sale with no usable price never makes NaN
+  const bad = cache8([mkSale(1, 'Lot of 5 Dell WD19S Docking Station', 300), Object.assign(mkSale(2, 'Lot of 5 Dell WD19S Docking Station', 0), { unit_price: undefined })]);
+  const b = own8(bad, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 });
+  assert.equal(b.count, 1); assert.ok(isFinite(b.median) && b.median === 108);
+  // scaled comps are labelled as scaled in the card
+  const g = ground8(cache8([mkSale(1, 'Lot of 5 Dell WD19S Docking Station', 300)]), { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 });
+  assert.match(g.sold_comps[0].title, /^Scaled per unit from Lot of 5:/);
 });
