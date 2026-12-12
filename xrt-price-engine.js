@@ -38,7 +38,7 @@ function matchesTokens(query, title) {
   if (!(query.tokens && query.tokens.length) || !tokenInTitle(query.tokens[0], title)) return false;
   return (query.extra || []).every(function (x) { return tokenInTitle(x, title); });       // the generation (G3 vs G4) is part of the model
 }
-function isAccessorySale(s, query) { return pricing.isAccessoryTitle ? pricing.isAccessoryTitle(s.title, query.tokens) : false; }
+function isAccessorySale(s, query) { return pricing.isAccessoryTitle ? pricing.isAccessoryTitle(s.title, query.tokens, { powerSupply: !!query.powerSupply }) : false; }
 function norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
 function median(xs) {
   xs = (xs || []).filter(function (n) { return n > 0; }).sort(function (a, b) { return a - b; });
@@ -92,7 +92,36 @@ function buildQuery(input) {
   var lot = parseInt(input.lotSize, 10) || pricing.lotCount({ title: String(input.title || '') }) || 1;
   var words = q.toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length >= 3 && !STOP.test(w); });
   var gen = (stripCpu([title, model].join(' ')).match(/\bg([1-9]\d?)\b/i) || [])[0];
-  return { q: q, tokens: tokens, extra: gen ? [gen.toLowerCase()] : [], words: words, family: family, conditionId: cid, categoryId: String(input.categoryId || '').replace(/\D/g, ''), lot: lot > 1 ? lot : 1 };
+  var powerSupply = pricing.isPowerSupplyItem([title, model].join(' '));
+  return { q: q, tokens: tokens, extra: gen ? [gen.toLowerCase()] : [], words: words, family: family, conditionId: cid, categoryId: String(input.categoryId || '').replace(/\D/g, ''), lot: lot > 1 ? lot : 1,
+    powerSupply: powerSupply, spec: powerSupply ? adapterSpecOf(input, title, model, brand) : null };
+}
+
+// ───────────────────────── adapters: brand + watts + volts + amps ─────────────────────────
+
+var BRANDS = ['dell', 'hp', 'hewlett', 'lenovo', 'apple', 'asus', 'acer', 'toshiba', 'samsung', 'microsoft', 'sony', 'lg', 'msi', 'razer', 'compaq', 'ibm', 'panasonic', 'fujitsu', 'gateway', 'cisco', 'netgear'];
+/** 90W, 19.5V and 4.62A read from a title (or from item specifics text like "19.5 V"). Any missing value is 0. */
+function parseAdapterSpec(text) {
+  var t = String(text == null ? '' : text);
+  var w = t.match(/\b(\d{1,3}(?:\.\d+)?)\s*(?:w|watts?)\b/i), v = t.match(/\b(\d{1,2}(?:\.\d+)?)\s*(?:v|volts?)\b/i), a = t.match(/\b(\d{1,2}(?:\.\d+)?)\s*(?:a|amps?|amperes?)\b/i);
+  return { watts: w ? parseFloat(w[1]) : 0, volts: v ? parseFloat(v[1]) : 0, amps: a ? parseFloat(a[1]) : 0 };
+}
+function brandOf(text) {
+  var words = String(text || '').toLowerCase().split(/[^a-z]+/);
+  for (var i = 0; i < words.length; i++) if (BRANDS.indexOf(words[i]) >= 0) return words[i] === 'hewlett' ? 'hp' : words[i];
+  return '';
+}
+/** What the adapter being priced says about itself, from the record's specifics first, then its title. null unless brand and all three numbers are known. */
+function adapterSpecOf(input, title, model, brand) {
+  var fromText = parseAdapterSpec([title, model].join(' '));
+  var w = num(input.watts) || fromText.watts, v = num(input.volts) || fromText.volts, a = num(input.amps) || fromText.amps;
+  var b = brandOf(brand) || brandOf(title) || brandOf(model);
+  return (b && w > 0 && v > 0 && a > 0) ? { brand: b, watts: w, volts: v, amps: a } : null;
+}
+function sameSpec(sale, spec) {
+  var t = parseAdapterSpec(sale.title);
+  var eq = function (x, y) { return x > 0 && Math.abs(x - y) < 0.011; };
+  return brandOf(sale.title) === spec.brand && eq(t.watts, spec.watts) && eq(t.volts, spec.volts) && eq(t.amps, spec.amps);       // all three, never watts alone
 }
 
 /**
@@ -254,53 +283,95 @@ function syncRecent(cache, deps, opts, done) {
 }
 
 /**
- * Every sale of this model in the last two years, shaped like the comps the grounded pricer reads (it applies its own lot and condition
- * rules). Own sales are true prices paid, so shipping is not added.
+ * The sales that are this model, from the last two years. When the exact model has fewer than 3 sales and the item is a power supply with
+ * a known brand, watts, volts and amps, sales of the same brand with all three of those numbers are added too ("matched by spec").
  */
-function ownRowsForGrounding(cache, query, now) {
+function modelSales(cache, query, now) {
   now = now || Date.now();
-  if (!query || !query.tokens.length) return [];
-  return Object.keys((cache && cache.sales) || {}).map(function (k) { return cache.sales[k]; }).filter(function (s) {
+  var all = Object.keys((cache && cache.sales) || {}).map(function (k) { return cache.sales[k]; }).filter(function (s) {
+    if (!s || typeof s !== 'object') return false;
     var t = Date.parse(s.sold_at);
-    if (!isFinite(t) || t < now - (HISTORY_DAYS + 1) * DAY_MS || t > now + DAY_MS) return false;
-    return matchesTokens(query, s.title) && !isAccessorySale(s, query);
-  }).map(function (s) {
-    return { title: s.title, itemId: s.itemId, soldDate: s.sold_at, price: s.unit_price, shipping: 0, freeShipping: true, condition: '', conditionId: s.condition_id || '', ownHistory: true };
+    return isFinite(t) && t >= now - (HISTORY_DAYS + 1) * DAY_MS && t <= now + DAY_MS;
   });
+  var exact = all.filter(function (s) { return matchesTokens(query, s.title) && !isAccessorySale(s, query); });
+  var out = exact.map(function (s) { return { s: s, bySpec: false }; });
+  if (exact.length < 3 && query.powerSupply && query.spec) {
+    var have = {}; exact.forEach(function (s) { have[s.key || s.title] = 1; });
+    all.forEach(function (s) {
+      if (have[s.key || s.title] || isAccessorySale(s, query) || !sameSpec(s, query.spec)) return;
+      out.push({ s: s, bySpec: true });
+    });
+  }
+  return out;
 }
 /**
- * Close matches first. A sale matches when every model token of the query is in its title, the lot size is the same, and the condition is
- * compatible (parts vs working are never mixed). `level` is "exact" when every match has a known condition equal to the item's.
+ * Every sale of this model in the last two years, shaped like the comps the grounded pricer reads (it applies its own lot and condition
+ * rules; each row carries its lot size). Own sales are true prices paid, so shipping is not added.
+ */
+function ownRowsForGrounding(cache, query, now) {
+  if (!query || !query.tokens.length) return [];
+  return modelSales(cache, query, now).map(function (c) {
+    var s = c.s;
+    return { title: s.title, itemId: s.itemId, soldDate: s.sold_at, price: s.unit_price, shipping: 0, freeShipping: true, condition: '', conditionId: s.condition_id || '', ownHistory: true,
+      lot: Math.max(1, parseInt(s.lot, 10) || 1), bySpec: c.bySpec };
+  });
+}
+function lotLabel(n) { return n > 1 ? 'Lot of ' + n : 'single units'; }
+/**
+ * Close matches first. A sale matches when its title has the model, and the condition is compatible (parts vs working are never mixed;
+ * a sale with no condition is used, unless its title says NOS / sealed / brand new / new open box, which makes it New).
+ * Same lot size first. When there is none, sales of other lot sizes count, scaled per unit (price / their lot size), times the lot being
+ * priced, with the usual 10% lot discount, and never above the best per-unit price times that lot. `level` is "exact" when every match has
+ * a known condition, "close" otherwise, "scaled" for the per-unit case.
  */
 function findOwnSolds(cache, query, opts) {
   opts = opts || {};
   var now = opts.now || Date.now();
-  var sales = Object.keys((cache && cache.sales) || {}).map(function (k) { return cache.sales[k]; });
-  var out = { count: 0, median: 0, low: 0, high: 0, from: '', to: '', level: 'none', rows: [] };
+  var out = { count: 0, median: 0, low: 0, high: 0, from: '', to: '', level: 'none', rows: [], by_spec: 0, condition_from_title: [], note: '' };
   if (!query || !query.tokens.length) return out;                      // no model number: nothing is a close match
-  var rows = sales.filter(function (s) {
-    var t = Date.parse(s.sold_at);
-    if (!isFinite(t) || t < now - (HISTORY_DAYS + 1) * DAY_MS || t > now + DAY_MS) return false;
-    if (!matchesTokens(query, s.title) || isAccessorySale(s, query)) return false;
-    if ((s.lot || 1) !== (query.lot || 1)) return false;
+  var fromTitle = {};
+  var cands = modelSales(cache, query, now).filter(function (c) {
+    var s = c.s;
     var fam = pricing.compFamily({ conditionId: s.condition_id, title: s.title, condition: '' });
-    if (fam === 'unknown') return query.family === 'used';          // a sale of unknown condition is only ever used for a used-condition item
-    if (query.family === 'parts') return fam === 'parts';
-    if (query.family === 'new') return fam === 'new';
-    return fam === 'used';
+    var ok;
+    if (fam === 'unknown') ok = query.family === 'used';              // a sale of unknown condition is only ever used for a used-condition item
+    else if (query.family === 'parts') ok = fam === 'parts';
+    else if (query.family === 'new') ok = fam === 'new';
+    else ok = fam === 'used';
+    if (ok && fam === 'new' && !s.condition_id) { var h = pricing.titleConditionHint(s.title); if (h) c.hint = h; }
+    return ok;
   });
-  if (!rows.length) return out;
+  var target = query.lot || 1;
+  var lotOf = function (s) { return Math.max(1, parseInt(s.lot, 10) || 1); };
+  var same = cands.filter(function (c) { return lotOf(c.s) === target; });
+  var scaled = false, use = same;
+  if (!same.length) { use = cands.filter(function (c) { return lotOf(c.s) !== target; }); scaled = use.length > 0; }
+  if (!use.length) return out;
+  use.forEach(function (c) { if (c.hint) fromTitle[c.hint] = 1; });
+  var rows = use.map(function (c) { return c.s; });
   var known = rows.filter(function (s) { return s.condition_id; }).length;
   rows.sort(function (a, b) { return String(b.sold_at).localeCompare(String(a.sold_at)); });
-  var prices = rows.map(function (s) { return s.unit_price; });
   out.count = rows.length;
-  out.median = round2(median(prices));
-  out.low = round2(Math.min.apply(null, prices));
-  out.high = round2(Math.max.apply(null, prices));
   out.from = dateOnly(Date.parse(rows[rows.length - 1].sold_at));
   out.to = dateOnly(Date.parse(rows[0].sold_at));
-  out.level = known === rows.length ? 'exact' : 'close';
-  out.rows = rows.slice(0, 8).map(function (s) { return { title: s.title, price: s.unit_price, sold_at: s.sold_at, itemId: s.itemId, condition_id: s.condition_id }; });
+  out.by_spec = use.filter(function (c) { return c.bySpec; }).length;
+  out.condition_from_title = Object.keys(fromTitle);
+  if (!scaled) {
+    var prices = rows.map(function (s) { return s.unit_price; });
+    out.median = round2(median(prices)); out.low = round2(Math.min.apply(null, prices)); out.high = round2(Math.max.apply(null, prices));
+    out.level = known === rows.length ? 'exact' : 'close';
+  } else {
+    var per = rows.map(function (s) { return s.unit_price / lotOf(s); });
+    var best = Math.max.apply(null, per), lo = Math.min.apply(null, per);
+    var disc = target > 1 ? 0.9 : 1;
+    out.median = round2(Math.min(median(per) * target * disc, best * target));
+    out.low = round2(lo * target); out.high = round2(best * target);
+    out.level = 'scaled';
+    var sizes = {}; rows.forEach(function (s) { sizes[lotOf(s)] = 1; });
+    out.scaled = { n: rows.length, sizes: Object.keys(sizes).map(Number).sort(function (a, b) { return b - a; }), per_unit_low: round2(lo), per_unit_high: round2(best), target: target };
+    out.note = 'Scaled per unit: ' + rows.length + ' sale' + (rows.length === 1 ? '' : 's') + ' of ' + out.scaled.sizes.map(lotLabel).join(' and ') + ' ($' + lo.toFixed(2) + (lo === best ? '' : '-$' + best.toFixed(2)) + ' each) x ' + target + (disc < 1 ? ', minus 10% lot discount' : '') + '.';
+  }
+  out.rows = rows.slice(0, 8).map(function (s) { return { title: s.title, price: s.unit_price, lot: lotOf(s), sold_at: s.sold_at, itemId: s.itemId, condition_id: s.condition_id }; });
   return out;
 }
 
@@ -322,7 +393,7 @@ function activeAsksPath(query) {
 /** Active listings -> a trimmed median of what is left after accessories, wrong lot sizes and far-below noise are dropped. */
 function summarizeActives(body, query) {
   var rows = pricing.parseBrowseActives(body);
-  var reviewed = pricing.reviewActiveList(rows, query.family === 'new' ? 'new' : 'used', { conditionId: query.conditionId, identityTokens: query.tokens, isLot: query.lot > 1, lotQty: query.lot }, 0);
+  var reviewed = pricing.reviewActiveList(rows, query.family === 'new' ? 'new' : 'used', { conditionId: query.conditionId, identityTokens: query.tokens, isLot: query.lot > 1, lotQty: query.lot, powerSupply: !!query.powerSupply }, 0);
   var kept = reviewed.filter(function (r) { return r.kept && r.total > 0; });
   var totals = kept.map(function (r) { return r.total; });
   var tm = trimmedMedian(totals);
@@ -399,7 +470,11 @@ function priceFor(input, deps, cb) {
       var own = res.own, act = res.active;
       if (own && own.count > 0) {
         res.price = own.median; res.source = SOURCE.OWN; res.source_label = LABEL.xrt_sold_history; res.confidence = own.count >= 3 ? 'ok' : 'low';
-        res.comp_summary = own.count + ' of XRT\'s own sales (' + own.level + ' match), ' + own.from + (own.from === own.to ? '' : ' to ' + own.to) + ', $' + own.low.toFixed(2) + ' to $' + own.high.toFixed(2) + ', median ' + money(own.median) + '.';
+        res.comp_summary = own.level === 'scaled'
+          ? own.note + ' ' + own.from + (own.from === own.to ? '' : ' to ' + own.to) + ', price ' + money(own.median) + '.'
+          : own.count + ' of XRT\'s own sales (' + own.level + ' match), ' + own.from + (own.from === own.to ? '' : ' to ' + own.to) + ', $' + own.low.toFixed(2) + ' to $' + own.high.toFixed(2) + ', median ' + money(own.median) + '.';
+        if (own.by_spec) res.comp_summary += ' ' + own.by_spec + ' matched by spec (brand, watts, volts, amps).';
+        if (own.condition_from_title && own.condition_from_title.length) res.comp_summary += ' Condition from title (' + own.condition_from_title.join(', ') + ').';
       } else if (extCfg && extCfg.usedForPrice && ext && ext.median > 0 && !ext.error) {
         res.price = ext.median; res.source = SOURCE.EXTERNAL_FLAGGED; res.source_label = LABEL.external_sold_flagged; res.confidence = 'low';
         res.comp_summary = 'External test source: ' + ext.count + ' sales, median ' + money(ext.median) + '. XRT has no sales of this yet.';
@@ -439,7 +514,7 @@ function scanVerdict(result, sellThreshold, lotThreshold) {
 
 module.exports = {
   stripCpu: stripCpu, SOURCE: SOURCE, LABEL: LABEL, HISTORY_DAYS: HISTORY_DAYS, PAGE_SIZE: PAGE_SIZE,
-  buildQuery: buildQuery, productResearchUrl: productResearchUrl, emptyCache: emptyCache, saleKey: saleKey,
+  buildQuery: buildQuery, parseAdapterSpec: parseAdapterSpec, productResearchUrl: productResearchUrl, emptyCache: emptyCache, saleKey: saleKey,
   buyerOf: buyerOf, ordersToSales: ordersToSales, mergeSales: mergeSales, backfill: backfill, syncRecent: syncRecent, findOwnSolds: findOwnSolds,
   activeAsksPath: activeAsksPath, ownRowsForGrounding: ownRowsForGrounding, summarizeActives: summarizeActives, trimmedMedian: trimmedMedian,
   externalConfig: externalConfig, parseExternal: parseExternal, externalSoldTest: externalSoldTest,
