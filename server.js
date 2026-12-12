@@ -1668,7 +1668,7 @@ function logCompAttempt(sku, attempt){
 // The engine's answer for a draft, as it is saved on the record (listing.pricing_engine). external_sold_test stays its own field.
 function engineSummary(res){
   var out = { source: res.source, source_label: res.source_label, confidence: res.confidence, price: res.price, comp_summary: res.comp_summary,
-    query: res.query, own: res.own ? { count: res.own.count, level: res.own.level, from: res.own.from, to: res.own.to, median: res.own.median, low: res.own.low, high: res.own.high, by_spec: res.own.by_spec || 0, note: res.own.note || '' } : null,
+    query: res.query, own: res.own ? { count: res.own.count, level: res.own.level, from: res.own.from, to: res.own.to, median: res.own.median, low: res.own.low, high: res.own.high, by_spec: res.own.by_spec || 0, blank_as_new: res.own.blank_as_new || 0, scaled: res.own.scaled || null, note: res.own.note || '' } : null,
     active: res.active ? { kept: res.active.kept, ignored: res.active.ignored, median: res.active.median, low: res.active.low, high: res.active.high } : null,
     product_research_url: res.product_research_url, errors: res.errors || [], at: res.at };
   if(res.external_sold_test) out.external_sold_test = res.external_sold_test;
@@ -1679,8 +1679,20 @@ function priceInputFromRecord(record){
   // A range such as "100-240V" (an adapter's INPUT) is not the output number: ignored.
   var numOf = function(v){ var t = String(v == null ? '' : v); if(/\d\s*(?:-|to)\s*\d/i.test(t)) return 0; var m = t.match(/\d+(?:\.\d+)?/); return m ? parseFloat(m[0]) : 0; };
   // Wattage / Voltage / Amperage (an adapter's own specifics), when the record has them: they let the engine match an adapter by spec.
+  var watts = numOf(spec.Wattage) || numOf(spec['Max. Output Power']) || numOf(spec['Max Output Power']) || numOf(spec.Power);
+  var volts = numOf(spec.Voltage || spec['Output Voltage']);
+  var amps = numOf(spec.Amperage || spec['Output Current']);
+  // Whatever the specifics and the title leave out is read from the OUTPUT line of the description ("Output: 19.5V == 4.62A"), never the input line.
+  if(!(watts > 0 && volts > 0 && amps > 0) && l.description_html){
+    var d = priceEngine.parseOutputSpec(l.description_html);
+    watts = watts || d.watts; volts = volts || d.volts; amps = amps || d.amps;
+  }
+  if(!(watts > 0 && volts > 0 && amps > 0) && l.description){
+    var d2 = priceEngine.parseOutputSpec(l.description);
+    watts = watts || d2.watts; volts = volts || d2.volts; amps = amps || d2.amps;
+  }
   return { title: l.title, brand: spec.Brand, model: spec.Model, conditionId: l.condition_id, categoryId: (record && record.ebay_category_id) || l.category_id, lotSize: l.is_lot ? l.lot_quantity : 1,
-    watts: numOf(spec.Wattage), volts: numOf(spec.Voltage || spec['Output Voltage']), amps: numOf(spec.Amperage || spec['Output Current']) };
+    watts: watts, volts: volts, amps: amps };
 }
 // Sold comps from XRT's own history (Tier 1), tightened active asks (Tier 3), the Product Research link and the OFF-by-default external test
 // (Tier 2), through the shared engine. Own sales set the price; asks only fall back / cap; the external test never touches the price.

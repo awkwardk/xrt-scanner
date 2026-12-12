@@ -105,6 +105,13 @@ function titleConditionHint(title){
   var m = t.match(/\b(new\s+old\s+stock|factory\s+sealed|sealed(?!\s+(?:lead|unit|beam|bearings?|enclosure|connectors?|switch|battery|batteries|cells?|relays?))|brand\s+new|new\s+open\s+box)\b/i);
   return m ? m[1].replace(/\s+/g, ' ').toUpperCase() : '';
 }
+// XRT's own sold history leaves the condition blank on eBay New items. A blank own sale whose title does not say used / for parts / parts only /
+// as-is can therefore be a New or New Open Box item (it stays usable for used items too, as before).
+function blankOwnSaleMaybeNew(comp){
+  if(!comp || !comp.ownHistory) return false;
+  if(parseInt(comp.conditionId, 10) || String(comp.condition || '').trim()) return false;
+  return !/\b(used|pre-?owned|refurbished|for\s+parts|parts\s+only|as[- ]is|not\s+working)\b/i.test(String(comp.title || ''));
+}
 function compFamily(comp){
   var id = parseInt(comp && comp.conditionId, 10);
   var cond = String((comp && comp.condition) || '');
@@ -154,8 +161,13 @@ function titleHead(text){
   var cut = t.search(/\b(?:with|w\/o|includes?|included|including|incl|plus|and)\b|\bw\/|[+&,;]/i);
   return cut > 0 ? t.slice(0, cut) : t;
 }
+var DEVICE_WORD_RE = /\b(dock(?:ing)?(?:\s+stations?)?|laptops?|notebooks?|desktops?|monitors?|computers?|servers?|projectors?|printers?|consoles?|switches?|phones?|routers?|tablets?|chromebooks?|macbooks?|thin\s+clients?|ipads?)\b/i;
 function isPowerSupplyItem(text){
-  return SUPPLY_WORD_RE.test(titleHead(text));
+  var t = String(text || '');
+  // "Dell Latitude 5520 Laptop 90W AC Adapter included": the adapter comes with the laptop, so this is a laptop.
+  var bundled = t.match(/\b(?:ac\s*adapters?|ac\/dc\s*adapters?|power\s*adapters?|power\s*supplies|power\s*supply|chargers?|psu)\s+(?:is\s+|are\s+)?(?:included|incl\.?)\b/i);
+  if(bundled && DEVICE_WORD_RE.test(t.slice(0, bundled.index))) t = t.slice(0, bundled.index);
+  return SUPPLY_WORD_RE.test(titleHead(t));
 }
 // For an adapter listing a cord or "w/ Power Cords" is part of the product. A cord or cable sold on its own is an add-on, and so is anything
 // that is not the maker's own (replacement, compatible, aftermarket, generic, clone, universal).
@@ -167,6 +179,15 @@ function powerSupplyAccessory(title){
   if(/\b(cords?|cables?)\s+only\b|\bonly\s+(an?\s+)?(power\s+)?(cords?|cables?)\b/i.test(t)) return true;       // "Power Cord Only", "Cable only"
   var beforeFor = t.split(/\bfor\b/i)[0];
   if(/\b(cords?|cables?)\b/i.test(beforeFor) && !SUPPLY_WORD_RE.test(beforeFor) && !/\b(adapters?|adaptors?)\b/i.test(beforeFor)) return true;   // "Power Cord for Dell 90W AC Adapter"
+  // A cord or cable counts as part of the adapter only when the title says it comes WITH it ("w/ Power Cords", "with Power Cord", "+ Power Cord",
+  // "Power Cord Included"). "AC Adapter Power Cable", "AC Adapter DC Power Jack Cable" and "Charger Cable" are the cable sold on its own.
+  var re = /\b(?:cords?|cables?)\b/ig, m;
+  while((m = re.exec(t))){
+    var before = t.slice(Math.max(0, m.index - 24), m.index);
+    var after = t.slice(m.index + m[0].length, m.index + m[0].length + 14);
+    var together = /(?:\bwith|\bw\/|\+|\bplus|\bincludes?|\bincluding|\bincl\.?|&|\band)\s*(?:an?\s+|the\s+|\d+\s*)?(?:[\w-]+\s+){0,2}$/i.test(before) || /^\s*(?:s\b)?\s*(?:included|incl\b)/i.test(after);
+    if(!together) return true;
+  }
   return false;
 }
 function powerSupplyOnly(title){
@@ -320,6 +341,7 @@ function groundPrice(opts){
   function usable(comp, family){
     var f = compFamily(comp);
     if(family === 'used') return f === 'used' || f === 'unknown';
+    if(family === 'new' && f === 'unknown' && blankOwnSaleMaybeNew(comp)) return true;      // eBay leaves the condition blank on New items
     return f === family;
   }
   var soldOpts = { now: opts.now, identityTokens: opts.identityTokens };
@@ -471,6 +493,8 @@ function groundPrice(opts){
     var fromTitle = {};
     matched.forEach(function(c){ if(c.ownHistory && !parseInt(c.conditionId, 10) && !String(c.condition || '') && titleConditionHint(c.title)) fromTitle[titleConditionHint(c.title)] = 1; });
     if(Object.keys(fromTitle).length) note += ' Condition from title (' + Object.keys(fromTitle).join(', ') + ').';
+    var blankNew = familyWant === 'new' ? matched.filter(function(c){ return compFamily(c) === 'unknown' && blankOwnSaleMaybeNew(c); }).length : 0;
+    if(blankNew) note += ' ' + blankNew + ' sale' + (blankNew === 1 ? '' : 's') + ' with no condition recorded counted as New (eBay leaves it blank on New items).';
     var bySpec = matched.filter(function(c){ return c.bySpec; }).length;
     if(bySpec) note += ' ' + bySpec + ' sale' + (bySpec === 1 ? '' : 's') + ' matched by spec (brand, watts, volts, amps).';
   }
@@ -826,7 +850,7 @@ module.exports = {
   roundMoney: roundMoney,
   buyerTotal: buyerTotal,
   identityTokens: identityTokens,
-  isAccessoryTitle: isAccessoryTitle, isPowerSupplyItem: isPowerSupplyItem, titleConditionHint: titleConditionHint, compLot: compLot,
+  isAccessoryTitle: isAccessoryTitle, isPowerSupplyItem: isPowerSupplyItem, titleConditionHint: titleConditionHint, compLot: compLot, blankOwnSaleMaybeNew: blankOwnSaleMaybeNew,
   modelEstimate: modelEstimate,
   askGroundedListing: askGroundedListing,
   groundPrice: groundPrice,

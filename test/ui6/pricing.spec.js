@@ -239,3 +239,21 @@ test('Settings has the XRT sold history panel (admin), reads the status and star
   expect(errors()).toEqual([]);
   await ctx.close();
 });
+
+test('/listings2 card: scaling from single-unit sales is worded differently from scaling from other lot sizes', async ({ browser }) => {
+  const f = path.join(DATA, 'items', '3185', 'listing.json');
+  const orig = fs.readFileSync(f, 'utf8');
+  try {
+    for (const k of [[[1], /of XRT's single-unit sales, scaled per unit/], [[25], /of XRT's sales of other lot sizes, scaled per unit/], [[25, 1], /of XRT's sales of other lot sizes, scaled per unit/]]) {
+      const rec = JSON.parse(orig);
+      rec.listing.pricing_engine = Object.assign({}, rec.listing.pricing_engine, { source: 'xrt_sold_history', source_label: 'XRT sold history',
+        own: { count: 4, level: 'scaled', from: '2026-11-01', to: '2026-11-21', median: 48, low: 40, high: 57, scaled: { n: 4, sizes: k[0], per_unit_low: 4, per_unit_high: 4.8, target: 12 } } });
+      fs.writeFileSync(f, JSON.stringify(rec));
+      const { ctx, page, errors } = await open(browser, '1111', '/listings2');
+      await expect(page.locator('#pricing_3185')).toContainText('XRT sold history');
+      expect(await page.locator('#pricing_3185').textContent()).toMatch(k[1]);
+      expect(errors()).toEqual([]);
+      await ctx.close();
+    }
+  } finally { fs.writeFileSync(f, orig); }
+});

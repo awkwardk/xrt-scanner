@@ -106,6 +106,16 @@ function parseAdapterSpec(text) {
   var w = t.match(/\b(\d{1,3}(?:\.\d+)?)\s*(?:w|watts?)\b/i), v = t.match(/\b(\d{1,2}(?:\.\d+)?)\s*(?:v|volts?)\b/i), a = t.match(/\b(\d{1,2}(?:\.\d+)?)\s*(?:a|amps?|amperes?)\b/i);
   return { watts: w ? parseFloat(w[1]) : 0, volts: v ? parseFloat(v[1]) : 0, amps: a ? parseFloat(a[1]) : 0 };
 }
+/** The OUTPUT numbers from a description ("Output: 19.5V == 4.62A"). Input ranges and input amps ("100-240V", "1.5A") are never read. */
+function parseOutputSpec(html) {
+  var text = String(html == null ? '' : html).replace(/<[^>]+>/g, '\n').replace(/&nbsp;/g, ' ');
+  var out = { watts: 0, volts: 0, amps: 0 }, re = /\boutput\b[^\n]{0,80}/ig, m;
+  while ((m = re.exec(text))) {                                   // every "Output ..." line fills what is still missing
+    var got = parseAdapterSpec(m[0].replace(/\d+(?:\.\d+)?\s*[-\u2013]\s*\d+(?:\.\d+)?\s*(?:v|a|hz|w)\b/ig, ' '));
+    out.watts = out.watts || got.watts; out.volts = out.volts || got.volts; out.amps = out.amps || got.amps;
+  }
+  return out;
+}
 function brandOf(text) {
   var words = String(text || '').toLowerCase().split(/[^a-z]+/);
   for (var i = 0; i < words.length; i++) if (BRANDS.indexOf(words[i]) >= 0) return words[i] === 'hewlett' ? 'hp' : words[i];
@@ -283,6 +293,20 @@ function syncRecent(cache, deps, opts, done) {
   });
 }
 
+/** Is a sale compatible with the item's condition? Returns { ok, hint }. Parts never mix with working; a blank own sale may be New (see blankOwnSaleMaybeNew). */
+function conditionCheck(query, s) {
+  var comp = { conditionId: s.condition_id, title: s.title, condition: '', ownHistory: true };
+  var fam = pricing.compFamily(comp), ok, hint = '', blankNew = false;
+  if (fam === 'unknown') {
+    if (query.family === 'new') { ok = pricing.blankOwnSaleMaybeNew(comp); blankNew = ok; }
+    else ok = query.family === 'used';          // a sale of unknown condition is used, or New when the title does not say otherwise (above)
+  }
+  else if (query.family === 'parts') ok = fam === 'parts';
+  else if (query.family === 'new') ok = fam === 'new';
+  else ok = fam === 'used';
+  if (ok && fam === 'new' && !s.condition_id) hint = pricing.titleConditionHint(s.title);
+  return { ok: ok, hint: hint, blankNew: blankNew };
+}
 /**
  * The sales that are this model, from the last two years. When the exact model has fewer than 3 sales and the item is a power supply with
  * a known brand, watts, volts and amps, sales of the same brand with all three of those numbers are added too ("matched by spec").
@@ -296,10 +320,12 @@ function modelSales(cache, query, now) {
   });
   var exact = all.filter(function (s) { return matchesTokens(query, s.title) && !isAccessorySale(s, query); });
   var out = exact.map(function (s) { return { s: s, bySpec: false }; });
-  if (exact.length < 3 && query.powerSupply && query.spec) {
+  // "Fewer than 3 exact-model sales" counts only the sales this item can use (its condition), so exact sales of another condition cannot block the fallback.
+  var usableExact = exact.filter(function (s) { return conditionCheck(query, s).ok; }).length;
+  if (usableExact < 3 && query.powerSupply && query.spec) {
     var have = {}; exact.forEach(function (s) { have[s.key || s.title] = 1; });
     all.forEach(function (s) {
-      if (have[s.key || s.title] || isAccessorySale(s, query) || !sameSpec(s, query.spec)) return;
+      if (have[s.key || s.title] || isAccessorySale(s, query) || !sameSpec(s, query.spec) || !conditionCheck(query, s).ok) return;
       out.push({ s: s, bySpec: true });
     });
   }
@@ -328,19 +354,14 @@ function lotLabel(n) { return n > 1 ? 'Lot of ' + n : 'single units'; }
 function findOwnSolds(cache, query, opts) {
   opts = opts || {};
   var now = opts.now || Date.now();
-  var out = { count: 0, median: 0, low: 0, high: 0, from: '', to: '', level: 'none', rows: [], by_spec: 0, condition_from_title: [], note: '' };
+  var out = { count: 0, median: 0, low: 0, high: 0, from: '', to: '', level: 'none', rows: [], by_spec: 0, blank_as_new: 0, condition_from_title: [], note: '' };
   if (!query || !query.tokens.length) return out;                      // no model number: nothing is a close match
   var fromTitle = {};
   var cands = modelSales(cache, query, now).filter(function (c) {
-    var s = c.s;
-    var fam = pricing.compFamily({ conditionId: s.condition_id, title: s.title, condition: '' });
-    var ok;
-    if (fam === 'unknown') ok = query.family === 'used';              // a sale of unknown condition is only ever used for a used-condition item
-    else if (query.family === 'parts') ok = fam === 'parts';
-    else if (query.family === 'new') ok = fam === 'new';
-    else ok = fam === 'used';
-    if (ok && fam === 'new' && !s.condition_id) { var h = pricing.titleConditionHint(s.title); if (h) c.hint = h; }
-    return ok;
+    var chk = conditionCheck(query, c.s);
+    if (chk.ok && chk.hint) c.hint = chk.hint;
+    if (chk.ok && chk.blankNew) c.blankNew = true;
+    return chk.ok;
   });
   var target = query.lot || 1;
   var lotOf = function (s) { return Math.max(1, parseInt(s.lot, 10) || 1); };
@@ -361,6 +382,7 @@ function findOwnSolds(cache, query, opts) {
   out.from = dateOnly(Date.parse(rows[rows.length - 1].sold_at));
   out.to = dateOnly(Date.parse(rows[0].sold_at));
   out.by_spec = use.filter(function (c) { return c.bySpec; }).length;
+  out.blank_as_new = use.filter(function (c) { return c.blankNew; }).length;
   out.condition_from_title = Object.keys(fromTitle);
   if (!scaled) {
     var prices = rows.map(function (s) { return s.unit_price; });
@@ -479,6 +501,7 @@ function priceFor(input, deps, cb) {
         res.comp_summary = own.level === 'scaled'
           ? own.note + ' ' + own.from + (own.from === own.to ? '' : ' to ' + own.to) + ', price ' + money(own.median) + '.'
           : own.count + ' of XRT\'s own sales (' + own.level + ' match), ' + own.from + (own.from === own.to ? '' : ' to ' + own.to) + ', $' + own.low.toFixed(2) + ' to $' + own.high.toFixed(2) + ', median ' + money(own.median) + '.';
+        if (own.blank_as_new) res.comp_summary += ' ' + own.blank_as_new + ' sale' + (own.blank_as_new === 1 ? '' : 's') + ' with no condition recorded counted as New (eBay leaves it blank on New items).';
         if (own.by_spec) res.comp_summary += ' ' + own.by_spec + ' matched by spec (brand, watts, volts, amps).';
         if (own.condition_from_title && own.condition_from_title.length) res.comp_summary += ' Condition from title (' + own.condition_from_title.join(', ') + ').';
       } else if (extCfg && extCfg.usedForPrice && ext && ext.median > 0 && !ext.error) {
@@ -520,7 +543,7 @@ function scanVerdict(result, sellThreshold, lotThreshold) {
 
 module.exports = {
   stripCpu: stripCpu, SOURCE: SOURCE, LABEL: LABEL, HISTORY_DAYS: HISTORY_DAYS, PAGE_SIZE: PAGE_SIZE,
-  buildQuery: buildQuery, parseAdapterSpec: parseAdapterSpec, productResearchUrl: productResearchUrl, emptyCache: emptyCache, saleKey: saleKey,
+  buildQuery: buildQuery, parseAdapterSpec: parseAdapterSpec, parseOutputSpec: parseOutputSpec, productResearchUrl: productResearchUrl, emptyCache: emptyCache, saleKey: saleKey,
   buyerOf: buyerOf, ordersToSales: ordersToSales, mergeSales: mergeSales, backfill: backfill, syncRecent: syncRecent, findOwnSolds: findOwnSolds,
   activeAsksPath: activeAsksPath, ownRowsForGrounding: ownRowsForGrounding, summarizeActives: summarizeActives, trimmedMedian: trimmedMedian,
   externalConfig: externalConfig, parseExternal: parseExternal, externalSoldTest: externalSoldTest,

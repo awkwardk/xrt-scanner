@@ -3831,6 +3831,13 @@ section('OWN SOLD MATCHING (round 8)');
   var spec = engine.findOwnSolds(c2, q);
   test('an adapter matches by brand + watts + volts + amps (all three), never by watts alone', spec.count === 1 && spec.by_spec === 1 && spec.median === 28);
   test('no sales at all is still no data', engine.findOwnSolds(engine.emptyCache(), q).count === 0);
+  var bc = engine.emptyCache(); bc.sales.a = sale(1, 'Dell WD19S Docking Station', 100); bc.sales.b = sale(2, 'Dell WD19S Docking Station', 60); bc.sales.b.condition_id = 3000;
+  var asNew = engine.findOwnSolds(bc, engine.buildQuery({ title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 1500 }));
+  test('a blank-condition own sale counts for New / New Open Box; explicit Used does not', asNew.count === 1 && asNew.median === 100 && asNew.blank_as_new === 1);
+  var pq = engine.buildQuery({ title: 'Dell LA90PM130 90W AC Adapter', model: 'LA90PM130' });
+  test('an adapter cord or cable sold on its own is an accessory; with a cord is not', pricing.isAccessoryTitle('Dell 90W AC Adapter Power Cable LA90PM130', pq.tokens, { powerSupply: true }) === true && pricing.isAccessoryTitle('Dell LA90PM130 AC Adapter DC Power Jack Cable', pq.tokens, { powerSupply: true }) === true && pricing.isAccessoryTitle('Dell 90W AC Adapter LA90PM130 with Power Cord', pq.tokens, { powerSupply: true }) === false);
+  test('a laptop that includes an adapter is not an adapter', pricing.isPowerSupplyItem('Dell Latitude 5520 Laptop 90W AC Adapter included') === false && pricing.isPowerSupplyItem('Dell 90W AC Adapter') === true);
+  test('adapter output spec is read from the description Output line, not the input line', JSON.stringify(engine.parseOutputSpec('<li>Input: 100-240V 1.5A</li><li>Output: 19.5V == 4.62A</li>')) === JSON.stringify({ watts: 0, volts: 19.5, amps: 4.62 }));
 })();
 
 section('EBAY DAILY LIMIT');
