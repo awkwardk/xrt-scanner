@@ -232,7 +232,10 @@ test('findOwnSolds: whole-word model match, accessories ignored, unknown conditi
   // a parts item is never priced from sales of unknown condition
   assert.strictEqual(E2.findOwnSolds(cache, E2.buildQuery({ title: 'Lenovo ThinkPad T480', conditionId: 7000 })).count, 0);
   // "Lot of 3" in a scanned title is a lot query, so single sales do not price it
-  assert.strictEqual(E2.findOwnSolds(cache, E2.buildQuery({ title: 'Lot of 3 Lenovo ThinkPad T480' })).count, 0);
+  // Changed on purpose (round 8): a lot is no longer left unpriced when only other lot sizes sold. It is scaled per unit (300 x 3, minus 10%),
+  // and it says so. It is never the single price.
+  const lot3 = E2.findOwnSolds(cache, E2.buildQuery({ title: 'Lot of 3 Lenovo ThinkPad T480' }));
+  assert.strictEqual(lot3.level, 'scaled'); assert.strictEqual(lot3.median, 810); assert.match(lot3.note, /^Scaled per unit: 1 sale of single units \(\$300\.00 each\) x 3, minus 10% lot discount\./);
 });
 test('syncRecent: a failed sync leaves the saved cache "done", so the next sync still runs', function () { return new Promise(function (done) {
   const E2 = require('../xrt-price-engine');
@@ -350,4 +353,368 @@ test('backfill re-run enriches stored rows and reports how many (bf.enriched)', 
       });
     });
   });
+});
+
+// ───────────── round 8: lots scaled per unit, adapters, unknown condition, matching by spec ─────────────
+const P8 = require('../xrt-pricing');
+const mkSale = function (id, title, price, extra) {
+  return Object.assign({ key: 'S' + id, orderId: 'S' + id, itemId: '6' + id, title: title, unit_price: price, qty: 1, lot: pricing8lot(title), sold_at: new Date(Date.now() - (5 + id) * 86400000).toISOString(), condition_id: null }, extra || {});
+};
+function pricing8lot(title) { const m = String(title).match(/\blot of (\d+)/i); return m ? parseInt(m[1], 10) : 1; }
+const cache8 = function (sales) { const c = E.emptyCache(); sales.forEach(function (s) { c.sales[s.key] = s; }); return c; };
+const own8 = function (cache, input) { return E.findOwnSolds(cache, E.buildQuery(input)); };
+const ground8 = function (cache, input, extra) {
+  const q = E.buildQuery(input);
+  const l = Math.max(1, q.lot);
+  return P8.groundPrice(Object.assign({ aiPrice: 0, conditionId: input.conditionId || 3000, isLot: l > 1, lotQty: l, solds: E.ownRowsForGrounding(cache, q), identityTokens: q.tokens, powerSupply: q.powerSupply, now: Date.now(),
+    activeNew: [], activeUsed: [] }, extra || {}));
+};
+
+test('lot scaling: WD19S Lot of 2 priced from a Lot of 5 at $300 is $60 a unit, scaled, with the 10% lot discount and a note that says so', function () {
+  const cache = cache8([mkSale(1, 'Lot of 5 Dell WD19S USB-C Docking Station 180W', 300)]);
+  const input = { title: 'Lot of 2 Dell WD19S Docking Stations', brand: 'Dell', model: 'WD19S', conditionId: 3000, lotSize: 2 };
+  const o = own8(cache, input);
+  assert.equal(o.level, 'scaled'); assert.equal(o.scaled.per_unit_low, 60); assert.equal(o.scaled.per_unit_high, 60);
+  assert.equal(o.median, 108);                                                  // 60 x 2 x 0.9
+  assert.match(o.note, /^Scaled per unit: 1 sale of Lot of 5 \(\$60\.00 each\) x 2, minus 10% lot discount\.$/);
+  const g = ground8(cache, input);
+  assert.equal(g.price_basis, 'unit_x_lot_scaled'); assert.equal(g.suggested_price, 108);
+  assert.match(g.price_note, /Scaled per unit: 1 sale of Lot of 5 \(\$60\.00 each\) x 2, minus 10% lot discount = \$108\.00/);
+  assert.equal(g.no_sold_data, false); assert.ok(g.price_high <= 120);
+  // the same lot size sold: that is used, not the scaling
+  const same = cache8([mkSale(1, 'Lot of 5 Dell WD19S Docking Station', 300), mkSale(2, 'Lot of 2 Dell WD19S Docking Station', 130), mkSale(3, 'Lot of 2 Dell WD19S Docking Stations', 150)]);
+  const o2 = own8(same, input); assert.equal(o2.level, 'close'); assert.equal(o2.count, 2); assert.equal(o2.median, 140);
+  assert.equal(ground8(same, input).price_basis, 'lot_comps');
+  // single sales exist: they come before other lot sizes (the existing per-unit rule)
+  const withSingles = cache8([mkSale(1, 'Lot of 5 Dell WD19S Docking Station', 300), mkSale(2, 'Dell WD19S Docking Station', 70)]);
+  assert.equal(ground8(withSingles, input).price_basis, 'unit_x_lot');
+});
+test('lot scaling: LA90PM130 Lot of 12 from seven "Lot of 25 ... w/ Power Cords" sales: kept (not an accessory), scaled to about $4.50 each x 12', function () {
+  const prices = [99.99, 104.99, 109.99, 112.49, 114.99, 117.49, 119.99];
+  const cache = cache8(prices.map(function (p, i) { return mkSale(i + 1, 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', p); }));
+  const input = { title: 'Lot of 12 Dell LA90PM130 90W AC Adapters', brand: 'Dell', model: 'LA90PM130', conditionId: 3000, lotSize: 12 };
+  const q = E.buildQuery(input);
+  assert.equal(q.powerSupply, true); assert.equal(q.lot, 12);
+  const o = own8(cache, input);
+  assert.equal(o.count, 7); assert.equal(o.level, 'scaled');
+  assert.equal(o.scaled.per_unit_low, 4); assert.equal(o.scaled.per_unit_high, 4.8);
+  assert.match(o.note, /^Scaled per unit: 7 sales of Lot of 25 \(\$4\.00-\$4\.80 each\) x 12, minus 10% lot discount\.$/);
+  assert.ok(o.median > 45 && o.median < 50, 'median ' + o.median);
+  const g = ground8(cache, input);
+  assert.equal(g.price_basis, 'unit_x_lot_scaled'); assert.ok(g.suggested_price > 45 && g.suggested_price < 50);
+  assert.match(g.price_note, /Scaled per unit: 7 sales of Lot of 25 \(\$4\.00-\$4\.80 each\) x 12/);
+  assert.ok(g.suggested_price <= 4.8 * 12 + 0.01, 'never above the best per-unit price x 12');
+  // the old rule would have thrown these away as accessories: confirm the flag is what keeps them
+  assert.equal(P8.isAccessoryTitle('Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', q.tokens, { powerSupply: false }), true);
+  assert.equal(P8.isAccessoryTitle('Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', q.tokens, { powerSupply: true }), false);
+});
+test('accessories: a real adapter listing is kept, true accessories are still rejected for docks, laptops and adapters', function () {
+  const reject = function (input, titles) {
+    const q = E.buildQuery(input);
+    titles.forEach(function (t) { assert.equal(E.ownRowsForGrounding(cache8([mkSale(1, t, 50)]), q).length, 0, 'rejected: ' + t); });
+  };
+  const keep = function (input, titles) {
+    const q = E.buildQuery(input);
+    titles.forEach(function (t) { assert.equal(E.ownRowsForGrounding(cache8([mkSale(1, t, 50)]), q).length, 1, 'kept: ' + t); });
+  };
+  reject({ title: 'Dell WD19S Docking Station', model: 'WD19S' }, ['Cooling Fan for Dell WD19S', 'Dell WD19S Dock Cover', 'Mounting Bracket for Dell WD19S Docking Station']);
+  reject({ title: 'Dell Latitude 5520 Laptop', model: 'Latitude 5520' }, ['Power Cord for Dell Latitude 5520', 'AC Adapter for Dell Latitude 5520']);
+  reject({ title: 'Lenovo ThinkPad T480 Laptop', model: 'T480' }, ['AC Adapter for Lenovo T480', 'Charger for Lenovo ThinkPad T480']);
+  reject({ title: 'Dell LA90PM130 90W AC Adapter', model: 'LA90PM130' }, ['Cooling Fan for Dell LA90PM130 Adapter', 'Mounting Bracket LA90PM130 Adapter', 'Power Cord only LA90PM130', 'Cover Case for Dell LA90PM130 90W adapter']);
+  keep({ title: 'Dell LA90PM130 90W AC Adapter', model: 'LA90PM130' }, ['Dell 90W AC Adapter LA90PM130 w/ Power Cord', 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', 'Dell LA90PM130 90W Charger Power Supply']);
+  keep({ title: 'Dell WD19S Docking Station', model: 'WD19S' }, ['Dell WD19S Docking Station with 180W Power Adapter']);
+});
+test('unknown condition: a blank-condition NOS / sealed / brand new title is New, a plain blank sale is used only, "unsealed" and "not sealed" are not New', function () {
+  const nos = mkSale(1, 'Dell WD19S Docking Station NOS', 120), plain = mkSale(2, 'Dell WD19S Docking Station', 80);
+  const cache = cache8([nos, plain]);
+  const base = { title: 'Dell WD19S Docking Station', brand: 'Dell', model: 'WD19S' };
+  // Changed on purpose (PR #70 review): eBay leaves the condition blank on New items, so a plain blank own sale is New-compatible too (it no
+  // longer sits out for New / New Open Box). Explicit Used and For Parts sales still do.
+  const asNew = own8(cache, Object.assign({ conditionId: 1000 }, base));
+  assert.equal(asNew.count, 2); assert.equal(asNew.median, 100); assert.deepEqual(asNew.condition_from_title, ['NOS']); assert.equal(asNew.blank_as_new, 1);
+  const asUsed = own8(cache, Object.assign({ conditionId: 3000 }, base));
+  assert.equal(asUsed.count, 1); assert.equal(asUsed.median, 80); assert.deepEqual(asUsed.condition_from_title, []);
+  ['New Old Stock', 'Factory Sealed', 'Sealed', 'Brand New', 'New Open Box', 'NOS'].forEach(function (w) {
+    assert.equal(P8.compFamily({ title: 'Dell WD19S Docking Station ' + w }), 'new', w);
+  });
+  ['Unsealed', 'Not Sealed', 'unsealed box', 'no longer sealed'].forEach(function (w) { assert.equal(P8.compFamily({ title: 'Dell WD19S Docking Station ' + w }), 'unknown', w); });
+  assert.equal(P8.compFamily({ title: 'Dell WD19S NOS', conditionId: 3000 }), 'used', 'a real condition id wins over the title');
+  // grounded price for a New item says where the condition came from
+  const g = ground8(cache, Object.assign({ conditionId: 1000 }, base), { sealed: true });
+  assert.equal(g.suggested_price, 100); assert.match(g.price_note, /Condition from title \(NOS\)/); assert.match(g.price_note, /1 sale with no condition recorded counted as New/);   // changed on purpose: the plain blank sale ($80) now counts for New too
+  assert.doesNotMatch(ground8(cache, Object.assign({ conditionId: 3000 }, base)).price_note, /Condition from title/);
+});
+test('adapter spec fallback: under 3 exact matches, same brand + watts + volts + amps matches ("matched by spec"); never watts alone; not when 3 exact matches exist', function () {
+  const input = { title: 'Dell LA90PM130 90W 19.5V 4.62A AC Adapter', brand: 'Dell', model: 'LA90PM130', conditionId: 1000 };
+  const q = E.buildQuery(input);
+  assert.deepEqual(q.spec, { brand: 'dell', watts: 90, volts: 19.5, amps: 4.62 });
+  const cache = cache8([
+    mkSale(1, 'Dell 01XMKR 90W 19.5V 4.62A NOS AC Adapter', 28),
+    mkSale(2, 'Dell 90W AC Adapter 19.5V 3.34A NOS', 40),                // amps differ
+    mkSale(3, 'Dell 90W Adapter 20V 4.5A NOS', 41),                      // volts and amps differ
+    mkSale(4, 'HP 90W 19.5V 4.62A NOS Adapter', 42),                     // other brand
+    mkSale(5, 'Dell 90W Charger NOS', 43)                                // watts alone
+  ]);
+  const o = E.findOwnSolds(cache, q);
+  assert.equal(o.count, 1); assert.equal(o.by_spec, 1); assert.equal(o.median, 28); assert.deepEqual(o.condition_from_title, ['NOS']);
+  const rows = E.ownRowsForGrounding(cache, q);
+  assert.equal(rows.length, 1); assert.equal(rows[0].bySpec, true);
+  const g = ground8(cache, input, { sealed: true });
+  assert.equal(g.suggested_price, 28); assert.match(g.price_note, /1 sale matched by spec/);
+  // three exact-model sales: no spec widening
+  const exact = cache8([mkSale(1, 'Dell LA90PM130 90W Adapter NOS', 30), mkSale(2, 'Dell LA90PM130 90W Adapter NOS', 32), mkSale(3, 'Dell LA90PM130 90W Adapter NOS', 34), mkSale(4, 'Dell 01XMKR 90W 19.5V 4.62A NOS', 20)]);
+  const o2 = E.findOwnSolds(exact, q); assert.equal(o2.count, 3); assert.equal(o2.by_spec, 0);
+  // no spec on the item: no widening at all
+  const noSpec = E.buildQuery({ title: 'Dell LA90PM130 90W AC Adapter', brand: 'Dell', model: 'LA90PM130', conditionId: 1000 });
+  assert.equal(noSpec.spec, null); assert.equal(E.findOwnSolds(cache, noSpec).count, 0);
+  // not a power supply: no spec matching even with numbers in the title
+  assert.equal(E.buildQuery({ title: 'Dell WD19S Docking Station 19.5V 4.62A 90W', brand: 'Dell', model: 'WD19S' }).spec, null);
+  // item specifics (Wattage / Voltage / Amperage) are used when the title lacks them
+  const q2 = E.buildQuery({ title: 'Dell LA90PM130 AC Adapter', brand: 'Dell', model: 'LA90PM130', watts: 90, volts: 19.5, amps: 4.62 });
+  assert.deepEqual(q2.spec, { brand: 'dell', watts: 90, volts: 19.5, amps: 4.62 });
+});
+test('edge cases: lot size 0 or 1 is a single, singles are unchanged, empty or missing history is no data, junk sales never throw', function () {
+  const cache = cache8([mkSale(1, 'Dell WD19S Docking Station', 70), mkSale(2, 'Dell WD19S Docking Station', 90), mkSale(3, 'Lot of 5 Dell WD19S Docking Station', 300)]);
+  [0, 1, '', null, undefined].forEach(function (n) { assert.equal(E.buildQuery({ title: 'Dell WD19S Docking Station', model: 'WD19S', lotSize: n }).lot, 1); });
+  const o = own8(cache, { title: 'Dell WD19S Docking Station', model: 'WD19S', lotSize: 1 });
+  assert.equal(o.count, 2); assert.equal(o.median, 80); assert.equal(o.level, 'close');              // the Lot of 5 is not a single
+  assert.equal(ground8(cache, { title: 'Dell WD19S Docking Station', model: 'WD19S' }).price_basis, 'sold_median');
+  // only lots sold, a single is wanted: a single is never priced from a bulk lot (not by the engine, not by the grounded price)
+  const lotsOnly = cache8([mkSale(1, 'Lot of 5 Dell WD19S Docking Station', 300)]);
+  const s1 = own8(lotsOnly, { title: 'Dell WD19S Docking Station', model: 'WD19S', lotSize: 1 });
+  assert.equal(s1.count, 0); assert.equal(s1.level, 'none');
+  assert.equal(ground8(lotsOnly, { title: 'Dell WD19S Docking Station', model: 'WD19S' }).no_sold_data, true);
+  // empty / missing history: nothing, and the price check keeps the no-data message
+  [E.emptyCache(), null, undefined, { sales: null }].forEach(function (c) {
+    const e = own8(c, { title: 'Dell WD19S Docking Station', model: 'WD19S', lotSize: 2 });
+    assert.equal(e.count, 0); assert.equal(e.level, 'none');
+    const gp = ground8(c || E.emptyCache(), { title: 'Dell WD19S Docking Station', model: 'WD19S', lotSize: 2 });
+    assert.equal(gp.no_sold_data, true); assert.match(gp.price_note, /No sales found/);
+  });
+  const junk = { sales: { a: null, b: { title: 5 }, c: { title: 'Dell WD19S', sold_at: 'bad', unit_price: 5 }, d: { title: 'Dell WD19S', sold_at: new Date().toISOString(), unit_price: 'free', lot: 'x' } } };
+  assert.doesNotThrow(function () { own8(junk, { title: 'Dell WD19S', model: 'WD19S', lotSize: 2 }); E.ownRowsForGrounding(junk, E.buildQuery({ title: 'Dell WD19S', model: 'WD19S' })); });
+});
+test('scaled price end to end: applyGroundedPrice on a Lot of 2 / Lot of 12 draft uses XRT sales and says why; a person\'s override is untouched', function () {
+  const mkRec = function (title, model, lot, spec) { return { sku: '9', listing: { title: title, is_lot: true, lot_quantity: lot, condition_id: 3000, item_specifics: Object.assign({ Brand: 'Dell', Model: model }, spec || {}), suggested_price: 0 }, meta: {} }; };
+  const wd = mkRec('Lot of 2 Dell WD19S Docking Stations', 'WD19S', 2);
+  const cache = cache8([mkSale(1, 'Lot of 5 Dell WD19S USB-C Docking Station 180W', 300)]);
+  P8.applyGroundedPrice(wd, { sold: E.ownRowsForGrounding(cache, E.buildQuery({ title: wd.listing.title, brand: 'Dell', model: 'WD19S', conditionId: 3000, lotSize: 2 })), activeNew: [], activeUsed: [] }, Date.now());
+  assert.equal(wd.listing.suggested_price, 108); assert.equal(wd.listing.price_basis, 'unit_x_lot_scaled'); assert.equal(wd.listing.no_sold_data, false);
+  assert.equal(wd.listing.price_is_fallback, false); assert.match(wd.listing.price_note, /Scaled per unit/);
+  const ad = mkRec('Lot of 12 Dell LA90PM130 90W AC Adapters', 'LA90PM130', 12);
+  const adCache = cache8([100, 105, 110].map(function (p, i) { return mkSale(i + 1, 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', p); }));
+  P8.applyGroundedPrice(ad, { sold: E.ownRowsForGrounding(adCache, E.buildQuery({ title: ad.listing.title, brand: 'Dell', model: 'LA90PM130', conditionId: 3000, lotSize: 12 })), activeNew: [], activeUsed: [] }, Date.now());
+  assert.ok(ad.listing.suggested_price > 40 && ad.listing.suggested_price < 55, String(ad.listing.suggested_price)); assert.equal(ad.listing.price_basis, 'unit_x_lot_scaled');
+  const keep = mkRec('Lot of 2 Dell WD19S Docking Stations', 'WD19S', 2); keep.listing.price_override = { price: 150 };
+  P8.applyGroundedPrice(keep, { sold: E.ownRowsForGrounding(cache, E.buildQuery({ title: keep.listing.title, model: 'WD19S', lotSize: 2 })), activeNew: [], activeUsed: [] }, Date.now());
+  assert.equal(keep.listing.price_basis, 'override');
+});
+
+test('review fixes (round 8): adapter detection, cord-only and clone listings, condition words, spec numbers, singles vs lots, junk prices', function () {
+  // a thin client, laptop or tablet that comes with a charger is not an adapter; an adapter listing is, whatever it says it is for
+  ['Dell Wyse 5070 Thin Client w/ Power Adapter', 'Lenovo ThinkPad T480 w/ charger', 'Microsoft Surface Pro 7 with charger', 'Apple iPad 9th gen with charger', 'Dell WD19S Docking Station with 180W Power Adapter'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), false, t); });
+  ['Dell 90W AC Adapter for Latitude Laptop', 'Laptop Charger 65W', 'Lot of 12 Dell LA90PM130 90W AC Adapters', 'Monitor Power Adapter', 'Printer Power Supply'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), true, t); });
+  // the thin client keeps the strict rules: an adapter "for" it is an accessory
+  assert.equal(P8.isAccessoryTitle('Dell Wyse 5070 AC Adapter for Wyse 5070', ['wyse5070'], { powerSupply: P8.isPowerSupplyItem('Dell Wyse 5070 Thin Client w/ Power Adapter') }), true);
+  // a cord or cable sold alone, or a clone, is not a real adapter sale; the real listing with a cord is
+  ['Power Cord for Dell 90W AC Adapter', 'Dell AC Adapter Power Cord Only', 'AC Adapter Charger Cable Only', 'Replacement for Dell 90W 19.5V 4.62A Charger', 'Compatible Dell 90W Charger LA90PM130', 'Generic 90W adapter LA90PM130'].forEach(function (t) {
+    assert.equal(P8.isAccessoryTitle(t, ['la90pm130'], { powerSupply: true }), true, t); });
+  ['Dell 90W AC Adapter w/ Power Cord LA90PM130', 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', 'Dell LA90PM130 90W Charger Power Supply'].forEach(function (t) {
+    assert.equal(P8.isAccessoryTitle(t, ['la90pm130'], { powerSupply: true }), false, t); });
+  // "sealed" / NOS words in titles that are not about the product's condition
+  ['Sealed Lead Acid Battery APC RBC', 'Honeywell Sealed Unit', 'Dell XPS not factory sealed open box', 'Used NOS Lot', 'Nos Dell charger', 'Dell dock seal broken'].forEach(function (t) { assert.equal(P8.titleConditionHint(t), '', t); });
+  assert.equal(P8.titleConditionHint('Dell 90W NOS'), 'NOS'); assert.equal(P8.titleConditionHint('Factory Sealed Dell dock'), 'FACTORY SEALED'); assert.equal(P8.titleConditionHint('Dell dock Brand New'), 'BRAND NEW');
+  // input range voltage is ignored; 4.62A and 4.6A are the same adapter, 19.5V and 19V are not
+  assert.deepEqual(E.buildQuery({ title: 'Dell LA90PM130 90W 19.5V 4.62A AC Adapter', brand: 'Dell', model: 'LA90PM130', watts: 90, volts: 19.5, amps: 4.62 }).spec, { brand: 'dell', watts: 90, volts: 19.5, amps: 4.62 });
+  const q = E.buildQuery({ title: 'Dell LA90PM130 90W 19.5V 4.62A AC Adapter', brand: 'Dell', model: 'LA90PM130', conditionId: 1000 });
+  const sp = cache8([mkSale(1, 'Dell 01XMKR 90W 19.5V 4.6A NOS', 28), mkSale(2, 'Dell 90W 19V 4.62A NOS', 29), mkSale(3, 'Replacement for Dell 90W 19.5V 4.62A NOS', 9)]);
+  assert.equal(E.findOwnSolds(sp, q).count, 1); assert.equal(E.findOwnSolds(sp, q).median, 28);
+  // a lot with single sales available uses the singles (same as the grounded price), and the range never has low above the price
+  const mixed = cache8([mkSale(1, 'Dell WD19S Docking Station', 70), mkSale(2, 'Lot of 5 Dell WD19S Docking Station', 100)]);
+  const m = own8(mixed, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 });
+  assert.equal(m.level, 'scaled'); assert.equal(m.scaled.sizes.join(), '1'); assert.equal(m.median, 126); assert.ok(m.low <= m.median && m.median <= m.high);
+  assert.equal(ground8(mixed, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 }).suggested_price, 126);
+  // a sale with no usable price never makes NaN
+  const bad = cache8([mkSale(1, 'Lot of 5 Dell WD19S Docking Station', 300), Object.assign(mkSale(2, 'Lot of 5 Dell WD19S Docking Station', 0), { unit_price: undefined })]);
+  const b = own8(bad, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 });
+  assert.equal(b.count, 1); assert.ok(isFinite(b.median) && b.median === 108);
+  // scaled comps are labelled as scaled in the card
+  const g = ground8(cache8([mkSale(1, 'Lot of 5 Dell WD19S Docking Station', 300)]), { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 });
+  assert.match(g.sold_comps[0].title, /^Scaled per unit from Lot of 5:/);
+});
+
+// ───────────── PR #70 review fixes: blank condition is New, spec fallback after the condition filter, cord / cable sales, bundled adapters, labels ─────────────
+const fsX = require('fs'), pathX = require('path'), vmX = require('vm');
+function priceInputFn() {            // priceInputFromRecord, taken from server.js as it is
+  const src = fsX.readFileSync(pathX.join(__dirname, '..', 'server.js'), 'utf8');
+  const s = src.indexOf('function priceInputFromRecord(');
+  let d = 0, seen = false, e = -1;
+  for (let i = s; i < src.length; i++) { const c = src[i]; if (c === '{') { d++; seen = true; } else if (c === '}') { d--; if (seen && d === 0) { e = i + 1; break; } } }
+  const ctx = { priceEngine: E, out: null }; vmX.createContext(ctx);
+  vmX.runInContext(src.slice(s, e) + '\nout = priceInputFromRecord;', ctx);
+  return ctx.out;
+}
+const real3233 = function (extra) {
+  return { sku: 3233, ebay_category_id: '', listing: Object.assign({ title: 'Lot of 12 Dell LA90PM130 90W AC Adapters', is_lot: true, lot_quantity: 12, condition_id: 1500,
+    item_specifics: { Brand: 'Dell', Model: 'LA90PM130', 'Max. Output Power': '90W', Voltage: '19.5 V' }, description_html: '<ul><li>Input: AC 100-240V 50-60Hz 1.5A</li><li>Output: 19.5V == 4.62A</li></ul>' }, extra || {}) };
+};
+test('SKU 3233 shape: New Open Box Lot of 12, Max. Output Power + Voltage specifics, amps from the description Output line -> full 90W / 19.5V / 4.62A, matches blank-condition Lot of 25 sales (scaled)', function () {
+  const input = priceInputFromFn()(real3233());
+  assert.equal(input.watts, 90); assert.equal(input.volts, 19.5); assert.equal(input.amps, 4.62);        // the input line (100-240V, 1.5A) is never read
+  const q = E.buildQuery(input);
+  assert.deepEqual(q.spec, { brand: 'dell', watts: 90, volts: 19.5, amps: 4.62 }); assert.equal(q.family, 'new'); assert.equal(q.lot, 12);
+  const sales = [99.99, 104.99, 109.99, 112.49, 114.99, 117.49, 119.99].map(function (p, i) { return mkSale(i + 1, 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', p); });   // blank condition
+  const o = E.findOwnSolds(cache8(sales), q);
+  assert.equal(o.count, 7); assert.equal(o.level, 'scaled'); assert.equal(o.blank_as_new, 7);
+  assert.match(o.note, /Scaled per unit: 7 sales of Lot of 25 \(\$4\.00-\$4\.80 each\) x 12/);
+  const g = ground8(cache8(sales), Object.assign({}, input, { conditionId: 1500 }));
+  assert.equal(g.price_basis, 'unit_x_lot_scaled'); assert.ok(g.suggested_price > 45 && g.suggested_price < 50); assert.match(g.price_note, /7 sales with no condition recorded counted as New/);
+  // the spec also comes from the title when the record has nothing else, and a description without an Output line adds nothing
+  const bare = priceInputFromFn()({ listing: { title: 'Lot of 12 Dell LA90PM130 90W 19.5V 4.62A AC Adapters', item_specifics: { Brand: 'Dell', Model: 'LA90PM130' }, description_html: '<p>Input 100-240V 1.5A</p>' } });
+  assert.equal(bare.watts, 0); assert.equal(bare.volts, 0); assert.equal(E.buildQuery(bare).spec.amps, 4.62);
+  assert.equal(priceInputFromFn()({ listing: { item_specifics: { Voltage: '100-240 V' } } }).volts, 0, 'an input range is not a voltage');
+});
+function priceInputFromFn() { return priceInputFn(); }
+test('blank-condition own sales are New-compatible; explicit Used and For Parts are not; a blank "used" or "for parts" title is not New; used items still take blank sales', function () {
+  const blank = mkSale(1, 'Dell WD19S Docking Station', 100);
+  const used = mkSale(2, 'Dell WD19S Docking Station', 60, { condition_id: 3000 });
+  const parts = mkSale(3, 'Dell WD19S Docking Station', 20, { condition_id: 7000 });
+  const titleUsed = mkSale(4, 'Dell WD19S Docking Station Used', 55);
+  const titleParts = mkSale(5, 'Dell WD19S Docking Station for parts or repair', 15);
+  const asIs = mkSale(6, 'Dell WD19S Docking Station as-is', 25);
+  const c = cache8([blank, used, parts, titleUsed, titleParts, asIs]);
+  const base = { title: 'Dell WD19S Docking Station', brand: 'Dell', model: 'WD19S' };
+  [1000, 1500].forEach(function (cid) {
+    const n = own8(c, Object.assign({ conditionId: cid }, base));
+    assert.equal(n.count, 1, 'condition ' + cid); assert.equal(n.median, 100); assert.equal(n.blank_as_new, 1);
+    const g = ground8(c, Object.assign({ conditionId: cid }, base));
+    assert.equal(g.suggested_price, 100, 'grounded ' + cid);
+  });
+  const u = own8(c, Object.assign({ conditionId: 3000 }, base));          // used: blank + title-used + as-is blank + explicit used; never parts
+  assert.ok(u.count >= 2 && u.median > 0); assert.equal(u.blank_as_new, 0);
+  const p = own8(c, Object.assign({ conditionId: 7000 }, base)); assert.equal(p.count, 2);      // explicit 7000 + title says for parts; no working sale mixed in
+  // a New-or-NOS title hint still works next to blank sales
+  const nos = cache8([mkSale(1, 'Dell WD19S Docking Station NOS', 120)]);
+  assert.deepEqual(own8(nos, Object.assign({ conditionId: 1000 }, base)).condition_from_title, ['NOS']);
+});
+test('adapter spec fallback counts only exact sales the item can use: three Used exact sales do not block a New spec match', function () {
+  const input = { title: 'Dell LA90PM130 90W 19.5V 4.62A AC Adapter', brand: 'Dell', model: 'LA90PM130', conditionId: 1000 };
+  const q = E.buildQuery(input);
+  const c = cache8([1, 2, 3].map(function (i) { return mkSale(i, 'Dell LA90PM130 90W AC Adapter', 30 + i, { condition_id: 3000 }); }).concat([mkSale(9, 'Dell 01XMKR 90W 19.5V 4.62A NOS AC Adapter', 28)]));
+  const o = E.findOwnSolds(c, q);
+  assert.equal(o.count, 1); assert.equal(o.by_spec, 1); assert.equal(o.median, 28); assert.deepEqual(o.condition_from_title, ['NOS']);
+  const rows = E.ownRowsForGrounding(c, q); assert.ok(rows.some(function (r) { return r.bySpec; }), 'the grounded rows include the spec match');
+  assert.equal(ground8(c, input, { sealed: true }).suggested_price, 28);
+  // three exact sales it CAN use: no widening
+  const usable = cache8([1, 2, 3].map(function (i) { return mkSale(i, 'Dell LA90PM130 90W AC Adapter NOS', 30 + i); }).concat([mkSale(9, 'Dell 01XMKR 90W 19.5V 4.62A NOS AC Adapter', 10)]));
+  assert.equal(E.findOwnSolds(usable, q).by_spec, 0); assert.equal(E.findOwnSolds(usable, q).count, 3);
+});
+test('adapter accessories: a cord or cable sold on its own is rejected even when the title says Adapter or Charger; "with / w/ / + Power Cord" listings are kept', function () {
+  const q = E.buildQuery({ title: 'Dell LA90PM130 90W AC Adapter', brand: 'Dell', model: 'LA90PM130' });
+  ['Dell 90W AC Adapter Power Cable LA90PM130', 'Dell LA90PM130 AC Adapter DC Power Jack Cable', 'Dell 90W 19.5V 4.62A Charger Cable LA90PM130'].forEach(function (t) {
+    assert.equal(E.ownRowsForGrounding(cache8([mkSale(1, t, 12)]), q).length, 0, 'rejected: ' + t); });
+  ['Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', 'Dell 90W AC Adapter LA90PM130 with Power Cord', 'Dell LA90PM130 90W AC Adapter + Power Cord', 'Dell LA90PM130 AC Adapter Power Cord Included'].forEach(function (t) {
+    assert.equal(E.ownRowsForGrounding(cache8([mkSale(1, t, 40)]), q).length, 1, 'kept: ' + t); });
+});
+test('a laptop or dock that INCLUDES an adapter is not an adapter, so charger sales cannot price it', function () {
+  ['Dell Latitude 5520 Laptop 90W AC Adapter included', 'Dell WD19S Docking Station Power Adapter included', 'HP EliteDesk 800 G3 Desktop AC Adapter incl.', 'Dell 24 Monitor Power Adapter included'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), false, t); });
+  ['Dell 90W AC Adapter', 'Dell 90W AC Adapter included', 'Lot of 12 Dell LA90PM130 90W AC Adapters'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), true, t); });
+  const q = E.buildQuery({ title: 'Dell Latitude 5520 Laptop 90W AC Adapter included', model: 'Latitude 5520' });
+  assert.equal(q.powerSupply, false);
+  assert.equal(E.ownRowsForGrounding(cache8([mkSale(1, '90W AC Adapter Charger for Dell Latitude 5520', 25), mkSale(2, 'Dell Latitude 5520 Laptop i5', 300)]), q).length, 1);
+});
+
+test('PR #70 second review: longer cord phrases, "no cord", output spec isolation, used-looking blank sales, condition 1750, bounded parsing', function () {
+  const ps = { powerSupply: true }, tok = ['la90pm130'];
+  ['Dell 90W AC Adapter w/ Genuine Dell Power Cord', 'Dell 90W AC Adapter with Original Dell 3-Prong Power Cord', 'Dell 90W AC Adapter w/ 6ft 3-Prong AC Power Cord', 'Dell 90W AC Adapter w/ Mickey Mouse Style Power Cord',
+    'Dell 90W AC Adapter w Power Cord', 'Dell 90W AC Adapter w/ Power Cord (Cable)', 'Dell 90W AC Adapter & Power Cord', 'Dell 90W AC Adapter and Cord', 'Dell 90W AC Adapter + Cord',
+    'Dell 90W AC Adapter Cords Included', 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords'].forEach(function (t) { assert.equal(P8.isAccessoryTitle(t, tok, ps), false, 'kept: ' + t); });
+  // the cord is only said to be missing: still the adapter
+  ['Dell 90W AC Adapter No Power Cord', 'Dell 90W AC Adapter Power Cord Not Included', 'Dell 90W AC Adapter without cord', 'Dell 90W AC Adapter w/o Power Cord'].forEach(function (t) { assert.equal(P8.isAccessoryTitle(t, tok, ps), false, 'kept: ' + t); });
+  ['Dell 90W AC Adapter Power Cable LA90PM130', 'Dell LA90PM130 AC Adapter DC Power Jack Cable', 'Dell 90W 19.5V 4.62A Charger Cable LA90PM130', 'Power Cord for Dell 90W AC Adapter', 'Dell AC Adapter Power Cord Only'].forEach(function (t) { assert.equal(P8.isAccessoryTitle(t, tok, ps), true, 'rejected: ' + t); });
+  // the OUTPUT line only: input numbers on the same line are never read
+  assert.deepEqual(E.parseOutputSpec('Output: 19.5V Input: 100-240V~1.5A'), { watts: 0, volts: 19.5, amps: 0 });
+  assert.deepEqual(E.parseOutputSpec('Output: 19.5V 90W  Input: AC 120V 1.5A'), { watts: 90, volts: 19.5, amps: 0 });
+  assert.deepEqual(E.parseOutputSpec('Output Voltage: 19.5V; Input Current 1.5A'), { watts: 0, volts: 19.5, amps: 0 });
+  assert.deepEqual(E.parseOutputSpec('<li>Max. Output Power: 90W</li><li>Output: 19.5V == 4.62A</li>'), { watts: 90, volts: 19.5, amps: 4.62 });
+  const t0 = Date.now(); E.parseOutputSpec('<'.repeat(200000)); E.parseOutputSpec('<a'.repeat(100000)); assert.ok(Date.now() - t0 < 2000, 'junk markup is cheap to parse');
+  // a blank sale that reads like a used one does not price a New item
+  ['Dell 90W Adapter Tested', 'Dell 90W Adapter untested', 'Dell 90W Adapter damaged', 'Dell 90W Adapter Grade B', 'Dell 90W Adapter pulled from working unit', 'Dell 90W Adapter defective'].forEach(function (t) {
+    assert.equal(P8.blankOwnSaleMaybeNew({ ownHistory: true, title: t }), false, t); });
+  assert.equal(P8.blankOwnSaleMaybeNew({ ownHistory: true, title: 'Dell 90W Adapter LA90PM130' }), true);
+  assert.equal(P8.blankOwnSaleMaybeNew({ ownHistory: true, title: 'Dell 90W Adapter', conditionId: 3000 }), false);
+  // New with defects (1750): the grounded price treats it as used, so a blank sale is not taken as New here either
+  const c = cache8([mkSale(1, 'Dell WD19S Docking Station', 100)]);
+  assert.equal(own8(c, { title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 1750 }).count, 0);
+  assert.equal(own8(c, { title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 1500 }).count, 1);
+});
+
+// ───────────── PR #70 cleanup: unrecorded lots, mixed-model lots, bundled adapters without a device word ─────────────
+test('SKU 3232 shape: a Lot of 2 WD19S (New) prices from the $63.75 single; the "Lot 4 ... 1 Thunderbolt WD19TBS & 3 WD19S" mixed lot (cached as lot 1) is not a WD19S', function () {
+  const single = mkSale(1, 'Dell WD19S 180W USB-C Docking Station New Open Box', 63.75, { lot: 1 });
+  const mixed = mkSale(2, 'Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S No AC Adapters', 89.99, { lot: 1, condition_id: null });
+  assert.equal(mixed.lot, 1, 'saved with lot 1, as in the cache');
+  const cache = cache8([single, mixed]);
+  const input = { title: 'Lot of 2 Dell WD19S Docking Stations', brand: 'Dell', model: 'WD19S', conditionId: 1000, lotSize: 2 };
+  const o = own8(cache, input);
+  assert.equal(o.count, 1); assert.equal(o.level, 'scaled'); assert.equal(o.median, 114.75);          // 63.75 x 2 x 0.9
+  assert.deepEqual(o.scaled.sizes, [1]);
+  assert.equal(ground8(cache, input).suggested_price, 114.75); assert.equal(ground8(cache, input).price_basis, 'unit_x_lot');
+  // the mixed lot is not one WD19S for a single-unit item either
+  const one = own8(cache, { title: 'Dell WD19S Docking Station', brand: 'Dell', model: 'WD19S', conditionId: 1000 });
+  assert.equal(one.count, 1); assert.equal(one.median, 63.75);
+  assert.equal(E.ownRowsForGrounding(cache, E.buildQuery(input)).length, 1);
+  assert.equal(P8.isMixedLot('Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S No AC Adapters'), true);
+  // a plain Lot of 4 of one model is not mixed
+  ['Lot of 4 Dell WD19S', 'Lot of 5 Dell WD19S 180W', 'Lot 4 Dell WD19S Docking Stations'].forEach(function (t) { assert.equal(P8.isMixedLot(t), false, t); });
+});
+test('lot counts the cache never recorded: "Lot N", "N pack", leading "10x" / "3x" / "x10" stored with lot 1 are lots; spec counts and dimensions are not', function () {
+  const lots = { 'Lot 4 Dell Docking Stations WD19S': 4, 'Lot 9 Dell WD19S': 9, 'Lot 5 Dell WD19S': 5, '10x Dell 90W AC Adapters LA90PM130': 10, '3x Dell WD19S Docking Station': 3, 'x10 Dell 90W AC Adapter': 10,
+    'Dell WD19S x10': 10, '4 pack Dell 90W Adapter': 4, 'Dell 90W Adapter 4-pack': 4, 'Set of 3 Dell WD19S': 3, 'Lot of 12 Dell LA90PM130': 12 };
+  Object.keys(lots).forEach(function (t) { assert.equal(P8.compLot({ title: t, ownHistory: true, lot: 1 }), lots[t], t); assert.equal(P8.isLotComp({ title: t, ownHistory: true, lot: 1 }), true, t); });
+  ['Dell Dock 2x USB-C 3x DisplayPort', '4x DDR4 8GB RAM', '10x Optical Zoom Camera', '3x2 inch label', '2x2 MIMO antenna', 'NVIDIA GTX 1060 PCIe x16', 'Dell Latitude 5520 Box 12 x 10 x 14', 'Box 12 x 10',
+    'Dell WD19S Docking Station 180W', 'Lot 12345 widgets', 'Lot 5A bracket', 'Dell 4x4 Router', 'HP 2x USB 3.0 Hub', 'Dell Dock USB x4', 'Dell 90W 4.62A 19.5V adapter pack', 'Dell Mount 4 x 4 in'].forEach(function (t) {
+    assert.equal(P8.compLot({ title: t, ownHistory: true, lot: 1 }), 1, t); assert.equal(P8.isLotComp({ title: t, ownHistory: true, lot: 1 }), false, t); });
+  // a saved lot is never lowered by the title, and a saved lot 1 never hides a multi-unit title
+  assert.equal(P8.compLot({ title: 'Dell WD19S', ownHistory: true, lot: 5 }), 5);
+  // through the engine: cached lot 1 sales with multi-unit titles are scaled, not taken as singles
+  const cache = cache8([mkSale(1, '3x Dell WD19S Docking Station', 210, { lot: 1 }), mkSale(2, 'Lot 5 Dell WD19S Docking Station', 300, { lot: 1 })]);
+  const single = own8(cache, { title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 3000 });
+  assert.equal(single.count, 0, 'no single sale: lots do not price a single');
+  const two = own8(cache, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 });
+  assert.equal(two.level, 'scaled'); assert.deepEqual(two.scaled.sizes, [5, 3]); assert.equal(two.count, 2); assert.equal(two.scaled.per_unit_low, 60); assert.equal(two.scaled.per_unit_high, 70);
+  const rows = E.ownRowsForGrounding(cache, E.buildQuery({ title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', lotSize: 2 }));
+  assert.deepEqual(rows.map(function (r) { return r.lot; }).sort(), [3, 5]);
+  assert.equal(ground8(cache, { title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 }).price_basis, 'unit_x_lot_scaled');
+  // queries that name a lot in a new way
+  assert.equal(E.buildQuery({ title: 'Lot 4 Dell WD19S Docking Stations', model: 'WD19S' }).lot, 4);
+  assert.equal(E.buildQuery({ title: '3x Dell WD19S Docking Station', model: 'WD19S' }).lot, 3);
+});
+test('an adapter that comes with a device is not an adapter, with or without a device word; real adapter listings still are', function () {
+  const bundled = ['Dell Latitude 5520 i5 8GB 256GB AC Adapter Included', 'Dell Latitude 5520 AC Adapter included', 'HP EliteBook 840 G5 AC Adapter Included', 'Lenovo T480 Charger Included', 'Dell Latitude 5520 Laptop 90W AC Adapter included'];
+  bundled.forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), false, t); });
+  ['Dell 90W AC Adapter Power Cord Included', 'Lot of 12 Dell LA90PM130 90W AC Adapters w/ Power Cords', 'Dell 90W AC Adapter included', 'Dell 90W AC Adapter', 'Lot of 12 Dell LA90PM130 90W AC Adapters'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), true, t); });
+  // the $25 charger sales cannot price these items
+  bundled.forEach(function (t) {
+    const model = (t.match(/Latitude 5520|EliteBook 840 G5|T480/) || [''])[0];
+    const q = E.buildQuery({ title: t, model: model });
+    assert.equal(q.powerSupply, false, t);
+    const sales = cache8([mkSale(1, '90W AC Adapter Charger for ' + (model || 'Dell Latitude 5520'), 25), mkSale(2, 'Dell AC Adapter Charger for ' + (model || 'Dell Latitude 5520') + ' laptop', 25)]);
+    assert.equal(E.ownRowsForGrounding(sales, q).length, 0, 'charger comps rejected for: ' + t);
+  });
+});
+
+test('lot / adapter review round 2: adapter words and part numbers are not item words, an adapter count does not make a lot mixed, CPU / GPU / RAM trailing counts are specs, a lot phrase beats a pack mention', function () {
+  ['Dell LA90PM130 AC Adapter Included', 'Dell LA90PM130 90W AC Adapter Included', 'HP 65W Smart AC Adapter Included', 'Lenovo 65W USB-C AC Adapter Included', 'Apple 61W USB-C Power Adapter Included',
+    'Dell Slim 65W AC Power Adapter Included', 'Dell Genuine 90W Slim AC Adapter Included', 'Dell 130W Barrel AC Adapter Included w/ cord', 'Genuine Dell 90W AC Adapter Included',
+    'Dell Original Charger LA65NM130 Included', 'Dell AC Adapter 90W PA-10 Included', 'Lot of 10 Dell AC Adapters Included'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), true, t); });
+  ['Dell Latitude 5520 i5 8GB 256GB AC Adapter Included', 'Dell Latitude 5520 AC Adapter included', 'HP EliteBook 840 G5 AC Adapter Included', 'Lenovo T480 Charger Included', 'Dell Latitude 7490 90W AC Adapter Included'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), false, t); });
+  ['Lot 4 Dell WD19S Docking Station 4 DA180PM111 Adapters', 'Lot of 3 Dell WD19S 180W DA180PM111', 'Lot of 4 Dell WD19S 4 power cords'].forEach(function (t) { assert.equal(P8.isMixedLot(t), false, t); });
+  ['Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S No AC Adapters', '2 Dell WD19S 2 Dell WD19DC'].forEach(function (t) { assert.equal(P8.isMixedLot(t), true, t); });
+  ['Intel Xeon E5-2680 v4 x2', 'HP Z440 Xeon E5-1650 v3 x6', 'GTX 1080 Ti x16', 'Dell Latitude 7490 8GB 256GB x2', '8GB DDR4 RAM x2'].forEach(function (t) { assert.equal(P8.lotCount({ title: t }), 0, t); });
+  assert.equal(P8.lotCount({ title: 'Lot of 2 Dell WD19S 4 pack cables' }), 2); assert.equal(P8.lotCount({ title: '4 pack of Dell Chargers' }), 4);
+  assert.equal(P8.lotCount({ title: 'Dell WD19S x10' }), 10); assert.equal(P8.lotCount({ title: 'Latitude 5520 x10' }), 10);
+  // junk and long titles are cheap and never throw
+  const t0 = Date.now(); ['Dell '.repeat(5000), '1 a '.repeat(5000), '5 '.repeat(20000) + ' x', ' '.repeat(50000) + 'a x', null, undefined, 42].forEach(function (t) { P8.lotCount({ title: t }); P8.isMixedLot(t); P8.isPowerSupplyItem(t); });
+  assert.ok(Date.now() - t0 < 3000);
 });

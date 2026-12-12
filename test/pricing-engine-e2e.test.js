@@ -248,3 +248,22 @@ test('GET /api/ops/sold-history: backup token only (no token, bad token, a PIN s
   assert.equal((await srv.reese('GET', '/api/ops/sold-history')).__status, 401);
   assert.equal(srv.calls().filter(function (c) { return c.method && c.method !== 'GET' && /fulfillment/.test(c.path || ''); }).length, 0, 'only reads');
 });
+
+test('scanner and /listings2 price a Lot of 2 WD19S and a Lot of 12 adapters from XRT sales of other lot sizes (scaled per unit), and say so; an empty history keeps the no-data answer', async function (t) {
+  const sales = [order(1, 'Lot of 5 Dell WD19S USB-C Docking Station 180W', 300, 10)];
+  [99.99, 104.99, 109.99, 112.49, 114.99, 117.49, 119.99].forEach(function (p, i) { sales.push(order(10 + i, 'Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', p, 12 + i)); });
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: { openrouter: { status: 200, content: 'Lot of 2 Dell WD19S Docking Stations' } },
+    seed: function (d) { F.seedDataDir(d, [3185]); writeHistory(d, sales); } });
+  t.after(function () { srv.stop(); });
+  let r = await scan(srv);
+  assert.equal(r.source, 'xrt_sold_history'); assert.equal(r.price, 108); assert.equal(r.verdict, 'KEEP');
+  assert.match(r.comp_summary, /Scaled per unit: 1 sale of Lot of 5 \(\$60\.00 each\) x 2, minus 10% lot discount\./);
+  srv.setControl({ openrouter: { status: 200, content: 'Lot of 12 Dell LA90PM130 90W AC Adapters' } });
+  r = await scan(srv);
+  assert.equal(r.source, 'xrt_sold_history'); assert.ok(r.price > 40 && r.price < 60, String(r.price));
+  assert.match(r.comp_summary, /Scaled per unit: 7 sales of Lot of 25 \(\$4\.00-\$4\.80 each\) x 12/);
+  // a model with no sales at all is still "No sales or asks found"
+  srv.setControl({ openrouter: { status: 200, content: 'Juniper EX4200-24T switch' }, browse_items: [] });
+  r = await scan(srv);
+  assert.equal(r.source, 'no_data'); assert.equal(r.source_label, 'No sales or asks found'); assert.equal(r.verdict, 'CHECK');
+});

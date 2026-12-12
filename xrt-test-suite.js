@@ -3814,6 +3814,35 @@ test('List and Schedule keep the condition override and stop when the daily limi
     && has('d.usageLimit||d.stopped');
 })());
 
+
+section('OWN SOLD MATCHING (round 8)');
+(function(){
+  var pricing = require('./xrt-pricing');
+  var engine = require('./xrt-price-engine');
+  var now = Date.now();
+  var sale = function(i, title, price){ return { key: 'k' + i, title: title, unit_price: price, qty: 1, lot: (String(title).match(/lot of (\d+)/i) || [0, 1])[1] * 1, sold_at: new Date(now - (3 + i) * 86400000).toISOString(), condition_id: null }; };
+  var cache = engine.emptyCache(); cache.sales.a = sale(1, 'Lot of 5 Dell WD19S USB-C Docking Station', 300);
+  var scaled = engine.findOwnSolds(cache, engine.buildQuery({ title: 'Lot of 2 Dell WD19S Docking Stations', model: 'WD19S', conditionId: 3000, lotSize: 2 }));
+  test('a Lot of 2 is scaled per unit from a Lot of 5 at $300 ($60 each, minus 10%)', scaled.level === 'scaled' && scaled.median === 108 && /Scaled per unit: 1 sale of Lot of 5 \(\$60\.00 each\) x 2/.test(scaled.note));
+  test('an AC adapter listing with power cords is not an accessory; a cooling fan for a dock still is', pricing.isAccessoryTitle('Lot of 25 Dell 90W AC Adapters LA90PM130 w/ Power Cords', ['la90pm130'], { powerSupply: true }) === false && pricing.isAccessoryTitle('Cooling Fan for Dell WD19S', ['wd19s'], { powerSupply: false }) === true && pricing.isAccessoryTitle('Cooling Fan for Dell LA90PM130', ['la90pm130'], { powerSupply: true }) === true);
+  test('NOS / sealed titles with no condition are New; unsealed and not sealed are not', pricing.compFamily({ title: 'Dell 90W NOS' }) === 'new' && pricing.compFamily({ title: 'Dell 90W Factory Sealed' }) === 'new' && pricing.compFamily({ title: 'Dell 90W not sealed' }) === 'unknown' && pricing.compFamily({ title: 'Dell 90W unsealed' }) === 'unknown');
+  var q = engine.buildQuery({ title: 'Dell LA90PM130 90W 19.5V 4.62A AC Adapter', brand: 'Dell', model: 'LA90PM130', conditionId: 1000 });
+  var c2 = engine.emptyCache(); c2.sales.a = sale(1, 'Dell 01XMKR 90W 19.5V 4.62A NOS', 28); c2.sales.b = sale(2, 'Dell 90W 19.5V 3.34A NOS', 40); c2.sales.c = sale(3, 'Dell 90W NOS charger', 41);
+  var spec = engine.findOwnSolds(c2, q);
+  test('an adapter matches by brand + watts + volts + amps (all three), never by watts alone', spec.count === 1 && spec.by_spec === 1 && spec.median === 28);
+  test('no sales at all is still no data', engine.findOwnSolds(engine.emptyCache(), q).count === 0);
+  var bc = engine.emptyCache(); bc.sales.a = sale(1, 'Dell WD19S Docking Station', 100); bc.sales.b = sale(2, 'Dell WD19S Docking Station', 60); bc.sales.b.condition_id = 3000;
+  var asNew = engine.findOwnSolds(bc, engine.buildQuery({ title: 'Dell WD19S Docking Station', model: 'WD19S', conditionId: 1500 }));
+  test('a blank-condition own sale counts for New / New Open Box; explicit Used does not', asNew.count === 1 && asNew.median === 100 && asNew.blank_as_new === 1);
+  var pq = engine.buildQuery({ title: 'Dell LA90PM130 90W AC Adapter', model: 'LA90PM130' });
+  test('an adapter cord or cable sold on its own is an accessory; with a cord is not', pricing.isAccessoryTitle('Dell 90W AC Adapter Power Cable LA90PM130', pq.tokens, { powerSupply: true }) === true && pricing.isAccessoryTitle('Dell LA90PM130 AC Adapter DC Power Jack Cable', pq.tokens, { powerSupply: true }) === true && pricing.isAccessoryTitle('Dell 90W AC Adapter LA90PM130 with Power Cord', pq.tokens, { powerSupply: true }) === false);
+  test('a laptop that includes an adapter is not an adapter', pricing.isPowerSupplyItem('Dell Latitude 5520 Laptop 90W AC Adapter included') === false && pricing.isPowerSupplyItem('Dell 90W AC Adapter') === true);
+  test('multi-unit titles the cache saved as lot 1 are lots; spec counts are not', pricing.compLot({ title: 'Lot 4 Dell Docking Stations WD19S', ownHistory: true, lot: 1 }) === 4 && pricing.compLot({ title: '10x Dell 90W AC Adapters', ownHistory: true, lot: 1 }) === 10 && pricing.compLot({ title: 'Dell Dock 2x USB-C 3x DisplayPort', ownHistory: true, lot: 1 }) === 1 && pricing.compLot({ title: '4x DDR4 8GB RAM', ownHistory: true, lot: 1 }) === 1);
+  test('a mixed-model lot is not N of one model', pricing.isMixedLot('Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S') === true && pricing.isMixedLot('Lot of 4 Dell WD19S') === false);
+  test('a laptop with "AC Adapter Included" is not an adapter, with or without a device word', pricing.isPowerSupplyItem('Dell Latitude 5520 AC Adapter included') === false && pricing.isPowerSupplyItem('Lenovo T480 Charger Included') === false && pricing.isPowerSupplyItem('Dell 90W AC Adapter Power Cord Included') === true);
+  test('adapter output spec is read from the description Output line, not the input line', JSON.stringify(engine.parseOutputSpec('<li>Input: 100-240V 1.5A</li><li>Output: 19.5V == 4.62A</li>')) === JSON.stringify({ watts: 0, volts: 19.5, amps: 4.62 }));
+})();
+
 section('EBAY DAILY LIMIT');
 (function(){
   var usage = require('./xrt-trading-usage');
