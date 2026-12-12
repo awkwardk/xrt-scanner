@@ -703,3 +703,18 @@ test('an adapter that comes with a device is not an adapter, with or without a d
     assert.equal(E.ownRowsForGrounding(sales, q).length, 0, 'charger comps rejected for: ' + t);
   });
 });
+
+test('lot / adapter review round 2: adapter words and part numbers are not item words, an adapter count does not make a lot mixed, CPU / GPU / RAM trailing counts are specs, a lot phrase beats a pack mention', function () {
+  ['Dell LA90PM130 AC Adapter Included', 'Dell LA90PM130 90W AC Adapter Included', 'HP 65W Smart AC Adapter Included', 'Lenovo 65W USB-C AC Adapter Included', 'Apple 61W USB-C Power Adapter Included',
+    'Dell Slim 65W AC Power Adapter Included', 'Dell Genuine 90W Slim AC Adapter Included', 'Dell 130W Barrel AC Adapter Included w/ cord', 'Genuine Dell 90W AC Adapter Included',
+    'Dell Original Charger LA65NM130 Included', 'Dell AC Adapter 90W PA-10 Included', 'Lot of 10 Dell AC Adapters Included'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), true, t); });
+  ['Dell Latitude 5520 i5 8GB 256GB AC Adapter Included', 'Dell Latitude 5520 AC Adapter included', 'HP EliteBook 840 G5 AC Adapter Included', 'Lenovo T480 Charger Included', 'Dell Latitude 7490 90W AC Adapter Included'].forEach(function (t) { assert.equal(P8.isPowerSupplyItem(t), false, t); });
+  ['Lot 4 Dell WD19S Docking Station 4 DA180PM111 Adapters', 'Lot of 3 Dell WD19S 180W DA180PM111', 'Lot of 4 Dell WD19S 4 power cords'].forEach(function (t) { assert.equal(P8.isMixedLot(t), false, t); });
+  ['Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S No AC Adapters', '2 Dell WD19S 2 Dell WD19DC'].forEach(function (t) { assert.equal(P8.isMixedLot(t), true, t); });
+  ['Intel Xeon E5-2680 v4 x2', 'HP Z440 Xeon E5-1650 v3 x6', 'GTX 1080 Ti x16', 'Dell Latitude 7490 8GB 256GB x2', '8GB DDR4 RAM x2'].forEach(function (t) { assert.equal(P8.lotCount({ title: t }), 0, t); });
+  assert.equal(P8.lotCount({ title: 'Lot of 2 Dell WD19S 4 pack cables' }), 2); assert.equal(P8.lotCount({ title: '4 pack of Dell Chargers' }), 4);
+  assert.equal(P8.lotCount({ title: 'Dell WD19S x10' }), 10); assert.equal(P8.lotCount({ title: 'Latitude 5520 x10' }), 10);
+  // junk and long titles are cheap and never throw
+  const t0 = Date.now(); ['Dell '.repeat(5000), '1 a '.repeat(5000), '5 '.repeat(20000) + ' x', ' '.repeat(50000) + 'a x', null, undefined, 42].forEach(function (t) { P8.lotCount({ title: t }); P8.isMixedLot(t); P8.isPowerSupplyItem(t); });
+  assert.ok(Date.now() - t0 < 3000);
+});

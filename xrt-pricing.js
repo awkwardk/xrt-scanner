@@ -126,13 +126,15 @@ function compFamily(comp){
 }
 // What follows a leading "4x" when it is a SPEC count and not a quantity ("4x DDR4", "2x USB-C", "10x optical zoom").
 var SPEC_AFTER_MULT_RE = /^(?:usb(?:-?[a-c0-9])*|ddr\d?|hdmi|display\s*port|displayport|dp|optical|zoom|ports?|lan|ethernet|rj-?45|sata|pcie?|pci-?e|gb|tb|mb|ghz|mhz|cores?|cpu|dvi|vga|nvme|m\.?2|slots?|lanes?|bays?|fans?|speakers?|cameras?)\b/i;
-var SPEC_BEFORE_TRAILING_X_RE = /\b(?:pcie?|pci-?e|express|slots?|lanes?|link|width|usb|ports?)\s*$/i;
+var SPEC_BEFORE_TRAILING_X_RE = /(?:\bv\d+|\d+\s*(?:gb|tb|mb|ghz|mhz|w)|\bti|\bsuper|\bxt|\b(?:pcie?|pci-?e|express|slots?|lanes?|link|width|usb|ports?))\s*$/i;
+// A CPU, GPU or memory title with a trailing "x2" / "x16" is a spec (cores, lanes, sticks), not a quantity.
+var COMPONENT_TITLE_RE = /\b(?:xeon|gtx|rtx|radeon|geforce|quadro|cpu|processor|dimm|sodimm|ddr\d?|ram|gpu|graphics)\b/i;
 /** A quantity written as a multiplier: a LEADING "10x Dell ..." / "3x Dell WD19S" / "x10 Dell ...", or a trailing "... x10". Never "2x2", "3x DDR4", a mid-title "2x USB-C". 0 when none. */
 function multiplierCount(title){
   var t = String(title || '').trim(), m;
   if((m = t.match(/^(\d{1,3})\s*x\s+(?!\d)(\S[\s\S]*)$/i)) && !SPEC_AFTER_MULT_RE.test(m[2])) return parseInt(m[1], 10) || 0;
   if((m = t.match(/^x\s*(\d{1,3})\s+(?!\d)(\S[\s\S]*)$/i)) && !SPEC_AFTER_MULT_RE.test(m[2])) return parseInt(m[1], 10) || 0;
-  if((m = t.match(/^([\s\S]*\S)\s+(?:x\s*(\d{1,3})|(\d{1,3})\s*x)\s*$/i)) && !SPEC_BEFORE_TRAILING_X_RE.test(m[1]) && !/\d(?:\.\d+)?\s*[x\u00d7]\s*\d+(?:\.\d+)?\s*(?:in|inch|cm|mm|ft)?\s*$/i.test(m[1]) && !/(?:^|\s)\d{1,3}(?:\.\d+)?\s*(?:in|inch|cm|mm|ft)?$/i.test(m[1])) return parseInt(m[2] || m[3], 10) || 0;      // not a dimension (12 x 10 x 14, "Box 12 x 10"); a 4-digit model before it ("Latitude 5520 x10") is fine
+  if((m = t.match(/^([\s\S]*\S)\s+(?:x\s*(\d{1,3})|(\d{1,3})\s*x)\s*$/i)) && !SPEC_BEFORE_TRAILING_X_RE.test(m[1]) && !COMPONENT_TITLE_RE.test(m[1]) && !/\d(?:\.\d+)?\s*[x\u00d7]\s*\d+(?:\.\d+)?\s*(?:in|inch|cm|mm|ft)?\s*$/i.test(m[1]) && !/(?:^|\s)\d{1,3}(?:\.\d+)?\s*(?:in|inch|cm|mm|ft)?$/i.test(m[1])) return parseInt(m[2] || m[3], 10) || 0;      // not a dimension (12 x 10 x 14, "Box 12 x 10"); a 4-digit model before it ("Latitude 5520 x10") is fine
   return 0;
 }
 /** How many units the TITLE says: "Lot of N", "Lot N", "N pack" / "N-pack", "set of N", a leading "10x". 0 when it says nothing. */
@@ -142,6 +144,7 @@ function lotCount(comp){
   var take = function(n){ n = parseInt(n, 10) || 0; if(n > best) best = n; };
   var m = title.match(/\b(?:lot|set|pack)s?\s+of\s+(\d+)/i); if(m) take(m[1]);
   if((m = title.match(/\blot\s+(\d{1,3})\b/i))) take(m[1]);                       // "Lot 4 Dell Docking Stations ..."
+  if(best > 0) return best;                                                         // "Lot of 2 Dell ... 4 pack cables" is a lot of 2
   if((m = title.match(/\b(\d{1,3})\s*-?\s*packs?\b/i))) take(m[1]);                // "4 pack", "4-pack"
   take(multiplierCount(title));
   return best;
@@ -150,10 +153,16 @@ function lotCount(comp){
  * A lot whose title splits the count across different models ("Lot 4 Dell Docking Stations 1 Thunderbolt WD19TBS & 3 WD19S"): two or more
  * "<count> <model number>" parts with different model numbers. It is not N of one model, so it cannot price a single unit or scale per unit.
  */
+var ADAPTER_PART_RE = /^(?:la|da|pa|ha|fa|aa|adp|api|ad)-?\d/i;       // Dell / HP / Lenovo / Apple adapter part numbers (LA90PM130, DA180PM111, PA-10, ADP-65)
 function isMixedLot(title){
   var t = String(title || '');
   var re = /\b(\d{1,3})\s+(?:[A-Za-z-]+\s+){0,3}?([A-Za-z]{1,6}\d{2,}[A-Za-z0-9-]*)\b/g, m, models = {}, n = 0;
-  while((m = re.exec(t))){ models[m[2].toLowerCase()] = 1; n++; re.lastIndex = m.index + m[1].length; }
+  while((m = re.exec(t))){
+    re.lastIndex = m.index + m[1].length;
+    var after = t.slice(m.index + m[0].length, m.index + m[0].length + 24);
+    if(ADAPTER_PART_RE.test(m[2]) || /^\s*(?:\w+\s+)?(?:adapters?|adaptors?|chargers?|cords?|cables?|psu|power)\b/i.test(after)) continue;      // "4 DA180PM111 Adapters": the dock's own adapters, not another model
+    models[m[2].toLowerCase()] = 1; n++;
+  }
   return n >= 2 && Object.keys(models).length >= 2;
 }
 function isLotComp(comp){
@@ -192,7 +201,7 @@ function titleHead(text){
   return cut > 0 ? t.slice(0, cut) : t;
 }
 var DEVICE_WORD_RE = /\b(dock(?:ing)?(?:\s+stations?)?|laptops?|notebooks?|desktops?|monitors?|computers?|servers?|projectors?|printers?|consoles?|switches?|phones?|routers?|tablets?|chromebooks?|macbooks?|thin\s+clients?|ipads?)\b/i;
-var BRAND_SPEC_NOISE_RE = /\b(?:dell|hp|hewlett|lenovo|apple|asus|acer|toshiba|samsung|microsoft|sony|lg|msi|razer|compaq|ibm|panasonic|fujitsu|gateway|cisco|netgear|genuine|original|oem|new|lot|of|the|an?|and|with|for)\b|\b\d+(?:\.\d+)?\s*(?:w|v|a|watts?|volts?|amps?)\b|[^A-Za-z0-9]|\b\d+\b/ig;
+var BRAND_SPEC_NOISE_RE = /\b(?:dell|hp|hewlett|lenovo|apple|asus|acer|toshiba|samsung|microsoft|sony|lg|msi|razer|compaq|ibm|panasonic|fujitsu|gateway|cisco|netgear|genuine|original|oem|new|lot|of|the|an?|and|with|for|smart|slim|usb|type|c|barrel|universal|power|ac|dc|tip|pin|adapters?|chargers?)\b|\b(?:la|da|pa|ha|fa|aa|adp|api|ad)-?\d[A-Za-z0-9-]*\b|\b\d+(?:\.\d+)?\s*(?:w|v|a|watts?|volts?|amps?)\b|[^A-Za-z0-9]|\b\d+\b/ig;
 function isPowerSupplyItem(text){
   var t = String(text || '');
   // "Dell Latitude 5520 i5 8GB AC Adapter Included", "Lenovo T480 Charger Included": the adapter comes with the item, so the item is not the adapter.
