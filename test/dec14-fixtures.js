@@ -73,29 +73,35 @@ const BUILD = {
 // ───── fixtures from the REAL saved text quoted in the PR #71 review (facts only: the full saved JSON is not in the repo) ─────
 // Swap these for the real saved JSON (GET /api/listings/dual/<sku>) when it is committed; the tests only rely on the quoted facts.
 const OV = function (t) { return '<p>' + t + '</p>'; };
+const ISCAN = { Brand: 'Fujitsu', Model: 'iX500', Type: 'Document Scanner' };
 const REAL = {
   // 3240: ai_suggested_price 35 (the comp price had replaced it), model_estimate 199.99
   3240: function () { const r = base(3240, { title: 'Ubiquiti UniFi Dream Router UDR Wi-Fi 6 Router', price: 35, ai: 35, specifics: { Brand: 'Ubiquiti', Model: 'UDR', Type: 'Router' }, category: 'Wireless Routers', notes: 'Ubiquiti UniFi Dream Router UDR powers on 2 lbs 4 oz 9x7x4', tier: { rawLbs: 2, rawOz: 4 },
     description_html: desc({ Overview: OV('The Ubiquiti UniFi Dream Router UDR is designed for small offices that need a router and access point in one unit.'), "What's Included": '<ul><li>Router</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Ubiquiti</li></ul>' }) });
     r.listing.model_estimate = 199.99; r.listing.price_basis = 'sold_median'; return r; },
-  // 3242: condition text "Scanner only as shown in photos"; the saved notes say the power supply is not included
-  3242: function () { return base(3242, { title: 'Fujitsu fi-7160 Document Scanner', price: 120, specifics: SCANNER_SPECS, category: 'Scanners', noScale: true, condition_box: 'Scanner only as shown in photos.',
-    notes: 'Fujitsu fi-7160 scanner powers on. Power supply not included. 7 lbs 6 oz 20x12x10',
-    description_html: desc({ Overview: '', "What's Included": '<ul><li>Scanner only as shown in photos</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Fujitsu</li></ul>' }) }); },
-  // 3243: lists its power cord, notes carry "no power cord damage"
-  3243: function () { return base(3243, { title: 'Fujitsu fi-7160 Document Scanner', price: 120, specifics: SCANNER_SPECS, category: 'Scanners', noScale: true, notes: 'Fujitsu fi-7160 scanner tested, no power cord damage, no cable wear, no missing cables. 7 lbs 2 oz 20x12x10',
-    description_html: desc({ Overview: OV('The Fujitsu fi-7160 is designed for high volume document scanning.'), "What's Included": '<ul><li>Scanner</li><li>Power cord</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Fujitsu</li></ul>' }) }); },
-  3248: function () { return BUILD[3248](); },
-  // 3250 / 3251 / 3252: the notes say the accessories are not included, as lists
-  3250: function () { return base(3250, { title: 'Cisco Catalyst 2960 Switch', price: 60, specifics: { Brand: 'Cisco', Model: '2960', Type: 'Network Switch' }, category: 'Switches', scaleWarning: { lbs: 2, oz: 20 },
-    notes: 'Cisco Catalyst 2960 switch powers on. Power adapters and cables are not included. 4 lbs 8 oz 17x10x3',
-    description_html: desc({ Overview: OV('This switch is designed for office networks.'), "What's Included": '<ul><li>Switch</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Cisco</li></ul>' }) }); },
-  3251: function () { return base(3251, { title: 'Dell WD19S Docking Station', price: 55, specifics: { Brand: 'Dell', Model: 'WD19S', Type: 'Docking Station' }, category: 'Docks', tier: { rawLbs: 2, rawOz: 0 },
-    notes: 'Dell WD19S dock tested. Power supplies and cables are not included.',
-    description_html: desc({ Overview: OV('The Dell WD19S is designed for USB-C laptops.'), "What's Included": '<ul><li>Dock</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Dell</li></ul>' }) }); },
-  3252: function () { return base(3252, { title: 'Lot of 6 Dell Latitude Laptops For Parts Or Repair', price: 30, lot: 6, condition_id: 7000, specifics: { Brand: 'Dell', Model: 'Latitude', Type: 'Laptop' }, category: 'Laptops', noScale: true,
-    notes: 'six Dell Latitude laptops for parts. Power adapters, cables, and accessories are not included. 12 lbs 2 oz 18x14x10',
-    description_html: desc({ Overview: OV('Six Dell Latitude laptops for parts.'), "What's Included": '<ul><li>Six laptops</li></ul>', Condition: '<p>For parts.</p>', Specifications: '<ul><li>Brand: Dell</li></ul>' }) }); },
+  // 3242: Fujitsu ScanSnap iX500; the condition text says "Scanner only as shown in photos"; the saved notes say the power supply is not included
+  3242: function () { return base(3242, { title: 'Fujitsu ScanSnap iX500 Document Scanner', price: 120, specifics: ISCAN, category: 'Scanners', noScale: true, condition_box: 'Used condition. Scanner only as shown in photos.',
+    notes: 'Fujitsu ScanSnap iX500 powers on. Power supply not included. 7 lbs 6 oz 20x12x10',
+    description_html: desc({ Overview: '', "What's Included": '<ul><li>Fujitsu ScanSnap iX500 scanner</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Fujitsu</li><li>Model: iX500</li></ul>' }) }); },
+  // 3243: same scanner; lists its power cord, notes carry "no power cord damage"
+  3243: function () { return base(3243, { title: 'Fujitsu ScanSnap iX500 Document Scanner', price: 120, specifics: ISCAN, category: 'Scanners', noScale: true, notes: 'Fujitsu ScanSnap iX500 tested, no power cord damage, no cable wear, no missing cables. 7 lbs 2 oz 20x12x10',
+    description_html: desc({ Overview: OV('The Fujitsu ScanSnap iX500 is designed for high volume document scanning.'), "What's Included": '<ul><li>Fujitsu ScanSnap iX500 scanner</li><li>Power cord</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Fujitsu</li></ul>' }) }); },
+  // 3248: Lot of 3 Dell D6000, for parts, title with the stray slash
+  3248: function () { return base(3248, { title: 'Lot of 3 Dell D6000 USB 3.0 Type-C /Repair For Parts', price: 45, lot: 3, condition_id: 7000, specifics: { Brand: 'Dell', Model: 'D6000', Type: 'Docking Station' }, category: 'Docks', notes: 'three Dell D6000 docks do not work',
+    tier: { rawLbs: 6, rawOz: 0 }, description_html: desc({ Overview: OV('Three Dell D6000 docking stations.'), "What's Included": '<ul><li>Three (3) Dell D6000 docking stations</li></ul>', Condition: '<p>Worn.</p>', Specifications: '<ul><li>Brand: Dell</li></ul>' }) }); },
+  // 3249: Lot of 4 Lenovo ThinkPad USB-C Dock Gen 2 (the model specific starts with the brand)
+  3249: function () { return base(3249, { title: 'Lot of 4 Lenovo ThinkPad USB-C Dock Gen 2 40AS Docking Station', price: 160, lot: 4, specifics: { Brand: 'Lenovo', Model: 'Lenovo ThinkPad USB-C Dock Gen 2', Type: 'Docking Station' }, category: 'Docks', notes: 'four Lenovo USB-C dock gen 2 tested',
+    tier: { rawLbs: 8, rawOz: 0 }, description_html: desc({ Overview: OV('The Lenovo ThinkPad USB-C Dock Gen 2 is designed for ThinkPad laptops.'), "What's Included": '<ul><li>Four (4) Lenovo docking stations</li></ul>', Condition: '<p>Used.</p>', 'Testing Notes': '<p>Tested.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
+  // 3250 / 3251 / 3252: Lenovo docks; the notes say the accessories are not included, as lists
+  3250: function () { return base(3250, { title: 'Lot of 4 Lenovo ThinkPad Thunderbolt 3 Dock 40AC Docking Station', price: 200, lot: 4, specifics: { Brand: 'Lenovo', Model: 'DBB9003L1', Type: 'Docking Station' }, category: 'Docks', scaleWarning: { lbs: 2, oz: 20 },
+    notes: 'four Lenovo TB3 40AC docks tested. Power adapters and cables are not included. 9 lbs 8 oz 17x10x8',
+    description_html: desc({ Overview: OV('The Lenovo TB3 40AC dock is designed for ThinkPad laptops.'), "What's Included": '<ul><li>Four (4) Lenovo docking stations</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
+  3251: function () { return base(3251, { title: 'Lot of 3 Lenovo ThinkPad Thunderbolt 3 Workstation Dock Gen 2 Docking Station', price: 250, lot: 3, specifics: { Brand: 'Lenovo', Model: 'Lenovo ThinkPad Thunderbolt 3 Workstation Dock Gen 2', Type: 'Docking Station' }, category: 'Docks', tier: { rawLbs: 12, rawOz: 0 },
+    notes: 'three Lenovo TB3 workstation docks tested. Power supplies and cables are not included.',
+    description_html: desc({ Overview: OV('The Lenovo workstation dock is designed for ThinkPad workstations.'), "What's Included": '<ul><li>Three (3) Lenovo workstation docks</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
+  3252: function () { return base(3252, { title: 'Lot of 2 Lenovo ThinkPad Thunderbolt 4 Dock 40B0 Docking Station For Parts Or Repair', price: 40, lot: 2, condition_id: 7000, specifics: { Brand: 'Lenovo', Model: '40B0', Type: 'Docking Station' }, category: 'Docks', noScale: true,
+    notes: 'two Lenovo TB4 40B0 docks for parts. Power adapters, cables, and accessories are not included. 5 lbs 2 oz 14x10x6',
+    description_html: desc({ Overview: OV('Two Lenovo TB4 docks for parts.'), "What's Included": '<ul><li>Two (2) Lenovo docking stations</li></ul>', Condition: '<p>For parts.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
   // 3253: Hiranuma EV-6L, Used single item, no sold comps, a $350 model guess
   3253: function () { const r = base(3253, { title: 'Hiranuma EV-6L Evaporator', price: 350, ai: 350, specifics: { Brand: 'Hiranuma', Model: 'EV-6L', Type: 'Evaporator' }, category: 'Lab Equipment', notes: 'Hiranuma EV-6L used, powers on', tier: { rawLbs: 20, rawOz: 0 },
     description_html: desc({ Overview: OV('The Hiranuma EV-6L evaporator is designed for laboratory sample preparation.'), "What's Included": '<ul><li>Evaporator</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Hiranuma</li></ul>' }) });

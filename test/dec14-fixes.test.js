@@ -520,7 +520,7 @@ test('3c. real 3242: "Scanner only as shown in photos" means power and cables ar
   polish.polishRecord(rec);
   assert.match(rec.listing.description_html, /Power supply \/ adapter: not included/);
   // a listing that does list the cord is not told it has none
-  const only = R(3242); only.listing.description_html = only.listing.description_html.replace('<li>Scanner only as shown in photos</li>', '<li>Scanner only as shown in photos</li><li>Power cord</li>'); only.meta.notes = only.meta.voice_transcript = 'scanner works'; only.listing.condition_box = 'Used.';
+  const only = R(3242); only.listing.description_html = only.listing.description_html.replace('<li>Fujitsu ScanSnap iX500 scanner</li>', '<li>Fujitsu ScanSnap iX500 scanner</li><li>Power cord</li>'); only.meta.notes = only.meta.voice_transcript = 'scanner works';      // the condition text still says "Scanner only as shown in photos"
   const st = polish.accessoryState(only); assert.equal(st.power, false);                  // "only" text still says so ...
   polish.polishRecord(only); assert.ok(!/Power supply \/ adapter: not included/.test(only.listing.description_html), '... but the listed cord wins');
 });
@@ -588,7 +588,7 @@ test('5b. server: a draft with NO accessory answers is still read; the stub phot
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 test('6a/b. "designed for" overviews become one plain fact sentence (real 3240, 3243, 3250, 3251, 3253); 3248 reads "For Parts Or Repair"', function () {
-  [3240, 3243, 3250, 3251, 3253].forEach(function (sku) {
+  [3240, 3243, 3249, 3250, 3251, 3253].forEach(function (sku) {
     const rec = R(sku); assert.match(rec.listing.description_html, /designed for/);
     polish.polishRecord(rec);
     const ov = /<h3>Overview<\/h3><p>(.*?)<\/p>/.exec(rec.listing.description_html)[1];
@@ -596,8 +596,8 @@ test('6a/b. "designed for" overviews become one plain fact sentence (real 3240, 
     assert.match(ov, /^This listing is for an? /);
     assert.equal((ov.match(/\./g) || []).length, 1, 'one sentence');
   });
-  assert.equal(R(3248).listing.title, 'Anker USB 3.0 Type-C /Repair For Parts');
-  const t = R(3248); polish.polishRecord(t); assert.equal(t.listing.title, 'Anker USB 3.0 Type-C For Parts Or Repair'); assert.ok(t.listing.title.length <= 80);
+  assert.equal(R(3248).listing.title, 'Lot of 3 Dell D6000 USB 3.0 Type-C /Repair For Parts');
+  const t = R(3248); polish.polishRecord(t); assert.equal(t.listing.title, 'Lot of 3 Dell D6000 USB 3.0 Type-C For Parts Or Repair'); assert.ok(t.listing.title.length <= 80);
   const long = 'A'.repeat(60) + ' Type-C /Repair For Parts'; assert.ok(polish.cleanTitle(long).length <= 80); assert.match(polish.cleanTitle(long), /For Parts$/);
 });
 test('6c. /api/listings2/tidy: Kendall only; the preview counts the real list; no confirm = 409 and nothing changes; Yes tidies unlisted drafts only; listed, protected, approved, hand-edited and Kendall-priced items are left alone', async function (t) {
@@ -622,7 +622,7 @@ test('6c. /api/listings2/tidy: Kendall only; the preview counts the real list; n
   assert.equal(no.__status, 409); assert.equal(snap(3248).includes('Repair For Parts'), true, 'nothing changed without a confirm');
   const yes = await srv.kendall('POST', '/api/listings2/tidy', { confirmed: true });
   assert.equal(yes.success, true); assert.equal(yes.tidied, pre.count);
-  assert.equal(srv.record(3248).listing.title, 'Anker USB 3.0 Type-C For Parts Or Repair');
+  assert.equal(srv.record(3248).listing.title, 'Lot of 3 Dell D6000 USB 3.0 Type-C For Parts Or Repair');
   assert.ok(srv.record(3240).listing.price_hold); assert.ok(srv.record(3253).listing.price_needs_kendall);
   assert.ok(!/designed for/.test(srv.record(3243).listing.description_html));
   Object.keys(before).forEach(function (s) {
@@ -641,4 +641,86 @@ test('tidy button page: the Tools menu has Tidy drafts and the page script parse
   assert.ok(page.includes('/api/listings2/tidy'));
   (page.match(/<script[^>]*>([\s\S]*?)<\/script>/g) || []).forEach(function (sc, i) { assert.doesNotThrow(function () { new vm.Script(sc.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '')); }, 'script ' + i); });
   assert.ok(!require('../xrt-listings2-page').renderPage({ role: 'staff' }).includes('id="tidydrafts"'));
+});
+
+test('round 3 / 1. overviews never repeat a word and use the name buyers know (real 3249, 3250, 3251, 3252, 3243)', function () {
+  const want = { 3249: 'This listing is for a lot of 4 Lenovo ThinkPad USB-C Dock Gen 2 40AS Docking Stations.',
+    3250: 'This listing is for a lot of 4 Lenovo ThinkPad Thunderbolt 3 Dock 40AC Docking Stations.',
+    3251: 'This listing is for a lot of 3 Lenovo ThinkPad Thunderbolt 3 Workstation Dock Gen 2 Docking Stations.',
+    3252: 'Two Lenovo TB4 docks for parts.',          // already one plain sentence: kept as written
+    3243: 'This listing is for a Fujitsu ScanSnap iX500 Document Scanner.' };
+  Object.keys(want).forEach(function (sku) {
+    const rec = R(sku); polish.polishRecord(rec);
+    const ov = /<h3>Overview<\/h3><p>(.*?)<\/p>/.exec(rec.listing.description_html)[1];
+    assert.equal(ov, want[sku], sku);
+    const words = ov.toLowerCase().replace(/\.$/, '').split(' ').filter(function (w) { return w !== 'a' && w !== 'of' && !/^\d+$/.test(w); });
+    assert.equal(new Set(words).size, words.length, sku + ' repeats a word: ' + ov);
+    assert.ok(!/DBB9003L1/.test(ov), 'the part code is not preferred over the model name in the title');
+  });
+  assert.equal(polish.factualOverview(R(3252)), 'This listing is for a lot of 2 Lenovo ThinkPad Thunderbolt 4 Dock 40B0 Docking Stations.');
+  // no usable title: brand, model and type each once, and a type the model already names is left out
+  const spec = { listing: { title: '', item_specifics: { Brand: 'Lenovo', Model: 'Lenovo ThinkPad USB-C Dock Gen 2', Type: 'Docking Station' }, is_lot: true, lot_quantity: 4 } };
+  assert.equal(polish.factualOverview(spec), 'This listing is for a lot of 4 Lenovo ThinkPad USB-C Dock Gen 2.');
+  assert.equal(polish.factualOverview({ listing: { title: '', item_specifics: { Brand: 'Dell', Model: 'D6000', Type: 'Docking Station' } } }), 'This listing is for a Dell D6000 Docking Station.');
+});
+test('round 3 / 2. the card sheet: saving condition text or lot size never confirms the accessory boxes; only the boxes do; the unanswered-photo flag stays until then', async function (t) {
+  const srv = await startServer({ seed: function (d) {
+    [3247, 3249].forEach(function (sku) { D.seedDataDir(d, [sku]); const f = path.join(d, 'items', String(sku), 'listing.json'); const r = JSON.parse(fs.readFileSync(f, 'utf8'));
+      r.listing.accessory_check = { status: 'mismatch', mismatches: ['The first photo shows no power supply, and the listing does not say whether one is included.'], confirmed: false }; fs.writeFileSync(f, JSON.stringify(r)); });
+  } });
+  t.after(function () { srv.stop(); });
+  // the page: Save only sends the boxes when they were touched; the clear action sends only the boxes
+  const src = fs.readFileSync(path.join(__dirname, '..', 'xrt-listings2-page.js'), 'utf8');
+  assert.ok(src.includes("if ($('#accp') && accTouched) f.accessories"));
+  assert.ok(!/accTouched \|\| \(it\.accessories/.test(src), 'the mismatch no longer sends the boxes');
+  assert.ok(src.includes('id="accsave"') && /\$\('#accsave'\)\.onclick = function \(\) \{ save\(\{ accessories:/.test(src));
+  // the server: a condition-text edit on both drafts
+  for (const sku of [3247, 3249]) {
+    const ok = await srv.reese('POST', '/api/listings2/' + sku + '/edit', { fields: { condition_box: 'Used. Light scuffs.', lot_size: 1 } });
+    assert.equal(ok.success, true, JSON.stringify(ok));
+    const rec = srv.record(sku);
+    assert.equal(rec.meta.accessories, undefined, sku + ' still unanswered');
+    assert.ok(!/not included/i.test(rec.listing.description_html), sku + ' no "not included" line');
+    const rv = (await srv.kendall('GET', '/api/listings2/review/' + sku)).review;
+    assert.ok(rv.attention.some(function (a) { return a.code === 'accessory_mismatch'; }), sku + ' flag still shown');
+    assert.equal(rv.accessories.confirmed, false);
+  }
+  // the clear action: saving the boxes answers the group and clears the flag
+  assert.equal((await srv.reese('POST', '/api/listings2/3249/edit', { fields: { accessories: { power: false, cables: false, other: '' } } })).success, true);
+  assert.equal(srv.record(3249).meta.accessories.confirmed, true);
+  assert.ok(!(await srv.kendall('GET', '/api/listings2/review/3249')).review.attention.some(function (a) { return a.code === 'accessory_mismatch'; }));
+});
+test('round 3 / 3. Tidy takes the per-SKU listing lock: a SKU that is busy is skipped and untouched, the others are tidied, a concurrent edit is kept', function () {
+  const os = require('os');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrt-tidy-'));
+  [3248, 3253].forEach(function (sku) { const dir = path.join(dataDir, 'items', String(sku)); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(R(sku))); });
+  const taken = [], released = [];
+  const ctx = { dataDir: dataDir, role: 'admin', isProtected: function () { return false; },
+    lock: function (sku) { taken.push(String(sku)); if (String(sku) === '3248') return null; return function () { released.push(String(sku)); }; } };
+  const EventEmitter = require('events');
+  function call(body) {
+    return new Promise(function (resolve) {
+      const req = new EventEmitter(); req.method = 'POST'; req.url = '/api/listings2/tidy'; req.headers = {};
+      const res = { writeHead: function (c) { this.code = c; }, end: function (b) { resolve({ code: this.code, body: JSON.parse(b) }); }, setHeader: function () {} };
+      L.handleRequest(req, res, ctx);
+      setImmediate(function () { req.emit('data', Buffer.from(JSON.stringify(body))); req.emit('end'); });
+    });
+  }
+  return call({ confirmed: true }).then(function (out) {
+    assert.equal(out.body.success, true, JSON.stringify(out));
+    assert.equal(out.body.busy, 1); assert.equal(out.body.tidied, 1);
+    const read = function (sku) { return JSON.parse(fs.readFileSync(path.join(dataDir, 'items', String(sku), 'listing.json'), 'utf8')); };
+    assert.equal(read(3248).listing.title, 'Lot of 3 Dell D6000 USB 3.0 Type-C /Repair For Parts', 'the busy SKU is untouched');
+    assert.ok(read(3253).listing.price_needs_kendall, 'the free SKU is tidied');
+    assert.deepEqual(released, ['3253'], 'every lock taken is released');
+    assert.ok(taken.indexOf('3248') >= 0 && taken.indexOf('3253') >= 0);
+    // a concurrent edit (title typed by a person, saved between the count and the write) is kept: the tidy re-reads the record under the lock
+    const rec3 = read(3253); rec3.listing.title = 'Hiranuma EV-6L Evaporator Typed By Reese'; rec3.listing.edit_history = [{ at: 'x', field: 'title', from: '', to: rec3.listing.title, by: 'Reese' }];
+    fs.writeFileSync(path.join(dataDir, 'items', '3253', 'listing.json'), JSON.stringify(rec3));
+    return call({ confirmed: true });
+  }).then(function () {
+    const r = JSON.parse(fs.readFileSync(path.join(dataDir, 'items', '3253', 'listing.json'), 'utf8'));
+    assert.equal(r.listing.title, 'Hiranuma EV-6L Evaporator Typed By Reese');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
 });

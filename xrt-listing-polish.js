@@ -277,19 +277,47 @@ function cleanTitle(title) {
 var SALESY_RE = /\b(?:designed|built for|intended|suitable|provides?|offers?|allows?|enables?|features|used (?:for|to|in)|commonly|widely|perfect(?:ly)?|ideal(?:ly)?|great\s+(?:for|choice|option|addition|value)|excellent|amazing|fantastic|outstanding|superb|premium|high[- ]quality|top[- ]notch|best|robust|reliable|powerful|versatile|seamless(?:ly)?|stunning|must[- ]have|look no further|whether you|designed to|engineered|enhance|elevate|unlock|boost|take your|experience|enjoy|delivers?|crisp|immersive|crystal[- ]clear|sleek|stylish|impressive|exceptional|incredible|upgrade your|transform|ultimate|state[- ]of[- ]the[- ]art|cutting[- ]edge|you(?:'ll| will)?\b|your\b)/i;
 function headingKey(s) { return stripTags(s).replace(/[’']/g, "'").toLowerCase(); }
 /** One plain sentence from the facts on the record. */
+var PLURAL = { station: 'stations', dock: 'docks', laptop: 'laptops', scanner: 'scanners', switch: 'switches', router: 'routers', printer: 'printers', speaker: 'speakers', monitor: 'monitors', adapter: 'adapters', computer: 'computers', client: 'clients', module: 'modules', reader: 'readers', camera: 'cameras', projector: 'projectors', server: 'servers', tablet: 'tablets', replicator: 'replicators' };
+/** Words once each, in order, compared without case (a model that starts with the brand does not repeat it). */
+function dedupeWords(text) {
+  var seen = {}, out = [];
+  str(text).split(/\s+/).filter(Boolean).forEach(function (w) {
+    var k = w.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (k && seen[k]) return;
+    if (k) seen[k] = 1;
+    out.push(w);
+  });
+  return out.join(' ');
+}
+/** The item's name as buyers know it: the title without its lot count, condition words and "with ..." tail; the brand is added when the title lacks it. */
+function itemNameFromTitle(record) {
+  var l = (record && record.listing) || {}, spec = l.item_specifics || {};
+  var brand = str(spec.Brand).trim();
+  var t = cleanTitle(l.title).replace(/^\s*lot\s+of\s+\d+\s+/i, '').replace(/\blot\s+of\s+\d+\b/ig, ' ')
+    .replace(/\b(for parts or repair|for parts or not working|for parts|new open box|new other|open box|refurbished|used|tested|working)\b/ig, ' ')
+    .split(/\s(?:with|w\/|w\/o|and\s+\d|plus)\s|[,(]/i)[0].replace(/[\s\-\/]+$/, '').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  if (brand && !/^(does not apply|n\/a|unknown|unbranded)$/i.test(brand) && t.toLowerCase().indexOf(brand.toLowerCase()) < 0) t = brand + ' ' + t;
+  return dedupeWords(t);
+}
 function factualOverview(record) {
   var l = (record && record.listing) || {}, spec = l.item_specifics || {};
-  var brand = str(spec.Brand).trim(), model = str(spec.Model).trim(), type = str(spec.Type || spec['Product Type']).trim();
   var lot = l.is_lot && num(l.lot_quantity) > 1 ? num(l.lot_quantity) : 0;
-  var core = [brand, model, type].filter(function (x) { return x && !/^(does not apply|n\/a|unknown)$/i.test(x); });
-  var lc = core.join(' ').toLowerCase();
-  // do not repeat a word the model already carries ("Dell WD19TB" + type "Docking Station")
-  if (!core.length) {
-    var tt = cleanTitle(l.title).replace(/\b(lot of \d+|for parts or repair|for parts|new open box|new other)\b/ig, ' ').replace(/\s+/g, ' ').trim();
-    return tt ? ('This listing is for ' + (lot ? 'a lot of ' + lot + ' ' : 'a ') + tt + '.') : '';
+  var name = itemNameFromTitle(record);
+  if (!name) {
+    var parts = [spec.Brand, spec.Model, spec.Type || spec['Product Type']].map(str).filter(function (x) { return x.trim() && !/^(does not apply|n\/a|unknown)$/i.test(x.trim()); });
+    // the type is left out when the brand + model already name it ("Lenovo ThinkPad USB-C Dock Gen 2" + "Docking Station")
+    var head = dedupeWords(parts.slice(0, 2).join(' ')).toLowerCase(), typeText = parts.length > 2 ? parts[2] : '';
+    var named = typeText && typeText.toLowerCase().split(/\s+/).some(function (w) { return w.length >= 4 && head.indexOf(w.slice(0, 4)) >= 0; });
+    name = dedupeWords(parts.slice(0, 2).join(' ') + (typeText && !named ? ' ' + typeText : ''));
   }
-  if (lot && type && !/s$/i.test(type)) core[core.length - 1] = core[core.length - 1] + 's';
-  return 'This listing is for ' + (lot ? 'a lot of ' + lot + ' ' : 'a ') + core.join(' ') + '.';
+  if (!name) return '';
+  if (lot) {
+    var words = name.split(' '), last = words[words.length - 1], lower = last.toLowerCase();
+    if (PLURAL[lower]) { words[words.length - 1] = last + (lower === 'switch' ? 'es' : 's'); name = words.join(' '); }
+  }
+  var article = /^[aeio]/i.test(name) ? 'an' : 'a';
+  return 'This listing is for ' + (lot ? 'a lot of ' + lot + ' ' : article + ' ') + name + '.';
 }
 function firstSentence(text) {
   var t = stripTags(text);

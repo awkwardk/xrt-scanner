@@ -31,3 +31,9 @@ Drafts 3238-3253 are not in the repo, so `test/dec14-fixtures.js` rebuilds the r
 - Overviews with "designed for / built for / provides ..." become one factual sentence. "Repair For Parts" -> "For Parts Or Repair" (kept to 80 characters).
 - Existing drafts: **Tools > Tidy drafts** (Kendall only). Preview count, Cancel, Yes. Local text and price flags only, no lookup, no price change. Skips listed items, 3099-B1/3100-B1, cards sent for approval or approved, titles/descriptions a person edited, and any draft with a price Kendall typed.
 - Fixtures: the real saved JSON for 3238-3253 is not in the repo. `test/dec14-fixtures.js` `REAL` rebuilds 3240, 3242, 3243, 3248, 3250-3253 from the quoted real text only. Commit the real JSON to replace them.
+
+## Round 3
+- Overview is built from the title (lot count and condition words removed, brand added only if missing, repeated words dropped, lot type pluralised). Without a title it uses brand + model + type with the type left out when the model already names it.
+- The card sheet sends the accessory boxes only when they were touched, or from the new "Save these boxes" button. Saving other fields never confirms them.
+- Tidy drafts takes the per-SKU lock for each draft; a busy SKU is skipped (reported as busy) and a record is re-read under the lock.
+- Fixtures: 3242/3243 ScanSnap iX500, 3248 Lot of 3 Dell D6000, 3249-3252 Lenovo docks. Titles, condition text and What's Included not quoted in the review are reconstructed.
