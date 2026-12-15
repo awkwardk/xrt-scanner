@@ -277,7 +277,8 @@ function cleanTitle(title) {
 var SALESY_RE = /\b(?:designed|built for|intended|suitable|provides?|offers?|allows?|enables?|features|used (?:for|to|in)|commonly|widely|perfect(?:ly)?|ideal(?:ly)?|great\s+(?:for|choice|option|addition|value)|excellent|amazing|fantastic|outstanding|superb|premium|high[- ]quality|top[- ]notch|best|robust|reliable|powerful|versatile|seamless(?:ly)?|stunning|must[- ]have|look no further|whether you|designed to|engineered|enhance|elevate|unlock|boost|take your|experience|enjoy|delivers?|crisp|immersive|crystal[- ]clear|sleek|stylish|impressive|exceptional|incredible|upgrade your|transform|ultimate|state[- ]of[- ]the[- ]art|cutting[- ]edge|you(?:'ll| will)?\b|your\b)/i;
 function headingKey(s) { return stripTags(s).replace(/[’']/g, "'").toLowerCase(); }
 /** One plain sentence from the facts on the record. */
-var PLURAL = { station: 'stations', dock: 'docks', laptop: 'laptops', scanner: 'scanners', switch: 'switches', router: 'routers', printer: 'printers', speaker: 'speakers', monitor: 'monitors', adapter: 'adapters', computer: 'computers', client: 'clients', module: 'modules', reader: 'readers', camera: 'cameras', projector: 'projectors', server: 'servers', tablet: 'tablets', replicator: 'replicators' };
+var PLURAL = { station: 'stations', dock: 'docks', laptop: 'laptops', scanner: 'scanners', switch: 'switches', router: 'routers', printer: 'printers', speaker: 'speakers', subwoofer: 'subwoofers', monitor: 'monitors', adapter: 'adapters', computer: 'computers', client: 'clients', module: 'modules', reader: 'readers', camera: 'cameras', projector: 'projectors', server: 'servers', tablet: 'tablets', replicator: 'replicators', evaporator: 'evaporators' };
+var PLURAL_FORMS = {}; Object.keys(PLURAL).forEach(function (k) { PLURAL_FORMS[PLURAL[k]] = 1; });
 /** Words once each, in order, compared without case (a model that starts with the brand does not repeat it). */
 function dedupeWords(text) {
   var seen = {}, out = [];
@@ -289,33 +290,54 @@ function dedupeWords(text) {
   });
   return out.join(' ');
 }
-/** The item's name as buyers know it: the title without its lot count, condition words and "with ..." tail; the brand is added when the title lacks it. */
+// Words that describe the sale, not the item: dropped from a sentence.
+var COND_WORDS_RE = /\b(?:for parts or repair|for parts or not working|for parts|for repair|parts or repair|new open box|new other|open box|refurbished|as[- ]is|untested|not working|used|tested|working)\b/ig;
+// Category names that title-writers tack on the end ("... Evaporator Lab Equipment").
+var CATEGORY_TAIL_RE = /\s+(?:lab|laboratory|test|industrial|office|networking|network|computer|electronic|audio|video|business|medical)\s+(?:equipment|supplies|accessories|electronics|parts)\s*$/i;
+var COLOR_RE = /\b(?:black|white|silver|gray|grey|blue|red|brown|walnut|cherry|gold)\b/i;
+function nameFromSpecs(spec) {
+  var parts = [spec.Brand, spec.Model, spec.Type || spec['Product Type']].map(str).filter(function (x) { return x.trim() && !/^(does not apply|n\/a|unknown|unbranded)$/i.test(x.trim()); });
+  if (!parts.length) return '';
+  // the type is left out when the brand + model already name it ("Lenovo ThinkPad USB-C Dock Gen 2" + "Docking Station")
+  var head = dedupeWords(parts.slice(0, 2).join(' ')).toLowerCase(), typeText = parts.length > 2 ? parts[2] : '';
+  var named = typeText && typeText.toLowerCase().split(/\s+/).some(function (w) { return w.length >= 4 && head.indexOf(w.slice(0, 4)) >= 0; });
+  return dedupeWords(parts.slice(0, 2).join(' ') + (typeText && !named ? ' ' + typeText : ''));
+}
+/**
+ * The item's name as buyers know it. Normally the title without its lot count, condition words, "with ..." tail and trailing category words
+ * (brand added when the title lacks it). A title with colour / size shorthand ("TL1900 Sub Black 10 Powered Subwoofer") is not used: the brand,
+ * model and type specifics name the item instead. Part codes in the title (40AS, DK2131) stay where the title has them, after the model name.
+ */
 function itemNameFromTitle(record) {
   var l = (record && record.listing) || {}, spec = l.item_specifics || {};
   var brand = str(spec.Brand).trim();
-  var t = cleanTitle(l.title).replace(/^\s*lot\s+of\s+\d+\s+/i, '').replace(/\blot\s+of\s+\d+\b/ig, ' ')
-    .replace(/\b(for parts or repair|for parts or not working|for parts|new open box|new other|open box|refurbished|used|tested|working)\b/ig, ' ')
-    .split(/\s(?:with|w\/|w\/o|and\s+\d|plus)\s|[,(]/i)[0].replace(/[\s\-\/]+$/, '').replace(/\s+/g, ' ').trim();
+  var raw = cleanTitle(l.title);
+  if (COLOR_RE.test(raw) && str(spec.Model).trim() && str(spec.Type || spec['Product Type']).trim()) { var bySpec = nameFromSpecs(spec); if (bySpec) return bySpec; }
+  var t = raw.replace(/^\s*lot\s+of\s+\d+\s+/i, '').replace(/\blot\s+of\s+\d+\b/ig, ' ').replace(COND_WORDS_RE, ' ')
+    .split(/\s(?:with|w\/|w\/o|and\s+\d|plus)\s|[,(]/i)[0].replace(/\s+/g, ' ').trim();
+  var cat = str(record && record.ebay_category_name).trim();
+  if (cat) t = t.replace(new RegExp('\\s+' + cat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'i'), '');
+  t = t.replace(CATEGORY_TAIL_RE, '').replace(/[\s\-\/]+$/, '').trim();
   if (!t) return '';
   if (brand && !/^(does not apply|n\/a|unknown|unbranded)$/i.test(brand) && t.toLowerCase().indexOf(brand.toLowerCase()) < 0) t = brand + ' ' + t;
   return dedupeWords(t);
 }
+/** A lot reads plural: the last item noun in the name (station, dock, scanner ...) is pluralised even when codes or specs follow it. Already plural stays. */
+function pluralizeName(name) {
+  var words = name.split(' ');
+  for (var i = words.length - 1; i >= 0; i--) {
+    var w = words[i].toLowerCase();
+    if (PLURAL_FORMS[w]) return name;
+    if (PLURAL[w]) { words[i] = words[i] + (w === 'switch' ? 'es' : 's'); return words.join(' '); }
+  }
+  return name;
+}
 function factualOverview(record) {
   var l = (record && record.listing) || {}, spec = l.item_specifics || {};
   var lot = l.is_lot && num(l.lot_quantity) > 1 ? num(l.lot_quantity) : 0;
-  var name = itemNameFromTitle(record);
-  if (!name) {
-    var parts = [spec.Brand, spec.Model, spec.Type || spec['Product Type']].map(str).filter(function (x) { return x.trim() && !/^(does not apply|n\/a|unknown)$/i.test(x.trim()); });
-    // the type is left out when the brand + model already name it ("Lenovo ThinkPad USB-C Dock Gen 2" + "Docking Station")
-    var head = dedupeWords(parts.slice(0, 2).join(' ')).toLowerCase(), typeText = parts.length > 2 ? parts[2] : '';
-    var named = typeText && typeText.toLowerCase().split(/\s+/).some(function (w) { return w.length >= 4 && head.indexOf(w.slice(0, 4)) >= 0; });
-    name = dedupeWords(parts.slice(0, 2).join(' ') + (typeText && !named ? ' ' + typeText : ''));
-  }
+  var name = itemNameFromTitle(record) || nameFromSpecs(spec);
   if (!name) return '';
-  if (lot) {
-    var words = name.split(' '), last = words[words.length - 1], lower = last.toLowerCase();
-    if (PLURAL[lower]) { words[words.length - 1] = last + (lower === 'switch' ? 'es' : 's'); name = words.join(' '); }
-  }
+  if (lot) name = pluralizeName(name);
   var article = /^[aeio]/i.test(name) ? 'an' : 'a';
   return 'This listing is for ' + (lot ? 'a lot of ' + lot + ' ' : article + ' ') + name + '.';
 }

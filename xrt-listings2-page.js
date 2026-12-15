@@ -628,16 +628,22 @@ var CLIENT = String(function () {
         + '<label for="qty">Quantity</label><input id="qty" inputmode="numeric" value="' + it.lot.quantity + '">'
         + '<div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Save</button></div>');
       ['accp', 'accc', 'acco'].forEach(function (id) { var e = $('#' + id); if (e) { e.onchange = e.oninput = function () { accTouched = true; }; } });
-      if ($('#accsave')) $('#accsave').onclick = function () { save({ accessories: { power: $('#accp').checked, cables: $('#accc').checked, other: $('#acco').value } }); };
-      $('#ok').onclick = function () {
+      // every changed field in this sheet; the boxes are included only when asked (touched, or the "Save these boxes" button)
+      var collect = function (withBoxes) {
         var f = {};
         if ($('#cid').value) f.condition_id = $('#cid').value;
         if ($('#ct').value !== it.condition.text) f.condition_box = $('#ct').value;
         if ($('#inc').value !== it.included.join('\n')) f.included = $('#inc').value;
         if ($('#ninc').value !== it.not_included.join('\n')) f.not_included = $('#ninc').value;
-        if ($('#accp') && accTouched) f.accessories = { power: $('#accp').checked, cables: $('#accc').checked, other: $('#acco').value };
+        if ($('#accp') && withBoxes) f.accessories = { power: $('#accp').checked, cables: $('#accc').checked, other: $('#acco').value };
         if (String($('#lot').value) !== String(it.lot.lot_size)) f.lot_size = $('#lot').value;
         if (String($('#qty').value) !== String(it.lot.quantity)) f.quantity = $('#qty').value;
+        return f;
+      };
+      // "Save these boxes" saves the boxes AND whatever else was changed in this sheet, so nothing typed here is lost when the sheet closes
+      if ($('#accsave')) $('#accsave').onclick = function () { save(collect(true)); };
+      $('#ok').onclick = function () {
+        var f = collect(accTouched);
         if (!Object.keys(f).length) { closeSheet(); return; }
         save(f);
       };
@@ -655,7 +661,7 @@ var CLIENT = String(function () {
       + '<label><input type="checkbox" id="accp"' + (a.power === true ? ' checked' : '') + '> Power supply/adapter included</label>'
       + '<label><input type="checkbox" id="accc"' + (a.cables === true ? ' checked' : '') + '> Cables/wires included</label>'
       + '<label for="acco">Other accessories</label><input id="acco" maxlength="120" value="' + esc(a.other || '') + '">'
-      + '<button type="button" id="accsave">Save these boxes</button><div class="small">Saving other fields never confirms the boxes. Only this button, or changing a box, does.</div>';
+      + '<button type="button" id="accsave">Save these boxes</button><div class="small">Saving the other fields never confirms the boxes. Only this button, or changing a box, does.</div>';
   }
 
   function preview(sku) {
@@ -864,7 +870,7 @@ var CLIENT = String(function () {
       confirmSheet('Take off this page?', d.header + '. The photos and listing records stay on disk, and nothing on eBay changes. Items that are not listed stay on the page.', 'Take ' + d.count + ' off page', function () {
         api('POST', '/api/listings2/hide', Object.assign({ confirmed: true }, body)).then(function (r) {
           state.hideSel = {};
-          if (r.success && r.hidden < d.count) { setTimeout(function () { sheet('<h3>Take off this page</h3><div class="small">' + r.hidden + ' of ' + d.count + ' were taken off. The rest changed or were busy. Run Tidy drafts again.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }, 50); }
+          if (r.success && r.hidden < d.count) { setTimeout(function () { sheet('<h3>Take off this page</h3><div class="small">' + r.hidden + ' of ' + d.count + ' were taken off. The rest changed while you were looking.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }, 50); }
           if (!r.success) { sheet('<h3>Take off this page</h3><div class="err">' + esc(r.error || 'Could not hide them.') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
           load();
         }).catch(function () { sheet('<h3>No answer</h3><div class="err">The app did not get an answer. Nothing may have been hidden. Reload the page to see.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; });

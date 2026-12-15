@@ -114,3 +114,34 @@ test('Tidy drafts (Tools): Reese does not see it; Kendall gets the count, Cancel
   expect(dialogs).toEqual([]);
   await ctx.close();
 });
+
+test('What\'s offered sheet: "Save these boxes" also saves the other fields changed in the same sheet; Save without touching the boxes never confirms them; Cancel changes nothing', async ({ browser }) => {
+  const { ctx, page, errors, dialogs } = await open(browser, '2222');
+  const c = card(page, '3250');
+  // Save with only the condition text changed: the boxes stay unanswered
+  await c.locator('[data-edit="offered"]').click();
+  await page.locator('#ct').fill('Used. Only a condition change.');
+  await page.locator('#ok').click();
+  await expect.poll(function () { return rec(3250).listing.condition_box; }).toBe('Used. Only a condition change.');
+  expect(rec(3250).meta.accessories).toBeUndefined();
+  expect(rec(3250).listing.description_html).not.toMatch(/not included/i);
+  // Cancel: nothing changes
+  await c.locator('[data-edit="offered"]').click();
+  await page.locator('#ct').fill('Typed then cancelled');
+  await page.locator('#accp').check();
+  await page.locator('#cancel').click();
+  expect(rec(3250).listing.condition_box).toBe('Used. Only a condition change.');
+  expect(rec(3250).meta.accessories).toBeUndefined();
+  // "Save these boxes" with a changed condition text and lot size in the same sheet: all of it is saved, nothing is lost
+  await c.locator('[data-edit="offered"]').click();
+  await page.locator('#ct').fill('Used. Typed with the boxes.');
+  await page.locator('#accp').check();
+  await page.locator('#acco').fill('Rack ears');
+  await page.locator('#accsave').click();
+  await expect.poll(function () { return rec(3250).meta.accessories; }).toMatchObject({ confirmed: true, power: true, cables: false, other: 'Rack ears' });
+  expect(rec(3250).listing.condition_box).toBe('Used. Typed with the boxes.');
+  expect(rec(3250).listing.description_html).toContain('Cables / wires: not included');
+  expect(errors()).toEqual([]);
+  expect(dialogs).toEqual([]);
+  await ctx.close();
+});

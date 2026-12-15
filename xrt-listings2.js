@@ -2008,19 +2008,27 @@ function handleRequest(req, res, ctx) {
       var header = 'This will tidy ' + plan.length + ' unlisted draft' + (plan.length === 1 ? '' : 's') + ' (text and price flags only)';
       if (body.preview === true) { send(res, 200, { success: true, needs_confirm: true, count: plan.length, header: header, plan: plan }); return; }
       if (body.confirmed !== true) { send(res, 409, { success: false, needs_confirm: true, count: plan.length, header: header, error: header + '. Confirm first. Nothing was changed.' }); return; }
-      var n = 0, skippedBusy = 0;
-      plan.forEach(function (p) {
-        // the same per-SKU lock a list or an edit takes: a SKU that is busy right now is skipped, never overwritten
-        var release = typeof ctx.lock === 'function' ? ctx.lock(p.sku) : function () {};
-        if (!release) { skippedBusy++; return; }
-        try {
-          var fresh = readRecord(dataDir, p.sku);
-          if (!fresh || fresh.ebay_item_id) return;                          // changed since the count: never touch a listed item
-          var ch = tidyDraft(fresh, ctx);
-          if (ch && ch.length) { writeRecord(dataDir, fresh); n++; }
-        } finally { release(); }
-      });
-      send(res, 200, { success: true, tidied: n, count: plan.length, busy: skippedBusy });
+      var n = 0, skippedBusy = 0, at = 0;
+      // One draft at a time, each read-tidy-write inside the SAME per-SKU write queue the edit routes use (ctx.withLock), so an edit saved at the same
+      // moment is queued ahead or behind and never overwritten. A SKU whose eBay send is in flight (ctx.lock) is skipped.
+      function next() {
+        if (at >= plan.length) { send(res, 200, { success: true, tidied: n, count: plan.length, busy: skippedBusy }); return; }
+        var p = plan[at++];
+        var gate = new (require('events'))();
+        var work = function () {
+          var release = typeof ctx.lock === 'function' ? ctx.lock(p.sku) : function () {};
+          try {
+            if (!release) { skippedBusy++; return; }
+            var fresh = readRecord(dataDir, p.sku);                          // read inside the queue: the record as it is now
+            if (!fresh || fresh.ebay_item_id) return;                        // changed since the count: never touch a listed item
+            var ch = tidyDraft(fresh, ctx);
+            if (ch && ch.length) { writeRecord(dataDir, fresh); n++; }
+          } catch (e) { /* one bad draft never stops the rest */ }
+          finally { if (release) release(); gate.emit('finish'); setImmediate(next); }
+        };
+        if (typeof ctx.withLock === 'function') ctx.withLock(p.sku, gate, work); else work();
+      }
+      next();
     });
     return true;
   }

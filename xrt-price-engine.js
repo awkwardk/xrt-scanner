@@ -144,7 +144,10 @@ function brandNames(input, title) {
   var b = String(input && input.brand || '').trim();
   if (b && !NO_BRAND_RE.test(b)) {
     var g = brandGroupOf(b);
-    return g ? g.slice() : [b.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim()].filter(Boolean);
+    if (g) return g.slice();
+    var full = b.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim(), first = full.split(' ')[0];
+    // a two-word maker ("Hiranuma Sangyo", "Polk Audio") is also sold under its first word
+    return [full].concat(full.indexOf(' ') > 0 && first.length >= 4 ? [first] : []).filter(Boolean);
   }
   var g2 = brandGroupOf(title);
   return g2 ? g2.slice() : null;

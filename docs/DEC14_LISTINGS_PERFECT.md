@@ -37,3 +37,11 @@ Drafts 3238-3253 are not in the repo, so `test/dec14-fixtures.js` rebuilds the r
 - The card sheet sends the accessory boxes only when they were touched, or from the new "Save these boxes" button. Saving other fields never confirms them.
 - Tidy drafts takes the per-SKU lock for each draft; a busy SKU is skipped (reported as busy) and a record is re-read under the lock.
 - Fixtures: 3242/3243 ScanSnap iX500, 3248 Lot of 3 Dell D6000, 3249-3252 Lenovo docks. Titles, condition text and What's Included not quoted in the review are reconstructed.
+
+## Round 4
+- Overview name: condition words (As-Is, Untested, For Repair) and trailing category words (Lab Equipment, or the record's category name) are dropped. A title with colour/size shorthand (TL1900 Sub Black 10) uses brand + model + type from the specifics. A lot pluralises the last item noun (station, dock, scanner...) even when codes follow it ("Docks Gen 2 LDC-G2 40AS"); already plural stays. Title codes stay where the title has them, after the model name.
+- Tidy drafts runs each read-tidy-write inside the per-SKU write queue the edit routes use (`ctx.withLock`), and still skips a SKU whose eBay send is in flight (`ctx.lock`). One draft at a time.
+- "Take off this page" partial-result wording is back to the original line (identical to main, tested).
+- "Save these boxes" saves the boxes together with every other field changed in the sheet. Plain Save still sends the boxes only when touched.
+- Brand gate: a two-word maker also matches its first word ("Hiranuma Sangyo" / "Hiranuma").
+- Fixtures: titles quoted in the reviews are copied exactly (3238, 3246, 3248, 3249, 3250-3253); lots 3248-3252 are condition 7000. Condition text, What's Included and prices are still reconstructed: the real saved JSON is not in the repo.

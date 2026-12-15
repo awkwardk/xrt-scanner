@@ -15,6 +15,7 @@ function base(sku, o) {
   const l = JSON.parse(JSON.stringify(F.loadFixture(3183).listing));
   ['accept_price', 'decline_price', 'ai_snapshot', 'edit_history', 'price_history', 'price_override', 'audit', 'sold_comps', 'new_comps', 'price_rule', 'lot_count_choice'].forEach(function (k) { delete l[k]; });
   Object.assign(l, {
+    condition_id: o.condition_id || 3000, parts_repair: (o.condition_id || 3000) === 7000,
     title: o.title, condition_box: o.condition_box || 'Used condition. Powers on.', description_html: o.description_html,
     item_specifics: o.specifics, suggested_price: o.price == null ? 100 : o.price, ai_suggested_price: o.ai || o.price || 100,
     is_lot: !!o.lot, lot_quantity: o.lot || 1, quantity: 1, custom_sku: sku + '-B2', price_confidence: 'ok', price_basis: 'sold_median',
@@ -86,24 +87,30 @@ const REAL = {
   // 3243: same scanner; lists its power cord, notes carry "no power cord damage"
   3243: function () { return base(3243, { title: 'Fujitsu ScanSnap iX500 Document Scanner', price: 120, specifics: ISCAN, category: 'Scanners', noScale: true, notes: 'Fujitsu ScanSnap iX500 tested, no power cord damage, no cable wear, no missing cables. 7 lbs 2 oz 20x12x10',
     description_html: desc({ Overview: OV('The Fujitsu ScanSnap iX500 is designed for high volume document scanning.'), "What's Included": '<ul><li>Fujitsu ScanSnap iX500 scanner</li><li>Power cord</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Fujitsu</li></ul>' }) }); },
-  // 3248: Lot of 3 Dell D6000, for parts, title with the stray slash
-  3248: function () { return base(3248, { title: 'Lot of 3 Dell D6000 USB 3.0 Type-C /Repair For Parts', price: 45, lot: 3, condition_id: 7000, specifics: { Brand: 'Dell', Model: 'D6000', Type: 'Docking Station' }, category: 'Docks', notes: 'three Dell D6000 docks do not work',
-    tier: { rawLbs: 6, rawOz: 0 }, description_html: desc({ Overview: OV('Three Dell D6000 docking stations.'), "What's Included": '<ul><li>Three (3) Dell D6000 docking stations</li></ul>', Condition: '<p>Worn.</p>', Specifications: '<ul><li>Brand: Dell</li></ul>' }) }); },
-  // 3249: Lot of 4 Lenovo ThinkPad USB-C Dock Gen 2 (the model specific starts with the brand)
-  3249: function () { return base(3249, { title: 'Lot of 4 Lenovo ThinkPad USB-C Dock Gen 2 40AS Docking Station', price: 160, lot: 4, specifics: { Brand: 'Lenovo', Model: 'Lenovo ThinkPad USB-C Dock Gen 2', Type: 'Docking Station' }, category: 'Docks', notes: 'four Lenovo USB-C dock gen 2 tested',
-    tier: { rawLbs: 8, rawOz: 0 }, description_html: desc({ Overview: OV('The Lenovo ThinkPad USB-C Dock Gen 2 is designed for ThinkPad laptops.'), "What's Included": '<ul><li>Four (4) Lenovo docking stations</li></ul>', Condition: '<p>Used.</p>', 'Testing Notes': '<p>Tested.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
-  // 3250 / 3251 / 3252: Lenovo docks; the notes say the accessories are not included, as lists
-  3250: function () { return base(3250, { title: 'Lot of 4 Lenovo ThinkPad Thunderbolt 3 Dock 40AC Docking Station', price: 200, lot: 4, specifics: { Brand: 'Lenovo', Model: 'DBB9003L1', Type: 'Docking Station' }, category: 'Docks', scaleWarning: { lbs: 2, oz: 20 },
-    notes: 'four Lenovo TB3 40AC docks tested. Power adapters and cables are not included. 9 lbs 8 oz 17x10x8',
-    description_html: desc({ Overview: OV('The Lenovo TB3 40AC dock is designed for ThinkPad laptops.'), "What's Included": '<ul><li>Four (4) Lenovo docking stations</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
-  3251: function () { return base(3251, { title: 'Lot of 3 Lenovo ThinkPad Thunderbolt 3 Workstation Dock Gen 2 Docking Station', price: 250, lot: 3, specifics: { Brand: 'Lenovo', Model: 'Lenovo ThinkPad Thunderbolt 3 Workstation Dock Gen 2', Type: 'Docking Station' }, category: 'Docks', tier: { rawLbs: 12, rawOz: 0 },
-    notes: 'three Lenovo TB3 workstation docks tested. Power supplies and cables are not included.',
-    description_html: desc({ Overview: OV('The Lenovo workstation dock is designed for ThinkPad workstations.'), "What's Included": '<ul><li>Three (3) Lenovo workstation docks</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
-  3252: function () { return base(3252, { title: 'Lot of 2 Lenovo ThinkPad Thunderbolt 4 Dock 40B0 Docking Station For Parts Or Repair', price: 40, lot: 2, condition_id: 7000, specifics: { Brand: 'Lenovo', Model: '40B0', Type: 'Docking Station' }, category: 'Docks', noScale: true,
+  // 3238: Intermec CN50 lot, title as saved
+  3238: function () { return base(3238, { title: 'Lot of 4 Intermec CN50 Mobile Computer Barcode Scanner Charger As-Is', price: 120, lot: 4, condition_id: 7000, specifics: { Brand: 'Intermec', Model: 'CN50', Type: 'Mobile Computer' }, category: 'Barcode Scanners', notes: 'four Intermec CN50 sold as is',
+    tier: { rawLbs: 4, rawOz: 0 }, description_html: desc({ Overview: OV('The Intermec CN50 is designed for warehouse data collection.'), "What's Included": '<ul><li>Four (4) Intermec CN50 mobile computers</li></ul>', Condition: '<p>Sold as is.</p>', Specifications: '<ul><li>Brand: Intermec</li></ul>' }) }); },
+  // 3246: Polk Audio TL1900 subwoofer; the title carries shorthand (Sub Black 10)
+  3246: function () { return base(3246, { title: 'Polk Audio TL1900 Sub Black 10 Powered Subwoofer', price: 80, specifics: { Brand: 'Polk Audio', Model: 'TL1900', Type: 'Powered Subwoofer' }, category: 'Speakers', notes: 'Polk Audio TL1900 subwoofer powers on', tier: { rawLbs: 20, rawOz: 0 },
+    description_html: desc({ Overview: OV('The Polk Audio TL1900 is designed for home theater bass.'), "What's Included": '<ul><li>Subwoofer</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Polk Audio</li></ul>' }) }); },
+  // 3248: Lot of 3 Dell D6000, for parts, title with the stray slash (condition 7000)
+  3248: function () { return base(3248, { title: 'Lot of 3 Dell D6000 Universal Docking Station USB 3.0 Type-C /Repair For Parts', price: 45, lot: 3, condition_id: 7000, specifics: { Brand: 'Dell', Model: 'D6000', Type: 'Docking Station' }, category: 'Docks', notes: 'three Dell D6000 docks do not work',
+    tier: { rawLbs: 6, rawOz: 0 }, description_html: desc({ Overview: OV('The Dell D6000 is designed for USB-C laptops.'), "What's Included": '<ul><li>Three (3) Dell D6000 docking stations</li></ul>', Condition: '<p>Worn.</p>', Specifications: '<ul><li>Brand: Dell</li></ul>' }) }); },
+  // 3249: real title as saved; the model specific starts with the brand (condition 7000)
+  3249: function () { return base(3249, { title: 'Lot of 4 Lenovo ThinkPad USB-C Dock Gen 2 LDC-G2 40AS For Parts or Repair', price: 160, lot: 4, condition_id: 7000, specifics: { Brand: 'Lenovo', Model: 'Lenovo ThinkPad USB-C Dock Gen 2', Type: 'Docking Station' }, category: 'Docks', notes: 'four Lenovo USB-C dock gen 2 for parts',
+    tier: { rawLbs: 8, rawOz: 0 }, description_html: desc({ Overview: OV('The Lenovo ThinkPad USB-C Dock Gen 2 is designed for ThinkPad laptops.'), "What's Included": '<ul><li>Four (4) Lenovo docking stations</li></ul>', Condition: '<p>For parts.</p>', 'Testing Notes': '<p>Not tested.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
+  // 3250 / 3251 / 3252: Lenovo docks, for parts (condition 7000); the notes say the accessories are not included, as lists
+  3250: function () { return base(3250, { title: 'Lot of 4 Lenovo ThinkPad Thunderbolt 3 Dock 40AC Docking Stations For Parts or Repair', price: 200, lot: 4, condition_id: 7000, specifics: { Brand: 'Lenovo', Model: 'DBB9003L1', Type: 'Docking Station' }, category: 'Docks', scaleWarning: { lbs: 2, oz: 20 },
+    notes: 'four Lenovo TB3 40AC docks for parts. Power adapters and cables are not included. 9 lbs 8 oz 17x10x8',
+    description_html: desc({ Overview: OV('The Lenovo TB3 40AC dock is designed for ThinkPad laptops.'), "What's Included": '<ul><li>Four (4) Lenovo docking stations</li></ul>', Condition: '<p>For parts.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
+  3251: function () { return base(3251, { title: 'Lot of 3 Lenovo ThinkPad Thunderbolt 3 Workstation Dock Gen 2 DK1841 For Parts or Repair', price: 250, lot: 3, condition_id: 7000, specifics: { Brand: 'Lenovo', Model: 'Lenovo ThinkPad Thunderbolt 3 Workstation Dock Gen 2', Type: 'Docking Station' }, category: 'Docks', tier: { rawLbs: 12, rawOz: 0 },
+    notes: 'three Lenovo TB3 workstation docks for parts. Power supplies and cables are not included.',
+    description_html: desc({ Overview: OV('The Lenovo workstation dock is designed for ThinkPad workstations.'), "What's Included": '<ul><li>Three (3) Lenovo workstation docks</li></ul>', Condition: '<p>For parts.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
+  3252: function () { return base(3252, { title: 'Lot of 2 Lenovo ThinkPad Thunderbolt 4 Dock 40B0 DK2131 For Parts or Repair', price: 40, lot: 2, condition_id: 7000, specifics: { Brand: 'Lenovo', Model: '40B0', Type: 'Docking Station' }, category: 'Docks', noScale: true,
     notes: 'two Lenovo TB4 40B0 docks for parts. Power adapters, cables, and accessories are not included. 5 lbs 2 oz 14x10x6',
-    description_html: desc({ Overview: OV('Two Lenovo TB4 docks for parts.'), "What's Included": '<ul><li>Two (2) Lenovo docking stations</li></ul>', Condition: '<p>For parts.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
-  // 3253: Hiranuma EV-6L, Used single item, no sold comps, a $350 model guess
-  3253: function () { const r = base(3253, { title: 'Hiranuma EV-6L Evaporator', price: 350, ai: 350, specifics: { Brand: 'Hiranuma', Model: 'EV-6L', Type: 'Evaporator' }, category: 'Lab Equipment', notes: 'Hiranuma EV-6L used, powers on', tier: { rawLbs: 20, rawOz: 0 },
+    description_html: desc({ Overview: OV('The Lenovo TB4 dock is designed for ThinkPad laptops.'), "What's Included": '<ul><li>Two (2) Lenovo docking stations</li></ul>', Condition: '<p>For parts.</p>', Specifications: '<ul><li>Brand: Lenovo</li></ul>' }) }); },
+  // 3253: Hiranuma Sangyo EV-6L, Used single item, no sold comps, a $350 model guess; category words trail the title
+  3253: function () { const r = base(3253, { title: 'Hiranuma Sangyo EV-6L Aquastar Oil Evaporator Lab Equipment', price: 350, ai: 350, specifics: { Brand: 'Hiranuma Sangyo', Model: 'EV-6L', Type: 'Oil Evaporator' }, category: 'Lab Equipment', notes: 'Hiranuma EV-6L used, powers on', tier: { rawLbs: 20, rawOz: 0 },
     description_html: desc({ Overview: OV('The Hiranuma EV-6L evaporator is designed for laboratory sample preparation.'), "What's Included": '<ul><li>Evaporator</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Hiranuma</li></ul>' }) });
     r.listing.price_basis = 'no_solds'; r.listing.no_sold_data = true; return r; }
 };
