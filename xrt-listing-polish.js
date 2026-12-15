@@ -87,33 +87,75 @@ function accessoriesApply(record) {
   var text = [l.title, spec.Type, spec['Product Type'], record.ebay_category_name, record.visionData && record.visionData.item_name].filter(Boolean).join(' ');
   return ACCESSORY_TYPE_RE.test(text);
 }
-var NOT_POWER_RE = /\b(?:(?:no|without|w\/o|missing|not including)\s+(?:the\s+|an?\s+|any\s+|original\s+)?(?:ac\s+|power\s+)?(?:power\s+supply|power\s+adapters?|ac\s+adapters?|adapters?|chargers?|power\s+cords?|power\s+bricks?)|(?:power\s+supply|power\s+adapters?|ac\s+adapters?|adapters?|chargers?|power\s+cords?|power\s+bricks?)(?:\s+(?:is|are))?\s+(?:not\s+included|not\s+included\s+with|missing|not\s+with|isn'?t\s+included|aren'?t\s+included))/i;
-var NOT_CABLES_RE = /\b(?:(?:no|without|w\/o|missing)\s+(?:the\s+|any\s+|original\s+)?(?:cables?|wires?|speaker\s+wires?|cords?)|(?:cables?|wires?|speaker\s+wires?)(?:\s+(?:is|are))?\s+(?:not\s+included|missing|isn'?t\s+included|aren'?t\s+included))/i;
-/** What the notes already say is not with the item. */
-function notesSayNotIncluded(record) {
-  var text = notesText(record) + ' ' + str(record && record.listing && record.listing.condition_box);
-  return { power: NOT_POWER_RE.test(text), cables: NOT_CABLES_RE.test(text) };
+var POWER_W = '(?:power\\s+suppl(?:y|ies)|power\\s+adapters?|ac\\s+adapters?|adapters?|adaptors?|chargers?|power\\s+cords?|power\\s+bricks?|psus?)';
+var CABLE_W = '(?:cables?|wires?|speaker\\s+wires?|leads?|cords?)';
+var NOT_POWER_RE = new RegExp('\\b(?:(?:no|without|w\\/o|missing|not including)\\s+(?:the\\s+|an?\\s+|any\\s+|original\\s+)?(?:ac\\s+|power\\s+)?' + POWER_W + '|' + POWER_W + '(?:\\s+(?:is|are))?\\s+(?:not\\s+included|missing|not\\s+with|isn\'?t\\s+included|aren\'?t\\s+included))', 'i');
+var BAD_AFTER = '(?!\\s+(?:damage[sd]?|wear|worn|issues?|problems?|marks?|scratch\\w*|dents?|cracks?|fray\\w*|cuts?|breaks?|defects?|corrosion|burn\\w*))';
+function hasPowerWord(t) { return new RegExp('\\b' + POWER_W + '\\b', 'i').test(t); }
+function hasCableWord(t) { return /\b(?:cables?|wires?|leads?)\b|(?<!power\s)\bcords?\b/i.test(t); }
+/**
+ * Which accessories a piece of text says are NOT included. Reads clause by clause:
+ *   "<list> (is|are) not included / missing"   the list before it ("power adapters, cables, and accessories are not included", "power adapters/cables ...")
+ *   "no / without / w/o <list>"                 only when the list is the thing itself ("no power cord damage", "no cable wear", "no missing cables" are not statements)
+ *   "<scanner|dock|unit|body|head> only"        power and cables are not included
+ */
+function accessoriesNotIncludedIn(text) {
+  var out = { power: false, cables: false };
+  String(text == null ? '' : text).replace(/&amp;/gi, '&').split(/[.;\n|!]+/).forEach(function (clause) {
+    var c = clause.replace(/\s+/g, ' ').trim();
+    if (!c) return;
+    var m = new RegExp('^(.*?)\\b(?:(?:is|are)\\s+)?(?:not\\s+included|isn\'?t\\s+included|aren\'?t\\s+included|not\\s+with|missing)\\b', 'i').exec(c);
+    if (m && !/\b(?:no|not|nothing|never)\s*$/i.test(m[1].trim())) {
+      var pre = m[1].slice(-90).split(/\b(?:but|however|with|while|includes?|tested|works?|working)\b/i).pop();
+      if (hasPowerWord(pre)) out.power = true;
+      if (hasCableWord(pre)) out.cables = true;
+    }
+    var re = new RegExp('\\b(?:no|without|w\\/o)\\s+(?:the\\s+|any\\s+|an?\\s+|original\\s+)?((?:' + POWER_W + '|' + CABLE_W + ')(?:\\s*(?:,|and|or|&|\\/)\\s*(?:' + POWER_W + '|' + CABLE_W + '|accessories))*)' + BAD_AFTER, 'ig'), n;
+    while ((n = re.exec(c))) {
+      if (hasPowerWord(n[1])) out.power = true;
+      if (hasCableWord(n[1])) out.cables = true;
+    }
+    if (/\b(?:scanner|dock|docking station|unit|device|machine|body|head|printer|laptop|speaker)\s+only\b/i.test(c) && !/\bnot\s+(?:the\s+)?(?:\w+\s+)?only\b/i.test(c)) { out.power = true; out.cables = true; }
+  });
+  return out;
+}
+function descText(record) { return stripTags(str(record && record.listing && record.listing.description_html).replace(/<\/(?:li|p|h3|ul)>/gi, '. ')); }
+/** What the notes (and, when asked, the listing's own condition text and description) already say is not with the item. */
+function notesSayNotIncluded(record, withListing) {
+  var t = notesText(record);
+  if (withListing) t += '. ' + str(record && record.listing && record.listing.condition_box) + '. ' + descText(record);
+  return accessoriesNotIncludedIn(t);
 }
 /**
- * The saved accessory answers: record.meta.accessories = { confirmed, power, cables, other } from the intake checkboxes (true = included).
- * Returns null when the item is not an accessory item or nobody answered and the notes say nothing. A box nobody answered is never "not included".
- * Notes that say "not included" count as an answer for that accessory.
+ * The saved accessory answers: record.meta.accessories = { confirmed, power, cables, other } from the intake boxes (true = included).
+ * Unticked means "not included" ONLY when the group was confirmed. A ticked box in an unconfirmed group is included and the other box stays unknown.
+ * Text that says "not included" answers a box nobody answered; it never overrides a ticked box (accessoryConflicts flags that).
+ * null when the item is not an accessory item or nothing is known.
  */
 function accessoryState(record) {
   if (!accessoriesApply(record)) return null;
   var a = (record.meta && record.meta.accessories) || record.accessories || null;
-  var notes = notesSayNotIncluded(record);
+  var notes = notesSayNotIncluded(record, true);
   var out = { confirmed: !!(a && a.confirmed), power: null, cables: null, other: '', from: {} };
-  if (a && a.confirmed) {
-    out.power = !!a.power; out.cables = !!a.cables; out.from.power = 'checkbox'; out.from.cables = 'checkbox';
+  if (a) {
     out.other = str(a.other).replace(/\s+/g, ' ').trim().slice(0, 120);
-  } else if (a && str(a.other).trim()) {
-    out.other = str(a.other).replace(/\s+/g, ' ').trim().slice(0, 120);
+    ['power', 'cables'].forEach(function (k) {
+      if (a.confirmed) { out[k] = !!a[k]; out.from[k] = 'checkbox'; }
+      else if (a[k] === true) { out[k] = true; out.from[k] = 'checkbox'; }
+    });
   }
   ['power', 'cables'].forEach(function (k) {
-    if (notes[k]) { out[k] = false; out.from[k] = 'notes'; }       // the notes say it is not included: that wins over an unticked default
+    if (out[k] === null && notes[k]) { out[k] = false; out.from[k] = 'notes'; }
   });
   if (out.power === null && out.cables === null && !out.other) return null;
+  return out;
+}
+/** A box ticked as included while Reese's own notes say it is not. Never resolved silently. */
+function accessoryConflicts(record) {
+  var st = accessoryState(record);
+  if (!st) return [];
+  var n = accessoriesNotIncludedIn(notesText(record)), out = [];
+  ACC_KEYS.forEach(function (a) { if (st[a.key] === true && st.from[a.key] === 'checkbox' && n[a.key]) out.push('The notes say the ' + a.short + ' is not included, but "' + a.label + '" is ticked as included.'); });
   return out;
 }
 var MENTION_POWER_RE = /power\s+supply|power\s+adapter|ac\s+adapter|adapter|charger|power\s+cord|power\s+brick/i;
@@ -156,6 +198,7 @@ function applyAccessoryWording(record) {
     var re = a.key === 'power' ? MENTION_POWER_RE : MENTION_CABLES_RE;
     if (st[a.key] === false) {
       if (statesNotIncluded(html, a.key)) return;
+      if (re.test(inc)) return;                                  // What's Included already lists it: never add "not included" next to it
       var line = a.label + ': not included';
       html = addLiToIncluded(html, line); added.push(line);
     } else if (st[a.key] === true) {
@@ -183,14 +226,22 @@ function titleSaysNoPower(title) { return NOT_POWER_RE.test(str(title)) || /\b(?
  * A saved answer that disagrees with a clear reading is a mismatch. Returns { status, mismatches[] } with status ok | mismatch | unchecked.
  */
 function compareAccessories(record, seen) {
-  var st = accessoryState(record);
-  if (!st || !seen) return { status: 'unchecked', mismatches: [] };
+  if (!seen || !accessoriesApply(record)) return { status: 'unchecked', mismatches: [] };
+  var st = accessoryState(record) || { power: null, cables: null, from: {} };
+  var html = str(record.listing && record.listing.description_html), inc = includedBlock(html);
   var out = [];
   ACC_KEYS.forEach(function (a) {
-    if (st[a.key] === null || seen[a.key] === null || seen[a.key] === undefined) return;
+    var sv = seen[a.key];
+    if (sv === null || sv === undefined) return;
+    var re = a.key === 'power' ? MENTION_POWER_RE : MENTION_CABLES_RE;
+    if (st[a.key] === null) {
+      // nobody answered: the photo shows none and the listing says nothing either way
+      if (sv === false && !re.test(inc) && !statesNotIncluded(html, a.key)) out.push('The first photo shows no ' + a.short + ', and the listing does not say whether one is included.');
+      return;
+    }
     if (st.from[a.key] === 'notes') return;                              // the notes already say it: no photo argument
-    if (st[a.key] === true && seen[a.key] === false) out.push(a.label + ' is ticked as included, but the first photo does not show one.');
-    if (st[a.key] === false && seen[a.key] === true) out.push(a.label + ' is unticked, but the first photo shows one.');
+    if (st[a.key] === true && sv === false) out.push(a.label + ' is ticked as included, but the first photo does not show one.');
+    if (st[a.key] === false && sv === true) out.push(a.label + ' is unticked, but the first photo shows one.');
   });
   return { status: out.length ? 'mismatch' : 'ok', mismatches: out };
 }
@@ -218,9 +269,12 @@ function cleanTitle(title) {
   t = t.replace(/(^|\s)\/+(?=\S)/g, '$1');                      // " /Repair" -> " Repair"
   t = t.replace(/(?<=\S)(?<!\bw)\/+(?=\s|$)/gi, '');                     // "Repair/ " -> "Repair "
   t = t.replace(/(^|\s)\/+(?=\s|$)/g, '$1');                    // a lone " / "
-  return t.replace(/\s+/g, ' ').trim();
+  t = t.replace(/\s+/g, ' ').trim();
+  // "Repair For Parts" is the wrong order: the wording is "For Parts Or Repair" (kept only when the title still fits in 80)
+  var fixed = t.replace(/\bRepair\s+For\s+Parts\b/i, 'For Parts Or Repair');
+  return fixed.length <= 80 ? fixed : t.replace(/\bRepair\s+For\s+Parts\b/i, 'For Parts');
 }
-var SALESY_RE = /\b(?:perfect(?:ly)?|ideal(?:ly)?|great\s+(?:for|choice|option|addition|value)|excellent|amazing|fantastic|outstanding|superb|premium|high[- ]quality|top[- ]notch|best|robust|reliable|powerful|versatile|seamless(?:ly)?|stunning|must[- ]have|look no further|whether you|designed to|engineered|enhance|elevate|unlock|boost|take your|experience|enjoy|delivers?|crisp|immersive|crystal[- ]clear|sleek|stylish|impressive|exceptional|incredible|upgrade your|transform|ultimate|state[- ]of[- ]the[- ]art|cutting[- ]edge|you(?:'ll| will)?\b|your\b)/i;
+var SALESY_RE = /\b(?:designed|built for|intended|suitable|provides?|offers?|allows?|enables?|features|used (?:for|to|in)|commonly|widely|perfect(?:ly)?|ideal(?:ly)?|great\s+(?:for|choice|option|addition|value)|excellent|amazing|fantastic|outstanding|superb|premium|high[- ]quality|top[- ]notch|best|robust|reliable|powerful|versatile|seamless(?:ly)?|stunning|must[- ]have|look no further|whether you|designed to|engineered|enhance|elevate|unlock|boost|take your|experience|enjoy|delivers?|crisp|immersive|crystal[- ]clear|sleek|stylish|impressive|exceptional|incredible|upgrade your|transform|ultimate|state[- ]of[- ]the[- ]art|cutting[- ]edge|you(?:'ll| will)?\b|your\b)/i;
 function headingKey(s) { return stripTags(s).replace(/[’']/g, "'").toLowerCase(); }
 /** One plain sentence from the facts on the record. */
 function factualOverview(record) {
@@ -287,7 +341,7 @@ function polishRecord(record) {
 
 module.exports = {
   parseMeasure: parseMeasure, notesMeasure: notesMeasure, photoReadingUntrusted: photoReadingUntrusted, weightFromNotes: weightFromNotes,
-  accessoriesApply: accessoriesApply, accessoryState: accessoryState, notesSayNotIncluded: notesSayNotIncluded, applyAccessoryWording: applyAccessoryWording,
+  accessoriesApply: accessoriesApply, accessoryState: accessoryState, accessoryConflicts: accessoryConflicts, accessoriesNotIncludedIn: accessoriesNotIncludedIn, notesSayNotIncluded: notesSayNotIncluded, applyAccessoryWording: applyAccessoryWording,
   powerPreference: powerPreference, titleSaysNoPower: titleSaysNoPower, compareAccessories: compareAccessories, accessoryPrompt: accessoryPrompt,
   parseAccessoryReading: parseAccessoryReading, cleanTitle: cleanTitle, cleanDescription: cleanDescription, factualOverview: factualOverview,
   polishRecord: polishRecord, ACC_KEYS: ACC_KEYS, SALESY_RE: SALESY_RE

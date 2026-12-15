@@ -70,6 +70,38 @@ const BUILD = {
     notes: 'four Zebra ZT410 heads for parts', tier: { rawLbs: 6, rawOz: 0 },
     description_html: desc({ Overview: '<p>Four Zebra printer heads for parts.</p>', "What's Included": '<ul><li>Four heads</li></ul>', Condition: '<p>For parts.</p>', Specifications: '<ul><li>Brand: Zebra</li></ul>' }) }); }
 };
+// ───── fixtures from the REAL saved text quoted in the PR #71 review (facts only: the full saved JSON is not in the repo) ─────
+// Swap these for the real saved JSON (GET /api/listings/dual/<sku>) when it is committed; the tests only rely on the quoted facts.
+const OV = function (t) { return '<p>' + t + '</p>'; };
+const REAL = {
+  // 3240: ai_suggested_price 35 (the comp price had replaced it), model_estimate 199.99
+  3240: function () { const r = base(3240, { title: 'Ubiquiti UniFi Dream Router UDR Wi-Fi 6 Router', price: 35, ai: 35, specifics: { Brand: 'Ubiquiti', Model: 'UDR', Type: 'Router' }, category: 'Wireless Routers', notes: 'Ubiquiti UniFi Dream Router UDR powers on 2 lbs 4 oz 9x7x4', tier: { rawLbs: 2, rawOz: 4 },
+    description_html: desc({ Overview: OV('The Ubiquiti UniFi Dream Router UDR is designed for small offices that need a router and access point in one unit.'), "What's Included": '<ul><li>Router</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Ubiquiti</li></ul>' }) });
+    r.listing.model_estimate = 199.99; r.listing.price_basis = 'sold_median'; return r; },
+  // 3242: condition text "Scanner only as shown in photos"; the saved notes say the power supply is not included
+  3242: function () { return base(3242, { title: 'Fujitsu fi-7160 Document Scanner', price: 120, specifics: SCANNER_SPECS, category: 'Scanners', noScale: true, condition_box: 'Scanner only as shown in photos.',
+    notes: 'Fujitsu fi-7160 scanner powers on. Power supply not included. 7 lbs 6 oz 20x12x10',
+    description_html: desc({ Overview: '', "What's Included": '<ul><li>Scanner only as shown in photos</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Fujitsu</li></ul>' }) }); },
+  // 3243: lists its power cord, notes carry "no power cord damage"
+  3243: function () { return base(3243, { title: 'Fujitsu fi-7160 Document Scanner', price: 120, specifics: SCANNER_SPECS, category: 'Scanners', noScale: true, notes: 'Fujitsu fi-7160 scanner tested, no power cord damage, no cable wear, no missing cables. 7 lbs 2 oz 20x12x10',
+    description_html: desc({ Overview: OV('The Fujitsu fi-7160 is designed for high volume document scanning.'), "What's Included": '<ul><li>Scanner</li><li>Power cord</li></ul>', Condition: '<p>Light wear.</p>', Specifications: '<ul><li>Brand: Fujitsu</li></ul>' }) }); },
+  3248: function () { return BUILD[3248](); },
+  // 3250 / 3251 / 3252: the notes say the accessories are not included, as lists
+  3250: function () { return base(3250, { title: 'Cisco Catalyst 2960 Switch', price: 60, specifics: { Brand: 'Cisco', Model: '2960', Type: 'Network Switch' }, category: 'Switches', scaleWarning: { lbs: 2, oz: 20 },
+    notes: 'Cisco Catalyst 2960 switch powers on. Power adapters and cables are not included. 4 lbs 8 oz 17x10x3',
+    description_html: desc({ Overview: OV('This switch is designed for office networks.'), "What's Included": '<ul><li>Switch</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Cisco</li></ul>' }) }); },
+  3251: function () { return base(3251, { title: 'Dell WD19S Docking Station', price: 55, specifics: { Brand: 'Dell', Model: 'WD19S', Type: 'Docking Station' }, category: 'Docks', tier: { rawLbs: 2, rawOz: 0 },
+    notes: 'Dell WD19S dock tested. Power supplies and cables are not included.',
+    description_html: desc({ Overview: OV('The Dell WD19S is designed for USB-C laptops.'), "What's Included": '<ul><li>Dock</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Dell</li></ul>' }) }); },
+  3252: function () { return base(3252, { title: 'Lot of 6 Dell Latitude Laptops For Parts Or Repair', price: 30, lot: 6, condition_id: 7000, specifics: { Brand: 'Dell', Model: 'Latitude', Type: 'Laptop' }, category: 'Laptops', noScale: true,
+    notes: 'six Dell Latitude laptops for parts. Power adapters, cables, and accessories are not included. 12 lbs 2 oz 18x14x10',
+    description_html: desc({ Overview: OV('Six Dell Latitude laptops for parts.'), "What's Included": '<ul><li>Six laptops</li></ul>', Condition: '<p>For parts.</p>', Specifications: '<ul><li>Brand: Dell</li></ul>' }) }); },
+  // 3253: Hiranuma EV-6L, Used single item, no sold comps, a $350 model guess
+  3253: function () { const r = base(3253, { title: 'Hiranuma EV-6L Evaporator', price: 350, ai: 350, specifics: { Brand: 'Hiranuma', Model: 'EV-6L', Type: 'Evaporator' }, category: 'Lab Equipment', notes: 'Hiranuma EV-6L used, powers on', tier: { rawLbs: 20, rawOz: 0 },
+    description_html: desc({ Overview: OV('The Hiranuma EV-6L evaporator is designed for laboratory sample preparation.'), "What's Included": '<ul><li>Evaporator</li></ul>', Condition: '<p>Used.</p>', Specifications: '<ul><li>Brand: Hiranuma</li></ul>' }) });
+    r.listing.price_basis = 'no_solds'; r.listing.no_sold_data = true; return r; }
+};
+function buildReal(sku) { return REAL[sku](); }
 const SKUS = Object.keys(BUILD).map(Number);
 function buildRecord(sku) { return BUILD[sku](); }
 function seedDataDir(dataDir, skus) {
@@ -81,4 +113,4 @@ function seedDataDir(dataDir, skus) {
     rec.outputPhotos.forEach(function (stem, i) { fs.writeFileSync(path.join(dir, stem + '.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, i, 0xff, 0xd9])); });
   });
 }
-module.exports = { SKUS, buildRecord, seedDataDir, desc };
+module.exports = { SKUS, REAL, buildReal, buildRecord, seedDataDir, desc };

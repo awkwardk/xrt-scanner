@@ -21,3 +21,13 @@ None found. No eBay request field, call or payload changed: only the text we sen
 
 ## Fixtures
 Drafts 3238-3253 are not in the repo, so `test/dec14-fixtures.js` rebuilds the reported ones from the evidence given (prices and sales are stand-ins).
+
+## Round 2 (fixes found against the real saved drafts)
+- Price hold reads the writer's estimate (`listing.writer_price`, saved once, also `model_estimate`), not the comp price that replaced it. Real 3240: estimate 199.99 vs sales of $35/$38 -> held.
+- "Kendall to set price" now covers any item with no sold comps (real 3253). **Changed on purpose:** `test/listings2-round5b-e2e.test.js` (Submit Item trace) now has Kendall type a price before Preview/List, because that draft has no comps.
+- Accessory notes: lists ("power adapters and cables are not included"), "unit only", and false hits ("no power cord damage", "no cable wear", "no missing cables") are handled; a listed accessory never gets a "not included" line; a ticked box is never overridden by notes (an amber `accessory_conflict` line instead).
+- Intake: only **Confirm** makes unticked boxes mean "not included". One ticked box or only "Other" confirms nothing.
+- The first photo is read even when the boxes were skipped; no power supply/cables shown and the listing silent -> amber line.
+- Overviews with "designed for / built for / provides ..." become one factual sentence. "Repair For Parts" -> "For Parts Or Repair" (kept to 80 characters).
+- Existing drafts: **Tools > Tidy drafts** (Kendall only). Preview count, Cancel, Yes. Local text and price flags only, no lookup, no price change. Skips listed items, 3099-B1/3100-B1, cards sent for approval or approved, titles/descriptions a person edited, and any draft with a price Kendall typed.
+- Fixtures: the real saved JSON for 3238-3253 is not in the repo. `test/dec14-fixtures.js` `REAL` rebuilds 3240, 3242, 3243, 3248, 3250-3253 from the quoted real text only. Commit the real JSON to replace them.

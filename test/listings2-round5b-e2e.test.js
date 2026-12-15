@@ -171,6 +171,11 @@ test('/listings2 regression trace over a Submit Item draft: it shows on the page
   assert.equal((await srv.kendall('POST', '/api/listings2/9621/edit', { fields: { title: 'Alien ALR-9800 RFID Reader' } })).success, true);
   assert.equal((await srv.kendall('POST', '/api/listings2/9621/edit', { fields: { price: 'abc' } })).success, false);
   assert.equal((await srv.reese('POST', '/api/listings2/9621/edit', { fields: { price: 99 } })).__status, 403);
+  // changed on purpose (PR #71 round 2): this draft has no sold comps, so its price is only a guess and Kendall must set it before it can be previewed or listed
+  assert.ok((await srv.kendall('GET', '/api/listings2/review/9621')).review.attention.some(function (x) { return x.code === 'price_kendall' && x.blocking; }));
+  assert.equal((await srv.kendall('POST', '/api/listings2/9621/publish', {})).success, false);
+  assert.equal(srv.callsNamed('AddItem').length, 0, 'nothing sent while the price is only a guess');
+  assert.equal((await srv.kendall('POST', '/api/listings2/9621/edit', { fields: { price: 120 } })).success, true);
   // Condition edit re-words the title (7000 keeps For Parts), then back
   const to7000 = await srv.kendall('POST', '/api/listings2/9621/edit', { fields: { condition_id: 7000 } });
   assert.equal(to7000.success, true, JSON.stringify(to7000));

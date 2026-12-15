@@ -90,3 +90,27 @@ test('notes weight: 3250 (flagged scale reading) shows its 4 lb 8 oz notes weigh
   expect(errors()).toEqual([]);
   await ctx.close();
 });
+
+test('Tidy drafts (Tools): Reese does not see it; Kendall gets the count, Cancel changes nothing, Yes tidies, and a second look says nothing is left', async ({ browser }) => {
+  const r = await open(browser, '2222');
+  await r.page.locator('#toolsbtn, [data-act="tools"], button:has-text("Tools")').first().click();
+  await expect(r.page.locator('#tidydrafts')).toHaveCount(0);
+  await r.ctx.close();
+  const { ctx, page, errors, dialogs } = await open(browser, '1111');
+  const open_ = async function () { await page.locator('#toolsbtn, [data-act="tools"], button:has-text("Tools")').first().click(); await page.locator('#tidydrafts').click(); };
+  const before = rec(3242).listing.description_html;
+  await open_();
+  await expect(page.locator('#veil')).toContainText('This will tidy');
+  await page.locator('#cancel').click();                                   // Cancel: nothing changes
+  expect(rec(3242).listing.description_html).toBe(before);
+  await open_();
+  await page.locator('#ok').click();                                       // Yes
+  await expect.poll(function () { return rec(3242).listing.description_html; }).not.toBe(before);
+  expect(rec(3242).listing.description_html).toMatch(/<h3>Overview<\/h3><p>This listing is for a Fujitsu/);
+  await open_();
+  await expect(page.locator('#veil')).toContainText('already tidy');       // empty: nothing left
+  await page.locator('#cancel').click();
+  expect(errors()).toEqual([]);
+  expect(dialogs).toEqual([]);
+  await ctx.close();
+});

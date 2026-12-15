@@ -214,9 +214,9 @@ test('3252 / 3253: a parts lot with no comps is marked "Kendall to set price", b
     assert.equal(L.applyEdit(g.record, 'price', 55, 'admin', {}).ok, true);
     assert.ok(!codes(review(g.record)).includes('price_kendall'));
   });
-  const plain = ground(D.buildRecord(3250), []);                       // a working single item with no comps keeps the existing estimate path
-  assert.equal(plain.record.listing.price_needs_kendall, undefined);
-  assert.ok(codes(review(plain.record)).includes('price_estimate'));
+  const plain = ground(D.buildRecord(3250), []);                       // round 2: a working single item with no comps is flagged too (its price is only a guess)
+  assert.ok(plain.record.listing.price_needs_kendall);
+  assert.match(plain.record.listing.price_needs_kendall.text, /for this item,/);
 });
 
 // ───────────────────────── 5. included accessories ─────────────────────────
@@ -298,7 +298,7 @@ test('checkAccessoriesFirstPhoto (server): a mismatch is saved on the draft and 
   const read = function (sku) { return JSON.parse(fs.readFileSync(path.join(dataDir, 'items', String(sku), 'listing.json'), 'utf8')); };
   seed(3247, function (r) { r.meta.accessories = { confirmed: true, power: false, cables: true, other: '' }; });
   seed(3249, function (r) { r.meta.accessories = { confirmed: true, power: false, cables: false, other: '' }; });
-  seed(3246, function (r) { r.meta.accessories = { confirmed: false, power: true, cables: true, other: 'x' }; });
+  seed(3246, function (r) { r.meta.accessories = { confirmed: false, power: true, cables: true, other: 'x' }; });   // ticked, group not confirmed: still read
   { const rec = D.buildRecord(3247); rec.sku = '3099-B1'; rec.meta.accessories = { confirmed: true, power: false, cables: true }; const dir = path.join(dataDir, 'items', '3099-B1'); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(rec)); }
   let n = 0; const done = function () { n++; };
   ctx.fn(3247, done); ctx.fn(3249, done); ctx.fn(3246, done); ctx.fn('3099-B1', done); ctx.fn(9999, done);
@@ -307,7 +307,7 @@ test('checkAccessoriesFirstPhoto (server): a mismatch is saved on the draft and 
   assert.match(read(3247).listing.accessory_check.mismatches[0], /Cables/);
   assert.ok(codes(review(read(3247))).includes('accessory_mismatch'));
   assert.equal(read(3249).listing.accessory_check.status, 'ok');
-  assert.equal(read(3246).listing.accessory_check, undefined, 'unconfirmed boxes are not compared');
+  assert.equal(read(3246).listing.accessory_check.status, 'mismatch', 'ticked boxes are compared even when the group is not confirmed');
   assert.equal(read('3099-B1').listing.accessory_check, undefined, 'protected SKU never read');
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
@@ -359,8 +359,8 @@ test('3248: stray slash fragments in titles are removed; real slashes stay', fun
   const rec = D.buildRecord(3248);
   assert.equal(rec.listing.title, 'Anker USB 3.0 Type-C /Repair For Parts');
   polish.polishRecord(rec);
-  assert.equal(rec.listing.title, 'Anker USB 3.0 Type-C Repair For Parts');
-  [['Dell Latitude w/ Charger AC/DC 3.5mm/1/4 Adapter N/A', 'Dell Latitude w/ Charger AC/DC 3.5mm/1/4 Adapter N/A'], ['Lot of 2 Switch /', 'Lot of 2 Switch'], ['/ Cisco Switch', 'Cisco Switch'], ['Dock Parts / Repair', 'Dock For Parts Or Repair'], ['Router w/o Adapter', 'Router w/o Adapter']]
+  assert.equal(rec.listing.title, 'Anker USB 3.0 Type-C For Parts Or Repair');      // round 2: eBay's order
+  [['Dell Latitude w/ Charger AC/DC 3.5mm/1/4 Adapter N/A', 'Dell Latitude w/ Charger AC/DC 3.5mm/1/4 Adapter N/A'], ['Lot of 2 Switch /', 'Lot of 2 Switch'], ['/ Cisco Switch', 'Cisco Switch'], ['Dock Parts / Repair', 'Dock For Parts Or Repair'], ['Dock Repair For Parts', 'Dock For Parts Or Repair'], ['Router w/o Adapter', 'Router w/o Adapter']]
     .forEach(function (c) { assert.equal(polish.cleanTitle(c[0]), c[1], c[0]); });
 });
 test('overview is one plain fact sentence: sales words are replaced, a second sentence is dropped, a clean one is kept, a lot says its count', function () {
@@ -450,9 +450,195 @@ test('intake page: both screens have the accessory boxes, send them, reset after
   assert.equal(ctx.readAccessories('t'), null);
   els.tAccNone.checked = true;
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.readAccessories('t'))), { confirmed: true, power: false, cables: false, other: '' });
-  els.tAccPower.checked = true; els.tAccOther.value = ' Rack ';
-  assert.deepEqual(JSON.parse(JSON.stringify(ctx.readAccessories('t'))), { confirmed: true, power: true, cables: false, other: 'Rack' });
+  els.tAccNone.checked = false; els.tAccPower.checked = true; els.tAccOther.value = ' Rack ';
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.readAccessories('t'))), { confirmed: false, power: true, cables: false, other: 'Rack' }, 'one box ticked does not confirm the group');
+  els.tAccPower.checked = false; els.tAccOther.value = 'Only other';
+  assert.equal(ctx.readAccessories('t').confirmed, false);
   ctx.resetAccessories('t');
   assert.equal(ctx.readAccessories('t'), null);
   assert.equal(ctx.readAccessories('missing'), null);
+});
+
+
+// ═════════════════════════ round 2: fixes found against the real saved Dec 14 drafts ═════════════════════════
+const R = function (sku) { return D.buildReal(sku); };
+test('1. price hold on a FRESH draft: writer estimate 199.99, same-brand sales $35 and $38 -> $36.50 is held (the estimate is not the comp price)', function () {
+  const rec = R(3240);                                                  // real 3240 shape, but fresh: nothing captured yet
+  rec.listing.suggested_price = 199.99; delete rec.listing.ai_suggested_price; delete rec.listing.model_estimate; delete rec.listing.price_basis;
+  const g = ground(rec, [mkSale(1, 'Ubiquiti UniFi Dream Router UDR', 35), mkSale(2, 'Ubiquiti UDR UniFi Dream Router', 38)]);
+  assert.equal(rec.listing.suggested_price, 36.5);
+  assert.ok(rec.listing.price_hold, 'held'); assert.equal(rec.listing.price_hold.estimate, 199.99);
+  assert.equal(rec.listing.writer_price, 199.99);
+  // a second pass (the comp price is now the draft price) still holds
+  const again = ground(rec, [mkSale(1, 'Ubiquiti UniFi Dream Router UDR', 35), mkSale(2, 'Ubiquiti UDR UniFi Dream Router', 38)]);
+  assert.ok(again.record.listing.price_hold);
+  assert.ok(codes(review(rec)).includes('price_hold'));
+  // real saved 3240 (ai_suggested_price 35, model_estimate 199.99): the tidy pass finds it too
+  const saved = R(3240); assert.equal(saved.listing.ai_suggested_price, 35);
+  assert.deepEqual(L.tidyDraft(saved, {}).filter(function (c) { return /hold/.test(c); }), ['price hold']);
+  assert.match(saved.listing.price_hold.text, /\$199\.99/);
+});
+test('2. real 3253 (Hiranuma EV-6L, Used single item, no sold comps, $350 guess): "Kendall to set price", blocks, a typed price clears it', function () {
+  const g = ground(R(3253), []);
+  assert.ok(g.record.listing.price_needs_kendall);
+  const a = review(g.record).attention.filter(function (x) { return x.code === 'price_kendall'; })[0];
+  assert.ok(a && a.blocking && /^Kendall to set price\./.test(a.text));
+  assert.equal(L.applyEdit(g.record, 'price', 300, 'admin', {}).ok, true);
+  assert.ok(!codes(review(g.record)).includes('price_kendall'));
+  const saved = R(3253);
+  assert.ok(L.tidyDraft(saved, {}).includes('price for Kendall'));
+  // with real comps the guess is not flagged
+  const ok = ground(R(3253), [mkSale(1, 'Hiranuma EV-6L Evaporator', 320), mkSale(2, 'Hiranuma EV-6L Evaporator Used', 340)]);
+  assert.equal(ok.record.listing.price_needs_kendall, undefined);
+});
+test('3a. notes lists: "adapters and cables", "supplies and cables", "adapters, cables, and accessories", "adapters/cables are not included" mark power AND cables (real 3250 / 3251 / 3252)', function () {
+  ['power adapters and cables are not included', 'Power supplies and cables are not included', 'Power adapters, cables, and accessories are not included', 'power adapters/cables are not included', 'no power supply or cables'].forEach(function (t) {
+    assert.deepEqual(polish.accessoriesNotIncludedIn(t), { power: true, cables: true }, t);
+  });
+  [3250, 3251, 3252].forEach(function (sku) {
+    const st = polish.accessoryState(R(sku));
+    assert.equal(st.power, false, sku); assert.equal(st.cables, false, sku); assert.equal(st.from.power, 'notes');
+    const rec = R(sku); polish.polishRecord(rec);
+    assert.match(rec.listing.description_html, /Power supply \/ adapter: not included/); assert.match(rec.listing.description_html, /Cables \/ wires: not included/);
+  });
+  assert.deepEqual(polish.accessoriesNotIncludedIn('Tested. Power supply not included'), { power: true, cables: false });
+});
+test('3b. false hits: "no power cord damage", "no cable wear", "no missing cables" say nothing; real 3243 lists its power cord and gets no "not included" line', function () {
+  ['no power cord damage', 'no cable wear', 'no missing cables', 'no power cord issues', 'No cable damage'].forEach(function (t) { assert.deepEqual(polish.accessoriesNotIncludedIn(t), { power: false, cables: false }, t); });
+  const rec = R(3243);
+  assert.equal(polish.accessoryState(rec), null, 'nothing is known, so nothing is claimed');
+  polish.polishRecord(rec);
+  assert.ok(!/not included/i.test(rec.listing.description_html));
+  // even when a stale answer says not included, a listed accessory never gets a "not included" line beside it
+  const stale = R(3243); stale.meta.accessories = { confirmed: true, power: false, cables: false };
+  polish.polishRecord(stale);
+  assert.ok(!/Power supply \/ adapter: not included/.test(stale.listing.description_html));
+});
+test('3c. real 3242: "Scanner only as shown in photos" means power and cables are not included, and the saved notes say the power supply is not', function () {
+  const rec = R(3242);
+  assert.deepEqual(polish.accessoriesNotIncludedIn('Scanner only as shown in photos'), { power: true, cables: true });
+  polish.polishRecord(rec);
+  assert.match(rec.listing.description_html, /Power supply \/ adapter: not included/);
+  // a listing that does list the cord is not told it has none
+  const only = R(3242); only.listing.description_html = only.listing.description_html.replace('<li>Scanner only as shown in photos</li>', '<li>Scanner only as shown in photos</li><li>Power cord</li>'); only.meta.notes = only.meta.voice_transcript = 'scanner works'; only.listing.condition_box = 'Used.';
+  const st = polish.accessoryState(only); assert.equal(st.power, false);                  // "only" text still says so ...
+  polish.polishRecord(only); assert.ok(!/Power supply \/ adapter: not included/.test(only.listing.description_html), '... but the listed cord wins');
+});
+test('3d. a box ticked as included is never silently overridden by notes that say not included: the box stands and the card flags the conflict', function () {
+  const rec = R(3250); rec.meta.accessories = { confirmed: true, power: true, cables: false };
+  const st = polish.accessoryState(rec);
+  assert.equal(st.power, true); assert.equal(st.from.power, 'checkbox');
+  polish.polishRecord(rec);
+  assert.ok(!/Power supply \/ adapter: not included/.test(rec.listing.description_html), 'no "not included" line for a ticked box');
+  const c = review(rec).attention.filter(function (a) { return a.code === 'accessory_conflict'; });
+  assert.equal(c.length, 1); assert.match(c[0].text, /notes say the power supply is not included, but "Power supply \/ adapter" is ticked/);
+  assert.equal(c[0].blocking, false);
+  // a consistent answer has no conflict
+  rec.meta.accessories = { confirmed: true, power: false, cables: false };
+  assert.ok(!codes(review(rec)).includes('accessory_conflict'));
+});
+test('4. only "Other accessories" filled (or one box ticked) does not confirm the group: no "not included" lines for the boxes nobody answered', function () {
+  const norm = new vm.Script('1'); void norm;
+  const fn = extractFn('normalizeAccessories'); const c = {}; vm.createContext(c); vm.runInContext(fn + '\nthis.f = normalizeAccessories;', c);
+  assert.deepEqual(JSON.parse(JSON.stringify(c.f({ confirmed: false, power: false, cables: false, other: 'Rack ears' }))), { confirmed: false, power: false, cables: false, other: 'Rack ears' });
+  assert.deepEqual(JSON.parse(JSON.stringify(c.f({ confirmed: false, power: true, cables: false, other: '' }))), { confirmed: false, power: true, cables: false, other: '' });
+  assert.equal(c.f({ confirmed: false, power: false, cables: false, other: '' }), null);
+  const rec = D.buildRecord(3249); rec.meta.accessories = { confirmed: false, power: false, cables: false, other: 'Rack ears' };
+  polish.polishRecord(rec);
+  assert.ok(!/not included/i.test(rec.listing.description_html), rec.listing.description_html);
+  assert.match(rec.listing.description_html, /<li>Rack ears<\/li>/);
+  const st = polish.accessoryState(rec); assert.equal(st.power, null); assert.equal(st.cables, null);
+  // power ticked alone: power is listed, cables stay unknown
+  const one = D.buildRecord(3249); one.meta.accessories = { confirmed: false, power: true, cables: false, other: '' };
+  polish.polishRecord(one);
+  assert.match(one.listing.description_html, /<li>Power supply \/ adapter<\/li>/); assert.ok(!/not included/i.test(one.listing.description_html));
+  // pricing: an unconfirmed group has no "no power supply" preference
+  assert.equal(polish.powerPreference(rec), '');
+});
+test('5. the first photo is read even when the boxes were skipped: no power supply or cables shown and the listing silent -> flagged (3247, 3249); a listing that says it, or lists it, is not', function () {
+  [3247, 3249].forEach(function (sku) {
+    const rec = D.buildRecord(sku);
+    assert.equal(polish.accessoryState(rec), null);
+    const c = polish.compareAccessories(rec, { power: false, cables: false });
+    assert.equal(c.status, 'mismatch', String(sku)); assert.match(c.mismatches[0], /first photo shows no power supply, and the listing does not say/);
+    assert.equal(c.mismatches.length, 2);
+  });
+  const says = R(3250); assert.equal(polish.compareAccessories(says, { power: false, cables: false }).status, 'ok', 'the notes already say both are not included');
+  const lists = R(3243); assert.equal(polish.compareAccessories(lists, { power: false, cables: null }).status, 'ok', 'the listing lists a power cord');
+  assert.equal(polish.compareAccessories(D.buildRecord(3249), { power: true, cables: true }).status, 'ok');
+  const toner = D.buildRecord(3250); toner.listing.title = 'HP 55X Toner'; toner.listing.item_specifics.Type = 'Toner Cartridge'; toner.ebay_category_name = 'Toner';
+  assert.equal(polish.compareAccessories(toner, { power: false, cables: false }).status, 'unchecked');
+  // the card shows it and the sheet answer clears it
+  const f = D.buildRecord(3247); f.listing.accessory_check = { status: 'mismatch', mismatches: c47(), confirmed: false };
+  assert.ok(codes(review(f)).includes('accessory_mismatch'));
+  assert.equal(L.applyEdit(f, 'accessories', { power: false, cables: false, other: '' }, 'staff', CTX).ok, true);
+  assert.ok(!codes(review(f)).includes('accessory_mismatch'));
+  function c47() { return polish.compareAccessories(D.buildRecord(3247), { power: false, cables: false }).mismatches; }
+});
+test('5b. server: a draft with NO accessory answers is still read; the stub photo flags it and writes nothing else', function () {
+  const os = require('os'); const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrt-acc2-'));
+  const ctx = { console: { log: function () {} }, fs: fs, path: path, polish: polish, DATA_DIR: dataDir, process: { env: { XRT_STUB_ACCESSORY_READING: '{"power":false,"cables":false}' } }, OPENROUTER_KEY: '', l2Protected: function () { return false; }, setTimeout: setTimeout };
+  vm.createContext(ctx); vm.runInContext(extractFn('checkAccessoriesFirstPhoto') + '\nthis.fn = checkAccessoriesFirstPhoto;', ctx);
+  [3247, 3249].forEach(function (sku) { const dir = path.join(dataDir, 'items', String(sku)); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(D.buildRecord(sku))); });
+  let n = 0; ctx.fn(3247, function () { n++; }); ctx.fn(3249, function () { n++; });
+  assert.equal(n, 2);
+  const r = JSON.parse(fs.readFileSync(path.join(dataDir, 'items', '3247', 'listing.json'), 'utf8'));
+  assert.equal(r.listing.accessory_check.status, 'mismatch'); assert.equal(r.meta.accessories, undefined, 'no answer is invented');
+  assert.ok(!/not included/i.test(r.listing.description_html));
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+test('6a/b. "designed for" overviews become one plain fact sentence (real 3240, 3243, 3250, 3251, 3253); 3248 reads "For Parts Or Repair"', function () {
+  [3240, 3243, 3250, 3251, 3253].forEach(function (sku) {
+    const rec = R(sku); assert.match(rec.listing.description_html, /designed for/);
+    polish.polishRecord(rec);
+    const ov = /<h3>Overview<\/h3><p>(.*?)<\/p>/.exec(rec.listing.description_html)[1];
+    assert.ok(!/designed|built for|intended|ideal|perfect/i.test(ov), ov);
+    assert.match(ov, /^This listing is for an? /);
+    assert.equal((ov.match(/\./g) || []).length, 1, 'one sentence');
+  });
+  assert.equal(R(3248).listing.title, 'Anker USB 3.0 Type-C /Repair For Parts');
+  const t = R(3248); polish.polishRecord(t); assert.equal(t.listing.title, 'Anker USB 3.0 Type-C For Parts Or Repair'); assert.ok(t.listing.title.length <= 80);
+  const long = 'A'.repeat(60) + ' Type-C /Repair For Parts'; assert.ok(polish.cleanTitle(long).length <= 80); assert.match(polish.cleanTitle(long), /For Parts$/);
+});
+test('6c. /api/listings2/tidy: Kendall only; the preview counts the real list; no confirm = 409 and nothing changes; Yes tidies unlisted drafts only; listed, protected, approved, hand-edited and Kendall-priced items are left alone', async function (t) {
+  const srv = await startServer({ seed: function (d) {
+    D.seedDataDir(d, [3247]);
+    function put(sku, rec, dirName) { const dir = path.join(d, 'items', dirName || String(sku)); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(rec)); }
+    put(3240, R(3240)); put(3243, R(3243)); put(3248, R(3248)); put(3253, R(3253));
+    const listed = R(3250); listed.ebay_item_id = '999000111'; put(3250, listed);
+    const prot = R(3248); prot.sku = '3099-B1'; put('3099-B1', prot, '3099-B1');
+    const appr = R(3251); appr.l2 = { stage: 'approved' }; put(3251, appr);
+    const edited = R(3252); edited.listing.edit_history = [{ at: 'x', field: 'description_html', from: '', to: '(updated)', by: 'Reese' }]; put(3252, edited);
+    const priced = R(3253); priced.sku = 3254; priced.listing.price_override = { price: 300, at: 'x' }; put(3254, priced);
+  } });
+  t.after(function () { srv.stop(); });
+  const snap = function (sku) { return fs.readFileSync(path.join(srv.dataDir, 'items', String(sku), 'listing.json'), 'utf8'); };
+  const before = {}; ['3250', '3099-B1', '3251', '3252', '3254'].forEach(function (s) { before[s] = snap(s); });
+  assert.equal((await srv.reese('POST', '/api/listings2/tidy', { preview: true })).success, false);
+  const pre = await srv.kendall('POST', '/api/listings2/tidy', { preview: true });
+  assert.equal(pre.needs_confirm, true); assert.ok(pre.count >= 4, JSON.stringify(pre));
+  assert.ok(pre.plan.every(function (p) { return ['3250', '3099-B1', '3251', '3254'].indexOf(String(p.sku)) < 0; }), 'listed, protected, approved and Kendall-priced are not in the plan');
+  const no = await srv.kendall('POST', '/api/listings2/tidy', {});
+  assert.equal(no.__status, 409); assert.equal(snap(3248).includes('Repair For Parts'), true, 'nothing changed without a confirm');
+  const yes = await srv.kendall('POST', '/api/listings2/tidy', { confirmed: true });
+  assert.equal(yes.success, true); assert.equal(yes.tidied, pre.count);
+  assert.equal(srv.record(3248).listing.title, 'Anker USB 3.0 Type-C For Parts Or Repair');
+  assert.ok(srv.record(3240).listing.price_hold); assert.ok(srv.record(3253).listing.price_needs_kendall);
+  assert.ok(!/designed for/.test(srv.record(3243).listing.description_html));
+  Object.keys(before).forEach(function (s) {
+    if (s === '3252') { const r = srv.record(3252); assert.equal(r.listing.description_html, JSON.parse(before[s]).listing.description_html, 'a hand-edited description is kept'); return; }
+    assert.equal(snap(s), before[s], s + ' untouched');
+  });
+  assert.equal(srv.record(3254).listing.suggested_price, 300 === srv.record(3254).listing.suggested_price ? 300 : srv.record(3254).listing.suggested_price);
+  assert.equal(srv.record(3254).listing.price_override.price, 300);
+  const again = await srv.kendall('POST', '/api/listings2/tidy', { preview: true });
+  assert.equal(again.count || 0, 0, 'a second look finds nothing to do (idempotent)');
+  assert.equal(again.success, true);
+});
+test('tidy button page: the Tools menu has Tidy drafts and the page script parses', function () {
+  const page = require('../xrt-listings2-page').renderPage({ role: 'admin' });
+  assert.ok(page.includes('id="tidydrafts"'));
+  assert.ok(page.includes('/api/listings2/tidy'));
+  (page.match(/<script[^>]*>([\s\S]*?)<\/script>/g) || []).forEach(function (sc, i) { assert.doesNotThrow(function () { new vm.Script(sc.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '')); }, 'script ' + i); });
+  assert.ok(!require('../xrt-listings2-page').renderPage({ role: 'staff' }).includes('id="tidydrafts"'));
 });

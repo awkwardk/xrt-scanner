@@ -595,6 +595,9 @@ function applyGroundedPrice(record, evidence, now){
     parts = parts || condId === 7000;
     asIs = condition.isAsIsRecord(record);
   } catch(e){}
+  // the estimate from before this pass (the writer's own price), kept for the hold check. A price an earlier comp pass wrote is not the writer's estimate.
+  var priorEstimate = parseFloat(listing.model_estimate) || 0;
+  if(HOLD_BASES.indexOf(listing.price_basis) < 0) priorEstimate = Math.max(priorEstimate, parseFloat(listing.suggested_price) || 0);
   var sealedBlob = [listing.title, listing.condition_box, record.meta && record.meta.notes].filter(Boolean).join(' ');
   var sealed = /\b(factory sealed|sealed|new old stock|\bnos\b)\b/i.test(sealedBlob) && !/\b(not sealed|unsealed)\b/i.test(sealedBlob);
   var grounded = groundPrice({
@@ -628,7 +631,7 @@ function applyGroundedPrice(record, evidence, now){
   listing.no_sold_data = !!grounded.no_sold_data;
   if(grounded.model_estimate > 0) listing.model_estimate = grounded.model_estimate;
   if(grounded.price_confidence === 'override'){ delete listing.price_hold; delete listing.price_needs_kendall; return record; }
-  setPriceFlags(record, grounded, { parts: parts, isLot: !!(listing.is_lot && parseInt(listing.lot_quantity, 10) > 1) });
+  setPriceFlags(record, grounded, { parts: parts, isLot: !!(listing.is_lot && parseInt(listing.lot_quantity, 10) > 1), priorEstimate: priorEstimate });
   if(grounded.no_sold_data){
     listing.avg_sold_price = null;
     listing.price_low = null;
@@ -661,17 +664,22 @@ var HOLD_MIN_ESTIMATE = 20;
 var HOLD_BASES = ['sold_median', 'lot_comps', 'unit_x_lot', 'unit_x_lot_scaled'];
 function setPriceFlags(record, grounded, o){
   var listing = record.listing;
+  // the model's own estimate, saved once (the writer's price from before any comps) so a later pass cannot lose it
+  if(!(parseFloat(listing.writer_price) > 0)){
+    var first = Math.max(o.priorEstimate || 0, grounded.model_estimate || 0);
+    if(first > 0) listing.writer_price = first;
+  }
   delete listing.price_hold;
   delete listing.price_needs_kendall;
   if(grounded.no_sold_data){
-    if(o.parts || o.isLot){
-      var what = o.isLot ? (o.parts ? 'parts lot' : 'lot') : 'for-parts item';
-      listing.price_needs_kendall = { text: 'No sold comps were found for this ' + what + ', so no price is guessed. Set the price.', at: new Date().toISOString() };
-      listing.price_is_fallback = true;
-    }
+    // No sold comps at all: whatever price is on the draft is only the model's guess. Kendall sets it.
+    var what = o.isLot ? (o.parts ? 'parts lot' : 'lot') : (o.parts ? 'for-parts item' : 'item');
+    listing.price_needs_kendall = { text: 'No sold comps were found for this ' + what + ', so no price is guessed. Set the price.', at: new Date().toISOString() };
+    listing.price_is_fallback = true;
     return;
   }
-  var est = parseFloat(listing.ai_suggested_price) || grounded.model_estimate || 0;
+  // the model's own estimate: the writer's price from before the comps (model_estimate), never the comp price that replaced it
+  var est = Math.max(parseFloat(listing.writer_price) || 0, o.priorEstimate || 0, grounded.model_estimate || 0, parseFloat(listing.ai_suggested_price) || 0);
   var price = grounded.suggested_price;
   if(HOLD_BASES.indexOf(grounded.price_basis) >= 0 && est >= HOLD_MIN_ESTIMATE && price > 0 && price < est * HOLD_BELOW_RATIO){
     listing.price_hold = {

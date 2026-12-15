@@ -22,6 +22,7 @@ const ops = require('./xrt-seller-ops');
 const access = require('./xrt-access');
 const page = require('./xrt-listings2-page');
 const polish = require('./xrt-listing-polish');
+const pricingRules = require('./xrt-pricing');
 
 const CLOSING_LINE = "Please see pictures for condition and what's included. Only the items shown are included.";
 const POLICY = require('./xrt-weight-rule').POLICY;
@@ -806,6 +807,7 @@ function attentionReasons(record, ctx) {
   var kendallPriced = !!(listing.price_override && num(listing.price_override.price) > 0);
   if (!kendallPriced && listing.price_hold) add('price_hold', 'Price held: ' + String(listing.price_hold.text || 'the price is far below the model estimate. Kendall to check it.'), true);
   if (!kendallPriced && listing.price_needs_kendall) add('price_kendall', 'Kendall to set price. ' + String(listing.price_needs_kendall.text || 'No sold comps were found, so no price is guessed.'), true);
+  polish.accessoryConflicts(record).forEach(function (t) { add('accessory_conflict', t + ' Fix the box or the notes.', false); });
   var accCheck = listing.accessory_check;
   if (accCheck && accCheck.status === 'mismatch' && !accCheck.confirmed && Array.isArray(accCheck.mismatches) && accCheck.mismatches.length) {
     add('accessory_mismatch', 'Accessories do not match the first photo. ' + accCheck.mismatches.join(' ') + ' Fix the boxes, or save them as they are.', false);
@@ -1333,6 +1335,52 @@ function clearError(dataDir, sku) {
   if (!all[String(sku)]) return;
   delete all[String(sku)];
   try { writeFileAtomic(errorsPath(dataDir), JSON.stringify(all, null, 2)); } catch (e) { /* ignore */ }
+}
+
+// ───────────────────────── tidy existing drafts ─────────────────────────
+
+/** Fields a person changed by hand (edit history): the tidy never rewrites those. */
+function editedByPerson(record, field) {
+  return ((record.listing && record.listing.edit_history) || []).some(function (h) { return h && h.field === field && h.by && h.by !== 'System'; });
+}
+/**
+ * The writer cleanup for a draft that already exists: title slashes and order, empty headings, a plain overview, accessory wording, and the price flags
+ * (held price, Kendall to set price) read from what is already saved (no lookup, no AI, no price change). Never a listed item, never a protected SKU,
+ * never a card that is already sent for approval or approved, never a title or description a person edited, never a price Kendall typed.
+ * Returns the list of what changed ([] = nothing to do), or null when the draft is not eligible.
+ */
+function flagKey(f) { return f ? String(f.text || '') : ''; }
+function tidyDraft(record, ctx) {
+  record = record || {};
+  var listing = record.listing;
+  if (!listing || record.ebay_item_id) return null;
+  if (ctx && typeof ctx.isProtected === 'function' && ctx.isProtected(record.sku)) return null;
+  var st = record.l2 && record.l2.stage;
+  if (st === STAGES.RFK || st === STAGES.APPROVED) return null;
+  if (listing.price_override && num(listing.price_override.price) > 0) return null;        // a price Kendall typed: the draft is his
+  var changes = [];
+  var before = { title: listing.title, desc: listing.description_html, hold: flagKey(listing.price_hold), kendall: flagKey(listing.price_needs_kendall) };
+  var textRec = { sku: record.sku, meta: record.meta, listing: JSON.parse(JSON.stringify({ title: listing.title, description_html: listing.description_html, item_specifics: listing.item_specifics, is_lot: listing.is_lot, lot_quantity: listing.lot_quantity, condition_box: listing.condition_box })),
+    ebay_category_name: record.ebay_category_name, visionData: record.visionData };
+  textRec.listing.description_html = editedByPerson(record, 'description_html') ? '' : listing.description_html;
+  if (textRec.listing.description_html || !editedByPerson(record, 'title')) {
+    var titleOk = !editedByPerson(record, 'title');
+    polish.polishRecord(textRec);
+    if (titleOk && textRec.listing.title !== listing.title) { listing.title = textRec.listing.title; changes.push('title'); }
+    if (textRec.listing.description_html && textRec.listing.description_html !== listing.description_html) { listing.description_html = textRec.listing.description_html; changes.push('description'); }
+    if (textRec.listing.dropped_sections) listing.dropped_sections = textRec.listing.dropped_sections; else delete listing.dropped_sections;
+  }
+  var kendallPriced = listing.price_override && num(listing.price_override.price) > 0;
+  var basis = String(listing.price_basis || '');
+  if (!kendallPriced && (listing.no_sold_data === true || basis === 'no_solds' || basis === 'sold_median' || basis === 'lot_comps' || basis === 'unit_x_lot' || basis === 'unit_x_lot_scaled')) {
+    var cid = cond.savedConditionId(record) || num(listing.condition_id) || 0;
+    pricingRules.setPriceFlags(record, { no_sold_data: listing.no_sold_data === true || basis === 'no_solds', suggested_price: num(listing.suggested_price), price_basis: basis, model_estimate: num(listing.model_estimate) },
+      { parts: cid === 7000 || !!listing.parts_repair, isLot: !!(listing.is_lot && num(listing.lot_quantity) > 1), priorEstimate: 0 });
+    if (flagKey(listing.price_hold) !== before.hold) changes.push('price hold');
+    if (flagKey(listing.price_needs_kendall) !== before.kendall) changes.push('price for Kendall');
+  }
+  if (changes.length) logEdit(record, 'tidy', changes.join(', '), '(tidied)', 'system');
+  return changes;
 }
 
 // ───────────────────────── edits (who may change what) ─────────────────────────
@@ -1944,6 +1992,33 @@ function handleRequest(req, res, ctx) {
     });
     return true;
   }
+  if (req.method === 'POST' && u === '/api/listings2/tidy') {
+    // Tidy the saved text of UNLISTED drafts (see tidyDraft). Local only: nothing on eBay changes and no price changes. The server counts the real list;
+    // nothing is rewritten without confirmed:true.
+    if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall can tidy drafts.' }); return true; }
+    readBody(req, function (err, body) {
+      if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
+      var plan = [];
+      readAll(dataDir).forEach(function (r) {
+        var copy = JSON.parse(JSON.stringify(r));
+        var ch = tidyDraft(copy, ctx);
+        if (ch && ch.length) plan.push({ sku: r.sku, changes: ch });
+      });
+      if (!plan.length) { send(res, 200, { success: true, tidied: 0, count: 0, note: 'Every unlisted draft is already tidy.' }); return; }
+      var header = 'This will tidy ' + plan.length + ' unlisted draft' + (plan.length === 1 ? '' : 's') + ' (text and price flags only)';
+      if (body.preview === true) { send(res, 200, { success: true, needs_confirm: true, count: plan.length, header: header, plan: plan }); return; }
+      if (body.confirmed !== true) { send(res, 409, { success: false, needs_confirm: true, count: plan.length, header: header, error: header + '. Confirm first. Nothing was changed.' }); return; }
+      var n = 0;
+      plan.forEach(function (p) {
+        var fresh = readRecord(dataDir, p.sku);
+        if (!fresh || fresh.ebay_item_id) return;                          // changed since the count: never touch a listed item
+        var ch = tidyDraft(fresh, ctx);
+        if (ch && ch.length) { writeRecord(dataDir, fresh); n++; }
+      });
+      send(res, 200, { success: true, tidied: n, count: plan.length });
+    });
+    return true;
+  }
   if (req.method === 'POST' && u === '/api/listings2/settings') {
     if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall can change Settings.' }); return true; }
     readBody(req, function (err, body) {
@@ -2211,6 +2286,7 @@ function handleRequest(req, res, ctx) {
 }
 
 module.exports = {
+  tidyDraft: tidyDraft,
   CLOSING_LINE: CLOSING_LINE, POLICY: POLICY, STOCK_BOXES: STOCK_BOXES, STATUS: STATUS, STAGES: STAGES, CONDITIONS: CONDITIONS,
   packedWeight: packedWeight, bandForPackedOz: bandForPackedOz, pickBox: pickBox, effectivePackage: effectivePackage, parseBox: parseBox,
   makeSiblingIndex: makeSiblingIndex, fillSpecificsFromFacts: fillSpecificsFromFacts, aspectList: aspectList, checkSpecifics: checkSpecifics,
