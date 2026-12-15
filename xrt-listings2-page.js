@@ -274,6 +274,7 @@ var CLIENT = String(function () {
     ]);
     h += '<h4>Listing</h4>' + rows([
       ['Condition', esc(it.condition.label)],
+      ['Test level', it.test_level && it.test_level.stored ? esc(it.test_level.label) : 'Not picked (old item)'],
       ['Lot size', String(it.lot.lot_size) + ' (quantity ' + it.lot.quantity + ')'],
       ['Shelf', esc(it.shelf)],
       ['Category', esc(it.category_id)]
@@ -620,6 +621,7 @@ var CLIENT = String(function () {
       var accTouched = false;
       var opts = [[1000, 'New'], [1500, 'New other / Open box'], [3000, 'Used'], [7000, 'For parts or not working']].map(function (o) { return '<option value="' + o[0] + '"' + (it.condition.id === o[0] && it.condition.chosen ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('');
       sheet('<h3>What\'s offered</h3><label for="cid">Condition</label><select id="cid">' + (it.condition.chosen ? '' : '<option value="" selected>Pick one</option>') + opts + '</select>'
+        + testLevelBlock(it)
         + '<label for="ct">Condition text</label><textarea id="ct">' + esc(it.condition.text) + '</textarea>'
         + '<label for="inc">Included (one per line)</label><textarea id="inc">' + esc(it.included.join('\n')) + '</textarea>'
         + '<label for="ninc">Not included (one per line)</label><textarea id="ninc">' + esc(it.not_included.join('\n')) + '</textarea>'
@@ -628,10 +630,31 @@ var CLIENT = String(function () {
         + '<label for="qty">Quantity</label><input id="qty" inputmode="numeric" value="' + it.lot.quantity + '">'
         + '<div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Save</button></div>');
       ['accp', 'accc', 'acco'].forEach(function (id) { var e = $('#' + id); if (e) { e.onchange = e.oninput = function () { accTouched = true; }; } });
+      var tlPick = it.test_level && it.test_level.stored ? it.test_level.key : '';
+      var paintTl = function () {
+        var cidv = parseInt($('#cid').value || it.condition.id, 10);
+        document.querySelectorAll('#tlrow .tl').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-k') === tlPick); });
+        $('#tlhint').textContent = it.test_level.hint;
+        var mm = tlPick ? XRTTL.mismatchOf(cidv, tlPick) : null;
+        var known = it.test_level.mismatch && it.test_level.mismatch.has_reason && tlPick === it.test_level.key && cidv === it.condition.id;
+        var warn = $('#tlwarn'), wrap = $('#whywrap');
+        if (mm) {
+          warn.style.display = 'block';
+          warn.innerHTML = esc('Unusual pair: ' + mm.cond + ' with ' + XRTTL.LEVEL_LABELS[tlPick] + '.') + (mm.suggestAsIs ? ' <button type="button" id="tlasis">Switch to As-is</button>' : '');
+          var sw = $('#tlasis'); if (sw) sw.onclick = function () { $('#cid').value = '7000'; paintTl(); };
+          wrap.style.display = known ? 'none' : 'block';
+          $('#whylab').textContent = XRTTL.whyPrompt(cidv);
+        } else { warn.style.display = 'none'; wrap.style.display = 'none'; }
+      };
+      document.querySelectorAll('#tlrow .tl').forEach(function (b) { b.onclick = function () { tlPick = b.getAttribute('data-k'); paintTl(); }; });
+      $('#cid').onchange = paintTl;
+      paintTl();
       // every changed field in this sheet; the boxes are included only when asked (touched, or the "Save these boxes" button)
       var collect = function (withBoxes) {
         var f = {};
         if ($('#cid').value) f.condition_id = $('#cid').value;
+        if (tlPick && tlPick !== (it.test_level.stored ? it.test_level.key : '')) f.test_level = tlPick;
+        if ($('#whywrap').style.display !== 'none' && $('#whyin').value.trim().length >= 3) f.test_reason = $('#whyin').value.trim();
         if ($('#ct').value !== it.condition.text) f.condition_box = $('#ct').value;
         if ($('#inc').value !== it.included.join('\n')) f.included = $('#inc').value;
         if ($('#ninc').value !== it.not_included.join('\n')) f.not_included = $('#ninc').value;
@@ -649,6 +672,15 @@ var CLIENT = String(function () {
       };
     }
     var c = $('#cancel'); if (c) c.onclick = closeSheet;
+  }
+
+  // The one-tap test level beside the condition: the same four buttons on every item.
+  function testLevelBlock(it) {
+    var t = it.test_level || { levels: [] };
+    return '<label>Test level</label><div class="chips" id="tlrow">' + t.levels.map(function (l) { return '<button type="button" class="chip tl" data-k="' + l.key + '">' + esc(l.label) + '</button>'; }).join('') + '</div>'
+      + (t.stored ? '' : '<div class="small">Not picked yet (old item). It counts as ' + esc(t.old_equivalent || 'Not tested') + ' until you pick one.</div>')
+      + '<div class="small" id="tlhint"></div><div class="small" id="tlwarn" style="display:none"></div>'
+      + '<div id="whywrap" style="display:none"><label for="whyin" id="whylab">Why?</label><input id="whyin" maxlength="200" placeholder="Short reason"></div>';
   }
 
   // The two included-accessory boxes and the free text. Only for docks, scanners, speakers, laptops, printers and similar (the server decides).
@@ -937,6 +969,7 @@ function renderPage(opts) {
     + '<div class="bar" id="bar"><button class="main" id="barbtn" type="button">List selected (0)</button><button id="hidebtn" type="button" style="display:none">Take selected off this page (0)</button></div>'
     + '<div class="viewer" id="viewer" role="dialog" aria-label="Photo viewer"></div>'
     + '<div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>'
+    + '<script>' + require('./xrt-test-level').clientScript() + '</script>'
     + '<script>window.__ROLE__=' + JSON.stringify(role) + ';(function(){' + CLIENT + '})();</script>'
     + '</body></html>';
 }

@@ -3,6 +3,8 @@
 // Pure functions: no network, no disk, no listing writes.
 // The XRT eBay account is the only seller these reads are for.
 
+var testLevel = require('./xrt-test-level');
+
 var XRT_EBAY_ACCOUNT = 'xtremeco-recytech';
 var TITLE_MAX = 80;
 var LOOKUP_MAX = 40;
@@ -763,21 +765,32 @@ function applyTextRules(listing, decision, notes, asIs, record, extraNotes){
   listing = listing || {};
   decision = decision || resolveCondition({ notes: notes });
   var pack = decision.pack || classifyNotes(notes);
+  var ruleBase = '';
   if(pack.sealed && !pack.opened && decision.id !== 7000){
     listing.title = ensureSealedTitle(listing.title, pack);
     var sealedText = sealedConditionText(notes, pack);
     listing.condition_box = sealedText;
+    ruleBase = sealedText;
     listing.description_html = ensureConditionFacts(listing.description_html, sealedText);
   } else if(pack.opened && decision.id === 1500){
     listing.condition_box = openBoxConditionText(notes, pack);
+    ruleBase = listing.condition_box;
   } else if(decision.id === 1500 && (pack.unused || pack.bareNew)){
     listing.condition_box = 'Unused. No original packaging noted.';
+    ruleBase = listing.condition_box;
   }
   // A sealed accessory inside a used bundle must not make the title or the
   // eBay condition say Sealed. Whole-item sealed notes already took the branch above.
   if(!(pack.sealed && !pack.opened)){
     if(listing.title) listing.title = stripFalseSealedTitle(listing.title);
     if(listing.condition_box) listing.condition_box = stripSealedClaims(listing.condition_box);
+  }
+  // The fixed Open box sentence "Unused, not tested." is Reese's test level, not a guess: it survives the strip.
+  var KEEP_FIXED = 'Unused, not tested.';
+  var KEEP_TOKEN = '\u0001KEPT\u0001';
+  if(record && testLevel.hasStoredLevel(record)){
+    if(listing.condition_box) listing.condition_box = String(listing.condition_box).split(KEEP_FIXED).join(KEEP_TOKEN);
+    if(listing.description_html) listing.description_html = String(listing.description_html).split(KEEP_FIXED).join(KEEP_TOKEN);
   }
   if(decision.forbidUntested){
     if(listing.title) listing.title = stripUntested(listing.title);
@@ -787,16 +800,108 @@ function applyTextRules(listing, decision, notes, asIs, record, extraNotes){
       listing.title = ensureSealedTitle(listing.title, pack);
     }
   }
+  if(record && testLevel.hasStoredLevel(record)){
+    if(listing.condition_box) listing.condition_box = String(listing.condition_box).split(KEEP_TOKEN).join(KEEP_FIXED);
+    if(listing.description_html) listing.description_html = String(listing.description_html).split(KEEP_TOKEN).join(KEEP_FIXED);
+  }
   if(listing.title && String(listing.title).length > TITLE_MAX){
     listing.title = (pack.sealed && /\bsealed\b/i.test(listing.title)) ? capTitle(listing.title, 'Sealed') : String(listing.title).slice(0, TITLE_MAX).trim();
   }
   if(asIs == null) asIs = textIsAsIs(notes, listing.title);
   applyAsIsLead(listing, asIs && !(pack.sealed && !pack.opened && decision.id === 1000));
-  // Working line goes after the as-is lead so an as-is item still starts with it.
-  if(record) applyWorkingLine(listing, decision, record, extraNotes);
-  if(listing.condition_box) listing.condition_box = scrubBuyerPlain(listing.condition_box, notes);
+  // Test level + condition: the fixed sentences. Only for a record that has a stored test level.
+  var leveled = record ? applyTestLevel(listing, decision, record, extraNotes, ruleBase) : null;
+  if(!leveled && listing.condition_box) listing.condition_box = scrubBuyerPlain(listing.condition_box, notes);
   if(listing.description_html) listing.description_html = scrubBuyerHtml(listing.description_html, notes);
+  if(leveled) listing.description_html = scrubLevelHtml(listing.description_html, leveled.level);
   return listing;
+}
+
+// ── TEST LEVEL ──────────────────────────────────────────────────────────────
+// The test level (Not tested / Power only / Main function works / No power) and the condition
+// button decide the condition wording. The sentences are fixed (xrt-test-level.js). A record
+// without a stored test level keeps the wording it has: the live-listing revise tools read
+// records that never had one, and must not rewrite live text.
+function recordHintText(record){
+  record = record || {};
+  var listing = record.listing || {};
+  var meta = record.meta || {};
+  var vd = record.visionData || {};
+  var ident = meta.identified_item || {};
+  var specs = listing.item_specifics || {};
+  return [listing.title, vd.item_name, ident.item_name || ident.name, specs.Type, specs['Product Type'], meta.product_type, record.ebay_category_name, meta.category_name].filter(Boolean).join(' ');
+}
+
+// Last step before a draft is saved: the later copy cleaners cannot change the fixed sentences.
+function finalizeTestLevel(record, extraNotes, opts){
+  record = record || {};
+  if(!record.listing || !testLevel.hasStoredLevel(record)) return null;
+  var id = savedConditionId(record) || kendallConditionId(record.listing.condition_id) || 3000;
+  return applyTestLevel(record.listing, { id: id }, record, extraNotes || '', (opts && opts.replace) ? '' : undefined);
+}
+
+function recordTestLevel(record){ return testLevel.levelOf(record); }
+
+function applyTestLevel(listing, decision, record, extraNotes, ruleBase){
+  if(!listing || !record || !testLevel.hasStoredLevel(record)) return null;
+  // The condition Reese tapped wins over the one the notes/grade rules resolved.
+  var meta0 = record.meta || {};
+  var chosenId = kendallConditionId(record.condition_override && record.condition_override.id) || kendallConditionId(meta0.intake_condition_id);
+  var id = chosenId || kendallConditionId(decision && decision.id) || kendallConditionId(listing.condition_id) || 3000;
+  var level = testLevel.levelOf(record);
+  var res = testLevel.conditionText({ conditionId: id, level: level, notes: sellerNotesBlob(record, extraNotes), reason: meta0.mismatch_reason, hintText: recordHintText(record) });
+  var text = res.text;
+  var box;
+  if(id === 1000 || id === 1500){
+    // sealed / open-box facts from the notes stay; the test sentence follows them
+    if(ruleBase === undefined){
+      // final pass: keep what is there, add the test sentence once
+      var cur = String(listing.condition_box || '');
+      box = (!text || cur.indexOf(text) >= 0) ? cur : [cur, text].filter(Boolean).join(' ');
+    } else {
+      box = ruleBase ? [ruleBase, text].filter(Boolean).join(' ') : (text || listing.condition_box || '');
+    }
+  } else {
+    box = text;
+  }
+  if(box) listing.condition_box = scrubDoubtAndUpgrade(box, level, true);
+  // eBay ignores conditionDescription for NEW_OTHER (1500), so the sentence also goes in the description's Condition section there.
+  if(text && listing.description_html && id === 1500) listing.description_html = ensureConditionFacts(listing.description_html, text);
+  if(testLevel.CONDITION_MAX && String(listing.condition_box || '').length > testLevel.CONDITION_MAX){
+    listing.condition_box = String(listing.condition_box).slice(0, testLevel.CONDITION_MAX).replace(/\s+\S*$/, '');
+  }
+  listing.test_level = level;
+  return { level: level, text: text, mismatch: res.mismatch, flaw: res.flaw, needsReason: res.needsReason };
+}
+
+// Drops a sentence that upgrades the test result (anything "working" unless Main function works)
+// or adds a doubt word ("may not work", "unknown", "possibly"). `keepFixed` leaves the fixed sentences alone.
+function scrubDoubtAndUpgrade(text, level, keepFixed){
+  var parts = String(text == null ? '' : text).split(/(?<=[.!?])\s+/);
+  var kept = parts.filter(function(p){
+    if(!p.trim()) return false;
+    if(keepFixed && /^(?:Tested: powers on and |Powers on\. |Power tested only\.|Untested\.|Unused, not tested\.|Does not power on\.|Not tested\.)/.test(p.trim())) return true;
+    if(testLevel.hasDoubtWords(p)) return false;
+    if(level !== 'main_works' && testLevel.claimsUpgrade(p)) return false;
+    return true;
+  });
+  return kept.join(' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+function scrubLevelHtml(html, level){
+  var s = String(html || '');
+  if(!s) return s;
+  s = s.replace(/<p(\s[^>]*)?>([\s\S]*?)<\/p>/gi, function(m, attrs, inner){
+    var plain = inner.replace(/<[^>]+>/g, ' ');
+    var parts = plain.split(/(?<=[.!?])\s+/);
+    var bad = parts.some(function(p){ return testLevel.hasDoubtWords(p) || (level !== 'main_works' && testLevel.claimsUpgrade(p)); });
+    if(!bad) return m;
+    if(/<[a-z]/i.test(inner)) return m; // markup inside: leave it
+    var next = scrubDoubtAndUpgrade(inner, level, false);
+    return next ? '<p' + (attrs || '') + '>' + next + '</p>' : '';
+  });
+  s = s.replace(/<h3>\s*Testing Notes\s*<\/h3>\s*(?=<h3\b|$)/gi, '');
+  return s;
 }
 
 // WORKING LINE — when Reese's notes, or the prior listing, say the item was
@@ -860,11 +965,11 @@ function priorListingBlob(record){
 }
 
 // Where the working claim comes from: seller notes first, then the prior listing.
+// The only trigger is the test level. Notes and prior-listing wording ("tested and working") no longer
+// count: only a stored Main function works level says the item works.
 function workingEvidence(record, extraNotes){
   record = record || {};
-  var notes = sellerNotesBlob(record, extraNotes);
-  if(claimsWorking(notes)) return 'seller notes';
-  if(claimsWorking(priorListingBlob(record))) return 'prior listing';
+  if(testLevel.hasStoredLevel(record) && testLevel.levelOf(record) === 'main_works') return 'test level';
   return '';
 }
 
@@ -904,6 +1009,7 @@ function applyWorkingLine(listing, decision, record, extraNotes, liveConditionId
 // nor the condition description tells the buyer.
 function workingLineWarning(record, conditionId){
   record = record || {};
+  if(testLevel.hasStoredLevel(record)) return ''; // the fixed sentence for the test level is already in the condition text
   var listing = record.listing || {};
   var id = parseInt(conditionId, 10) || 0;
   if(id === 7000 || id === 1000 || id === 1500) return '';
@@ -966,7 +1072,7 @@ function conditionOpts(record, extraNotes){
     conditionBox: listing.condition_box,
     grade: meta.grade,
     explicitGrade: explicit,
-    partsSpoken: !!(meta.parts_spoken || meta.powerTest === 'Fail'),
+    partsSpoken: !!(meta.parts_spoken || meta.powerTest === 'Fail' || (testLevel.hasStoredLevel(record) && testLevel.levelOf(record) === 'no_power')),
     partsRepair: !!(record.partsRepair || listing.parts_repair),
     gradeDefaulted: !explicit
   };
@@ -1674,6 +1780,12 @@ module.exports = {
   isVcrText: isVcrText,
   workingEvidence: workingEvidence,
   applyWorkingLine: applyWorkingLine,
+  applyTestLevel: applyTestLevel,
+  sellerNotesBlob: sellerNotesBlob,
+  finalizeTestLevel: finalizeTestLevel,
+  recordTestLevel: recordTestLevel,
+  recordHintText: recordHintText,
+  scrubLevelHtml: scrubLevelHtml,
   workingLineWarning: workingLineWarning,
   priorTestResultText: priorTestResultText,
   workingLineFor: workingLineFor,

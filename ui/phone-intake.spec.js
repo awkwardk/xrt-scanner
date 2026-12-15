@@ -41,7 +41,7 @@ test('voice intake shows blocking reasons with Create Listing', async function (
   await page.goto('/processor', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Voice Intake' }).click();
   await expect(page.locator('#vBlockSum')).toBeVisible();
-  await expect(page.locator('#vBlockSum')).toHaveText('4 things missing');
+  await expect(page.locator('#vBlockSum')).toHaveText('5 things missing');   // changed on purpose: Test level is a required one-tap now
   await expect(page.locator('.v-block-rows')).toBeHidden();
   await inView(page, '#vBlockList');
   await inView(page, '#vSubmitBtn');
@@ -58,6 +58,7 @@ test('voice intake shows blocking reasons with Create Listing', async function (
   expect(labels.map(function (text) { return text.trim(); })).toEqual([
     '5 item photos (has 0)',
     'eBay condition',
+    'Test level',
     'Weight',
     'Description'
   ]);
@@ -84,6 +85,9 @@ test('voice intake shows blocking reasons with Create Listing', async function (
 
   await page.locator('#vCond1500').click();
   await expect(page.locator('#vCond1500')).toHaveClass(/selected/);
+  await expect(page.locator('#vBlockSum')).toHaveText('4 things missing');
+  await page.locator('#vTl_not_tested').click();
+  await expect(page.locator('#vTl_not_tested')).toHaveClass(/selected/);
   await expect(page.locator('#vBlockSum')).toHaveText('3 things missing');
 
   await page.locator('#vPkgLb').fill('2');
@@ -260,6 +264,7 @@ test('voice intake touch-drag reorders photos and that order is submitted', asyn
 
   await page.locator('#vTranscript').fill('Dell monitor with a stand');
   await page.locator('#vCond3000').click();
+  await page.locator('#vTl_power_only').click();
   await page.locator('#vPkgLb').fill('2');
   await page.locator('#vPkgL').fill('8');
   await page.locator('#vPkgW').fill('6');

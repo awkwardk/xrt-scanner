@@ -18,6 +18,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
 const cond = require('./xrt-condition');
+const testLevel = require('./xrt-test-level');
 const ops = require('./xrt-seller-ops');
 const access = require('./xrt-access');
 const page = require('./xrt-listings2-page');
@@ -866,6 +867,20 @@ var STATUS_LABEL = {
 
 // ───────────────────────── the review record (spec 4.13) ─────────────────────────
 
+/** The test level shown beside the condition buttons: stored key (or '' for an old record), its label, the one-line hint, and the unusual-pair check. */
+function testLevelInfo(record, condId) {
+  var stored = testLevel.hasStoredLevel(record);
+  var key = testLevel.levelOf(record);
+  var mm = stored ? testLevel.mismatchOf(condId, key) : null;
+  var m = (record && record.meta) || {};
+  return {
+    key: stored ? key : '', label: stored ? testLevel.LEVEL_LABELS[key] : '', stored: stored,
+    old_equivalent: stored ? '' : testLevel.LEVEL_LABELS[key],
+    hint: testLevel.hintLine(cond.recordHintText(record)),
+    mismatch: mm ? { code: mm.code, cond: mm.cond, suggest_as_is: !!mm.suggestAsIs, why: testLevel.whyPrompt(condId), has_reason: !!(m.mismatch_reason || testLevel.flawFromNotes(cond.sellerNotesBlob(record))) } : null,
+    levels: testLevel.LEVELS.map(function (k) { return { key: k, label: testLevel.LEVEL_LABELS[k] }; })
+  };
+}
 function conditionLabel(id) {
   var hit = CONDITIONS.filter(function (c) { return c.id === Number(id); })[0];
   return hit ? hit.label : String(cond.conditionChoiceLabel(id) || '').replace(/\s*\(\d+\)\s*$/, '');
@@ -945,6 +960,7 @@ function reviewRecord(record, ctx) {
       source_text: accept.source === 'item' ? (accept.pct + '% of price, set for this item') : (accept.pct + '% of price, from Settings')
     },
     condition: { id: condId, label: conditionLabel(condId), text: listing.condition_box || '', chosen: !cond.conditionNeedsChoice(record) },
+    test_level: testLevelInfo(record, condId),
     description_html: listing.description_html || '',
     included: inc.included, not_included: inc.notIncluded,
     specifics: sr.items, specifics_missing: sr.missing, specifics_missing_required: sr.missingRequired,
@@ -1395,7 +1411,7 @@ function stripAccessoryLines(html, prior) {
   return h;
 }
 
-var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics', 'accessories'];
+var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'test_level', 'test_reason', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics', 'accessories'];
 var ADMIN_ONLY_FIELDS = ['price', 'accept_pct', 'actual_package', 'clear_box', 'clear_actual_package'];
 
 function who(role) { return role === 'admin' ? 'Kendall' : role === 'system' ? 'System' : 'Reese'; }
@@ -1456,6 +1472,26 @@ function applyEdit(record, field, value, role, ctx) {
         var retitled = cond.titleForCondition(listing.title, cid, 80);
         if (retitled !== listing.title) { var oldT = listing.title; listing.title = retitled; logEdit(record, 'title', oldT, retitled, role); }
       }
+      break;
+    }
+    case 'test_level': {
+      var lv = testLevel.normalizeLevel(value);
+      if (!lv) return { ok: false, status: 400, error: 'Pick a test level: Not tested, Power only, Main function works, or No power.' };
+      from = testLevel.levelOf(record);
+      record.meta.test_level = lv;
+      record.meta.powerTest = lv === 'no_power' ? 'Fail' : (lv === 'not_tested' ? 'N/A' : 'Pass');
+      record.meta.parts_spoken = !!(lv === 'no_power' || String(record.meta.grade || '').toUpperCase() === 'D');
+      delete record.meta.mismatch_reason;
+      logEdit(record, 'test_level', testLevel.LEVEL_LABELS[from] || from, testLevel.LEVEL_LABELS[lv], role);
+      break;
+    }
+    case 'test_reason': {
+      var why = String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (why.length < 3) return { ok: false, status: 400, error: 'Type a short reason.' };
+      record.meta.mismatch_reason = why;
+      // the answer goes into the notes, like anything else Reese says
+      if (String(record.meta.notes || '').indexOf(why) < 0) record.meta.notes = [record.meta.notes, why].filter(Boolean).join('. ');
+      logEdit(record, 'test_reason', '', why, role);
       break;
     }
     case 'price': {
@@ -2279,6 +2315,22 @@ function handleRequest(req, res, ctx) {
             if (result.ok && result.warnings) warns = warns.concat(result.warnings);
           }
           if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error }); return; }
+          // Test level + condition: an unusual pair needs Reese's reason. The condition text then follows the pair (fixed sentences),
+          // unless the same save typed the condition text by hand.
+          var condMoved = (cond.savedConditionId(record) || num(record.listing && record.listing.condition_id) || 0) !== (cond.savedConditionId(working) || num(working.listing.condition_id) || 0);
+          if (keys.indexOf('test_level') >= 0 || keys.indexOf('test_reason') >= 0 || condMoved) {
+            var lvChanged = testLevel.hasStoredLevel(working);
+            if (lvChanged) {
+              var cidNow2 = cond.savedConditionId(working) || num(working.listing.condition_id) || 3000;
+              var mm = testLevel.mismatchOf(cidNow2, testLevel.levelOf(working));
+              var haveWhy = !!(working.meta.mismatch_reason || testLevel.flawFromNotes(cond.sellerNotesBlob(working)));
+              if (mm && !haveWhy) {
+                send(res, 409, { success: false, needs_reason: true, why: testLevel.whyPrompt(cidNow2), mismatch: mm.code, suggest_as_is: !!mm.suggestAsIs, error: testLevel.whyPrompt(cidNow2) + ' Type a short reason, then save again.' });
+                return;
+              }
+              if (keys.indexOf('condition_box') < 0) cond.finalizeTestLevel(working, '', { replace: true });
+            }
+          }
           writeRecord(dataDir, working);
           toArchive.forEach(function (stem) { try { archivePhotoFile(dataDir, working.sku, stem); } catch (e4) { /* the record is saved; the file stays where it is */ } });
           send(res, 200, { success: true, warnings: warns, review: reviewRecord(working, ctxNow) });

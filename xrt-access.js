@@ -152,7 +152,9 @@ function failAuditNeedsAck(record){
 function checklistOk(body){
   body = body || {};
   var c = body.photo_checklist || {};
-  var skipPower = body.powerTest === 'N/A' || body.powerTest === 'NA';
+  // No powered-on photo exists for Not tested or No power, so the box is not required then.
+  var lvl = require('./xrt-test-level').normalizeLevel(body.test_level);
+  var skipPower = body.powerTest === 'N/A' || body.powerTest === 'NA' || lvl === 'not_tested' || lvl === 'no_power';
   var missing = PHOTO_CHECKS.filter(function(k){
     if(k === 'powered' && skipPower) return false;
     return !c[k];
