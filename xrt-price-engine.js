@@ -12,6 +12,7 @@
 // Nothing here scrapes eBay pages. No network is done in this file except the optional external adapter: eBay calls are passed in.
 
 var pricing = require('./xrt-pricing');
+var polish = require('./xrt-listing-polish');
 
 var DAY_MS = 24 * 60 * 60 * 1000;
 var HISTORY_DAYS = 729;                 // getOrders can return orders up to two years old; stay just inside that
@@ -93,7 +94,8 @@ function buildQuery(input) {
   var words = q.toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length >= 3 && !STOP.test(w); });
   var gen = (stripCpu([title, model].join(' ')).match(/\bg([1-9]\d?)\b/i) || [])[0];
   var powerSupply = pricing.isPowerSupplyItem([title, model].join(' '));
-  return { q: q, tokens: tokens, extra: gen ? [gen.toLowerCase()] : [], words: words, family: family, conditionId: cid, categoryId: String(input.categoryId || '').replace(/\D/g, ''), lot: lot > 1 ? lot : 1,
+  var brandNamesList = brandNames(input, [brand, model, title].join(' '));
+  return { q: q, brandNames: brandNamesList, powerPref: input.powerPref === 'none' || input.powerPref === 'with' ? input.powerPref : '', tokens: tokens, extra: gen ? [gen.toLowerCase()] : [], words: words, family: family, conditionId: cid, categoryId: String(input.categoryId || '').replace(/\D/g, ''), lot: lot > 1 ? lot : 1,
     powerSupply: powerSupply, spec: powerSupply ? adapterSpecOf(input, title, model, brand) : null };
 }
 
@@ -117,6 +119,40 @@ function parseOutputSpec(html) {
     out.watts = out.watts || got.watts; out.volts = out.volts || got.volts; out.amps = out.amps || got.amps;
   }
   return out;
+}
+// ───────────────────────── brand gate: an own sale counts only when the brand AND the model match ─────────────────────────
+// Groups of names that mean the same maker (the first is the one shown). A sale of another maker's model is never a comp, even when a word in the notes matched.
+var BRAND_GROUPS = [
+  ['ubiquiti', 'unifi', 'ubnt', 'edgemax', 'edgeswitch', 'airmax'], ['hp', 'hewlett packard', 'hewlett', 'hpe', 'aruba'], ['dell', 'alienware'], ['lenovo', 'thinkpad', 'thinkcentre'],
+  ['netgear', 'prosafe'], ['tp-link', 'tplink', 'tp link', 'omada'], ['cisco', 'meraki', 'linksys'], ['juniper'], ['apple', 'macbook'], ['bose'], ['jbl', 'harman kardon', 'harman'],
+  ['sony'], ['logitech'], ['polk', 'polk audio'], ['klipsch'], ['yamaha'], ['denon'], ['onkyo'], ['samsung'], ['lg'], ['epson'], ['brother'], ['canon'], ['fujitsu', 'ricoh'],
+  ['zebra', 'symbol', 'motorola'], ['honeywell', 'intermec'], ['xerox'], ['kyocera'], ['lexmark'], ['asus'], ['acer'], ['msi'], ['microsoft'], ['toshiba'], ['panasonic'],
+  ['philips'], ['mitel'], ['polycom'], ['avaya'], ['plantronics', 'poly'], ['jabra'], ['sonos'], ['vizio'], ['sharp'], ['nec'], ['optoma'], ['benq'], ['viewsonic'],
+  ['d-link', 'dlink'], ['belkin'], ['anker'], ['plugable'], ['startech', 'startech.com'], ['kensington'], ['targus'], ['wacom'], ['visioneer'], ['epson perfection']
+];
+var NO_BRAND_RE = /^(?:unbranded|generic|does not apply|n\/a|na|none|unknown|oem|see (?:photos|description))$/i;
+function wordsIn(text, alias) {
+  var t = ' ' + String(text == null ? '' : text).toLowerCase().replace(/[^a-z0-9]+/g, ' ') + ' ';
+  return t.indexOf(' ' + String(alias).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ') >= 0;
+}
+function brandGroupOf(name) {
+  for (var i = 0; i < BRAND_GROUPS.length; i++) for (var j = 0; j < BRAND_GROUPS[i].length; j++) if (wordsIn(name, BRAND_GROUPS[i][j])) return BRAND_GROUPS[i];
+  return null;
+}
+/** The names (one maker) a sale title must carry, or null when the brand is not known. From the item's Brand first, else a known brand in its title. */
+function brandNames(input, title) {
+  var b = String(input && input.brand || '').trim();
+  if (b && !NO_BRAND_RE.test(b)) {
+    var g = brandGroupOf(b);
+    return g ? g.slice() : [b.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim()].filter(Boolean);
+  }
+  var g2 = brandGroupOf(title);
+  return g2 ? g2.slice() : null;
+}
+/** True when the sale's title carries the item's brand (or a name of the same maker). No known brand means no gate. */
+function brandOk(query, saleTitle) {
+  if (!query || !query.brandNames || !query.brandNames.length) return true;
+  return query.brandNames.some(function (n) { return wordsIn(saleTitle, n); });
 }
 function brandOf(text) {
   var words = String(text || '').toLowerCase().split(/[^a-z]+/);
@@ -322,7 +358,7 @@ function modelSales(cache, query, now) {
   });
   // A mixed-model lot ("1 Thunderbolt WD19TBS & 3 WD19S") is not N of this model, so it never prices a single or scales per unit.
   all = all.filter(function (s) { return !pricing.isMixedLot(s.title); });
-  var exact = all.filter(function (s) { return matchesTokens(query, s.title) && !isAccessorySale(s, query); });
+  var exact = all.filter(function (s) { return matchesTokens(query, s.title) && brandOk(query, s.title) && !isAccessorySale(s, query); });
   var out = exact.map(function (s) { return { s: s, bySpec: false }; });
   // "Fewer than 3 exact-model sales" counts only the sales this item can use (its condition), so exact sales of another condition cannot block the fallback.
   var usableExact = exact.filter(function (s) { return conditionCheck(query, s).ok; }).length;
@@ -332,6 +368,12 @@ function modelSales(cache, query, now) {
       if (have[s.key || s.title] || isAccessorySale(s, query) || !sameSpec(s, query.spec) || !conditionCheck(query, s).ok) return;
       out.push({ s: s, bySpec: true });
     });
+  }
+  // Accessories the item has: "no power supply" prefers sales whose title says so; "with" prefers those that do not (needs 2 or more to switch).
+  if (query.powerPref) {
+    var noP = out.filter(function (c) { return polish.titleSaysNoPower(c.s.title); });
+    var pick = query.powerPref === 'none' ? noP : out.filter(function (c) { return noP.indexOf(c) < 0; });
+    if (pick.length >= 2 && pick.length < out.length) out = pick;
   }
   return out;
 }
@@ -548,6 +590,7 @@ function scanVerdict(result, sellThreshold, lotThreshold) {
 }
 
 module.exports = {
+  brandOk: brandOk, brandNames: brandNames,
   stripCpu: stripCpu, SOURCE: SOURCE, LABEL: LABEL, HISTORY_DAYS: HISTORY_DAYS, PAGE_SIZE: PAGE_SIZE,
   buildQuery: buildQuery, parseAdapterSpec: parseAdapterSpec, parseOutputSpec: parseOutputSpec, productResearchUrl: productResearchUrl, emptyCache: emptyCache, saleKey: saleKey,
   buyerOf: buyerOf, ordersToSales: ordersToSales, mergeSales: mergeSales, backfill: backfill, syncRecent: syncRecent, findOwnSolds: findOwnSolds,

@@ -617,20 +617,24 @@ var CLIENT = String(function () {
         save(f);
       };
     } else if (what === 'offered') {
+      var accTouched = false;
       var opts = [[1000, 'New'], [1500, 'New other / Open box'], [3000, 'Used'], [7000, 'For parts or not working']].map(function (o) { return '<option value="' + o[0] + '"' + (it.condition.id === o[0] && it.condition.chosen ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('');
       sheet('<h3>What\'s offered</h3><label for="cid">Condition</label><select id="cid">' + (it.condition.chosen ? '' : '<option value="" selected>Pick one</option>') + opts + '</select>'
         + '<label for="ct">Condition text</label><textarea id="ct">' + esc(it.condition.text) + '</textarea>'
         + '<label for="inc">Included (one per line)</label><textarea id="inc">' + esc(it.included.join('\n')) + '</textarea>'
         + '<label for="ninc">Not included (one per line)</label><textarea id="ninc">' + esc(it.not_included.join('\n')) + '</textarea>'
+        + accessoryBoxes(it)
         + '<label for="lot">Lot size</label><input id="lot" inputmode="numeric" value="' + it.lot.lot_size + '">'
         + '<label for="qty">Quantity</label><input id="qty" inputmode="numeric" value="' + it.lot.quantity + '">'
         + '<div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Save</button></div>');
+      ['accp', 'accc', 'acco'].forEach(function (id) { var e = $('#' + id); if (e) { e.onchange = e.oninput = function () { accTouched = true; }; } });
       $('#ok').onclick = function () {
         var f = {};
         if ($('#cid').value) f.condition_id = $('#cid').value;
         if ($('#ct').value !== it.condition.text) f.condition_box = $('#ct').value;
         if ($('#inc').value !== it.included.join('\n')) f.included = $('#inc').value;
         if ($('#ninc').value !== it.not_included.join('\n')) f.not_included = $('#ninc').value;
+        if ($('#accp') && accTouched) f.accessories = { power: $('#accp').checked, cables: $('#accc').checked, other: $('#acco').value };
         if (String($('#lot').value) !== String(it.lot.lot_size)) f.lot_size = $('#lot').value;
         if (String($('#qty').value) !== String(it.lot.quantity)) f.quantity = $('#qty').value;
         if (!Object.keys(f).length) { closeSheet(); return; }
@@ -638,6 +642,18 @@ var CLIENT = String(function () {
       };
     }
     var c = $('#cancel'); if (c) c.onclick = closeSheet;
+  }
+
+  // The two included-accessory boxes and the free text. Only for docks, scanners, speakers, laptops, printers and similar (the server decides).
+  function accessoryBoxes(it) {
+    var a = it.accessories;
+    if (!a || !a.applies) return '';
+    var warn = a.check && a.check.status === 'mismatch' && !a.check.confirmed ? '<div class="err">' + a.check.mismatches.map(esc).join(' ') + ' The first photo shows everything included.</div>' : '';
+    var note = a.confirmed ? '' : '<div class="small">Not answered yet. Saving these boxes states what is not included.</div>';
+    return '<label>Included accessories (the first photo shows everything included)</label>' + warn + note
+      + '<label><input type="checkbox" id="accp"' + (a.power === true ? ' checked' : '') + '> Power supply/adapter included</label>'
+      + '<label><input type="checkbox" id="accc"' + (a.cables === true ? ' checked' : '') + '> Cables/wires included</label>'
+      + '<label for="acco">Other accessories</label><input id="acco" maxlength="120" value="' + esc(a.other || '') + '">';
   }
 
   function preview(sku) {

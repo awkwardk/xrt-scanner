@@ -1,0 +1,294 @@
+'use strict';
+/**
+ * Deterministic listing polish: what the writer's output must look like before anyone sees it.
+ *  1. Notes weight: Reese's notes weight and dims are real scale readings. The scale photo is optional.
+ *  2. Included accessories: power supply / cables checkboxes, "not included" wording, first-photo mismatch.
+ *  3. Writer cleanup: no empty headings, no stray slash fragments in titles, a one-sentence factual overview.
+ * Pure functions on a saved record. No eBay calls, no network. Protected SKUs are refused by the callers
+ * (server.js l2Protected); nothing here lists, revises or prices anything.
+ */
+
+function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+function str(v) { return v == null ? '' : String(v); }
+function stripTags(h) { return str(h).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim(); }
+function escHtml(s) { return str(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+// ───────────────────────── 1. notes weight and dims ─────────────────────────
+
+/** Same reading the server's parseEnteredMeasure does: "12x9x4", "4 lbs", "8 oz". */
+function parseMeasure(text) {
+  var out = { length: null, width: null, height: null, weight_lbs: null, weight_oz: null };
+  var low = str(text).replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!low) return out;
+  var dim = low.match(/\b(\d+(?:\.\d+)?)\s*(?:inch(?:es)?|in)?\s*(?:x|by)\s*(\d+(?:\.\d+)?)\s*(?:inch(?:es)?|in)?\s*(?:x|by)\s*(\d+(?:\.\d+)?)\s*(?:inch(?:es)?|in)?\b/);
+  if (dim) { out.length = parseFloat(dim[1]); out.width = parseFloat(dim[2]); out.height = parseFloat(dim[3]); }
+  var lb = low.match(/(\d+(?:\.\d+)?)\s*(?:lbs?|pounds?)\b/), oz = low.match(/(\d+(?:\.\d+)?)\s*(?:oz|ounces?)\b/);
+  if (lb) out.weight_lbs = parseFloat(lb[1]);
+  if (oz) out.weight_oz = parseFloat(oz[1]);
+  return out;
+}
+function notesText(record) {
+  var m = (record && record.meta) || {};
+  return [m.voice_transcript, m.notes, m.test_notes].filter(Boolean).join('\n');
+}
+/**
+ * What Reese wrote down: saved intake numbers first (entered_*), else read from his notes.
+ * Returns { has, lbs, oz, totalOz, dims: {l,w,h} | null }.
+ */
+function notesMeasure(record) {
+  record = record || {};
+  var m = record.meta || {};
+  var lbs = num(record.entered_weight_lbs != null ? record.entered_weight_lbs : m.entered_weight_lbs);
+  var oz = num(record.entered_weight_oz != null ? record.entered_weight_oz : m.entered_weight_oz);
+  var L = num(record.entered_length != null ? record.entered_length : m.entered_length);
+  var W = num(record.entered_width != null ? record.entered_width : m.entered_width);
+  var H = num(record.entered_height != null ? record.entered_height : m.entered_height);
+  if (!(lbs > 0 || oz > 0) || !(L > 0 && W > 0 && H > 0)) {
+    var p = parseMeasure(notesText(record));
+    if (!(lbs > 0 || oz > 0)) { lbs = num(p.weight_lbs); oz = num(p.weight_oz); }
+    if (!(L > 0 && W > 0 && H > 0)) { L = num(p.length); W = num(p.width); H = num(p.height); }
+  }
+  var has = lbs > 0 || oz > 0;
+  return { has: has, lbs: lbs, oz: oz, totalOz: Math.round((lbs * 16 + oz) * 10) / 10, dims: (L > 0 && W > 0 && H > 0) ? { l: L, w: W, h: H } : null };
+}
+function tierOz(record) {
+  var t = (record && (record.shipping_tier || (record.meta && record.meta.shipping_tier))) || null;
+  return t ? num(t.rawLbs) * 16 + num(t.rawOz) : 0;
+}
+/** The photo reading cannot be trusted: flagged as a misread (>15 oz with pounds, oz>32 with 0 lb), flagged a guess, no scale in the photo, or none saved. */
+function photoReadingUntrusted(record) {
+  record = record || {};
+  var m = record.meta || {};
+  return !!(record.scale_warning || m.scale_warning || m.weight_guessed || record.no_scale_detected || m.no_scale_detected || !(tierOz(record) > 0));
+}
+/**
+ * True when the shipping weight is Reese's notes weight: the intake saved it as the notes weight, or the photo reading is flagged / missing and
+ * the notes have a weight. A hand-saved actual package weight is separate and always wins over both (the callers check it first).
+ */
+function weightFromNotes(record) {
+  record = record || {};
+  var m = record.meta || {};
+  if (record.weight_source === 'manual' || m.weight_source === 'manual') return false;     // a weight typed on the card or the old page replaces the notes weight
+  if (record.weight_source === 'notes' || m.weight_source === 'notes') return true;
+  return notesMeasure(record).has && photoReadingUntrusted(record);
+}
+
+// ───────────────────────── 2. included accessories ─────────────────────────
+
+var ACCESSORY_TYPE_RE = /\b(switch(?:es)?|firewalls?|desktops?|workstations?|servers?|dock(?:s|ing)?(?:\s+stations?)?|port replicators?|scanners?|barcode|speakers?|soundbars?|sound\s*bars?|subwoofers?|laptops?|notebooks?|chromebooks?|macbooks?|netbooks?|printers?|monitors?|projectors?|thin clients?|label makers?|routers?|access points?|cameras?|tablets?)\b/i;
+var ACC_KEYS = [
+  { key: 'power', label: 'Power supply / adapter', short: 'power supply', box: 'Power supply/adapter included' },
+  { key: 'cables', label: 'Cables / wires', short: 'cables and wires', box: 'Cables/wires included' }
+];
+/** Docks, scanners, speakers, laptops, printers and similar: the items that normally ship with a power supply and cables. */
+function accessoriesApply(record) {
+  record = record || {};
+  var l = record.listing || {}, spec = l.item_specifics || {};
+  var text = [l.title, spec.Type, spec['Product Type'], record.ebay_category_name, record.visionData && record.visionData.item_name].filter(Boolean).join(' ');
+  return ACCESSORY_TYPE_RE.test(text);
+}
+var NOT_POWER_RE = /\b(?:(?:no|without|w\/o|missing|not including)\s+(?:the\s+|an?\s+|any\s+|original\s+)?(?:ac\s+|power\s+)?(?:power\s+supply|power\s+adapters?|ac\s+adapters?|adapters?|chargers?|power\s+cords?|power\s+bricks?)|(?:power\s+supply|power\s+adapters?|ac\s+adapters?|adapters?|chargers?|power\s+cords?|power\s+bricks?)(?:\s+(?:is|are))?\s+(?:not\s+included|not\s+included\s+with|missing|not\s+with|isn'?t\s+included|aren'?t\s+included))/i;
+var NOT_CABLES_RE = /\b(?:(?:no|without|w\/o|missing)\s+(?:the\s+|any\s+|original\s+)?(?:cables?|wires?|speaker\s+wires?|cords?)|(?:cables?|wires?|speaker\s+wires?)(?:\s+(?:is|are))?\s+(?:not\s+included|missing|isn'?t\s+included|aren'?t\s+included))/i;
+/** What the notes already say is not with the item. */
+function notesSayNotIncluded(record) {
+  var text = notesText(record) + ' ' + str(record && record.listing && record.listing.condition_box);
+  return { power: NOT_POWER_RE.test(text), cables: NOT_CABLES_RE.test(text) };
+}
+/**
+ * The saved accessory answers: record.meta.accessories = { confirmed, power, cables, other } from the intake checkboxes (true = included).
+ * Returns null when the item is not an accessory item or nobody answered and the notes say nothing. A box nobody answered is never "not included".
+ * Notes that say "not included" count as an answer for that accessory.
+ */
+function accessoryState(record) {
+  if (!accessoriesApply(record)) return null;
+  var a = (record.meta && record.meta.accessories) || record.accessories || null;
+  var notes = notesSayNotIncluded(record);
+  var out = { confirmed: !!(a && a.confirmed), power: null, cables: null, other: '', from: {} };
+  if (a && a.confirmed) {
+    out.power = !!a.power; out.cables = !!a.cables; out.from.power = 'checkbox'; out.from.cables = 'checkbox';
+    out.other = str(a.other).replace(/\s+/g, ' ').trim().slice(0, 120);
+  } else if (a && str(a.other).trim()) {
+    out.other = str(a.other).replace(/\s+/g, ' ').trim().slice(0, 120);
+  }
+  ['power', 'cables'].forEach(function (k) {
+    if (notes[k]) { out[k] = false; out.from[k] = 'notes'; }       // the notes say it is not included: that wins over an unticked default
+  });
+  if (out.power === null && out.cables === null && !out.other) return null;
+  return out;
+}
+var MENTION_POWER_RE = /power\s+supply|power\s+adapter|ac\s+adapter|adapter|charger|power\s+cord|power\s+brick/i;
+var MENTION_CABLES_RE = /cables?|wires?|cords?/i;
+var STATE_NOT_RE = /\b(?:not\s+included|no\s+\w+|without|missing|w\/o)\b/i;
+function statesNotIncluded(html, key) {
+  var re = key === 'power' ? MENTION_POWER_RE : MENTION_CABLES_RE;
+  var label = (key === 'power' ? 'Power supply / adapter' : 'Cables / wires').toLowerCase() + ': not included';
+  var text = str(html).replace(/<\/(?:li|p|h3|ul)>/gi, '. ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');
+  if (text.toLowerCase().indexOf(label) >= 0) return true;
+  return text.split(/[.;]+/).some(function (seg) { return re.test(seg) && /\b(?:not\s+included|no\b|without|missing|w\/o)/i.test(seg); });
+}
+function liText(label) { return label; }
+function addLiToIncluded(html, li) {
+  var h = str(html);
+  var m = /(<h3>\s*What(?:'|&#39;|&rsquo;|’)s Included\s*<\/h3>\s*)(<ul>)([\s\S]*?)(<\/ul>)/i.exec(h);
+  if (m) return h.slice(0, m.index) + m[1] + m[2] + m[3] + '<li>' + escHtml(li) + '</li>' + m[4] + h.slice(m.index + m[0].length);
+  var m2 = /(<h3>\s*What(?:'|&#39;|&rsquo;|’)s Included\s*<\/h3>)/i.exec(h);
+  if (m2) return h.slice(0, m2.index + m2[0].length) + '<ul><li>' + escHtml(li) + '</li></ul>' + h.slice(m2.index + m2[0].length);
+  return h;
+}
+/** The What's Included block as plain text (empty when the section is missing). */
+function includedBlock(html) {
+  var m = /<h3>\s*What(?:'|&#39;|&rsquo;|’)s Included\s*<\/h3>([\s\S]*?)(?=<h3>|$)/i.exec(str(html));
+  return m ? stripTags(m[1]) : '';
+}
+/**
+ * Writes the accessory facts into What's Included, once each: an unchecked accessory is stated as "not included"; a ticked one is listed;
+ * "Other accessories" is listed. A fact the description already states anywhere is not repeated. Returns the list of lines added.
+ */
+function applyAccessoryWording(record) {
+  var added = [];
+  var st = accessoryState(record);
+  if (!st || !record.listing) return added;
+  var listing = record.listing;
+  var html = str(listing.description_html);
+  if (!html) return added;
+  var inc = includedBlock(html);
+  ACC_KEYS.forEach(function (a) {
+    var re = a.key === 'power' ? MENTION_POWER_RE : MENTION_CABLES_RE;
+    if (st[a.key] === false) {
+      if (statesNotIncluded(html, a.key)) return;
+      var line = a.label + ': not included';
+      html = addLiToIncluded(html, line); added.push(line);
+    } else if (st[a.key] === true) {
+      if (re.test(inc)) return;
+      html = addLiToIncluded(html, a.label); added.push(a.label);
+    }
+  });
+  if (st.other && inc.toLowerCase().indexOf(st.other.toLowerCase()) < 0 && stripTags(html).toLowerCase().indexOf(st.other.toLowerCase()) < 0) {
+    html = addLiToIncluded(html, st.other); added.push(st.other);
+  }
+  if (added.length) listing.description_html = html;
+  return added;
+}
+/** What the pricer should prefer: 'none' (no power supply), 'with', or '' (unknown). */
+function powerPreference(record) {
+  var st = accessoryState(record);
+  if (!st) return '';
+  return st.power === false ? 'none' : (st.power === true ? 'with' : '');
+}
+/** Does a sold title say the power supply was left out? */
+function titleSaysNoPower(title) { return NOT_POWER_RE.test(str(title)) || /\b(?:no\s+(?:ac|psu|power)|w\/o\s+(?:ac|psu|power)|unit only|body only|head only)\b/i.test(str(title)); }
+
+/**
+ * The first photo shows everything included, no exceptions. `seen` is what the photo reading found: { power, cables } as true / false / null (unknown).
+ * A saved answer that disagrees with a clear reading is a mismatch. Returns { status, mismatches[] } with status ok | mismatch | unchecked.
+ */
+function compareAccessories(record, seen) {
+  var st = accessoryState(record);
+  if (!st || !seen) return { status: 'unchecked', mismatches: [] };
+  var out = [];
+  ACC_KEYS.forEach(function (a) {
+    if (st[a.key] === null || seen[a.key] === null || seen[a.key] === undefined) return;
+    if (st.from[a.key] === 'notes') return;                              // the notes already say it: no photo argument
+    if (st[a.key] === true && seen[a.key] === false) out.push(a.label + ' is ticked as included, but the first photo does not show one.');
+    if (st[a.key] === false && seen[a.key] === true) out.push(a.label + ' is unticked, but the first photo shows one.');
+  });
+  return { status: out.length ? 'mismatch' : 'ok', mismatches: out };
+}
+function accessoryPrompt(record) {
+  return [
+    'Look only at this one photo. It is the first photo of an eBay listing and shows everything that is included.',
+    'Answer with JSON only: {"power": true|false|null, "cables": true|false|null, "other": "short list of other accessories shown, or empty"}.',
+    '"power" = a power supply, AC adapter or charger is visible in the photo. "cables" = a cable, cord or wire is visible (speaker wires, USB, Ethernet, power cords count).',
+    'Use null only if the photo is too unclear to tell. Do not guess from what such items usually come with.'
+  ].join('\n');
+}
+function parseAccessoryReading(data) {
+  if (!data || typeof data !== 'object') return null;
+  function tri(v) { return v === true ? true : v === false ? false : null; }
+  return { power: tri(data.power), cables: tri(data.cables), other: str(data.other).slice(0, 160) };
+}
+
+// ───────────────────────── 3. writer cleanup ─────────────────────────
+
+/** A slash left hanging on one side ("Type-C /Repair For Parts", "Repair/ For Parts") is dropped. "w/", "w/o", "N/A", "AC/DC", "3.5mm/1/4" are not stray. */
+function cleanTitle(title) {
+  var t = str(title).replace(/\s+/g, ' ').trim();
+  if (!t) return t;
+  t = t.replace(/\b(For\s+)?Parts\s*\/\s*(?:Or\s+)?Repair\b/ig, function (_m, f) { return (f || 'For ') + 'Parts Or Repair'; });
+  t = t.replace(/(^|\s)\/+(?=\S)/g, '$1');                      // " /Repair" -> " Repair"
+  t = t.replace(/(?<=\S)(?<!\bw)\/+(?=\s|$)/gi, '');                     // "Repair/ " -> "Repair "
+  t = t.replace(/(^|\s)\/+(?=\s|$)/g, '$1');                    // a lone " / "
+  return t.replace(/\s+/g, ' ').trim();
+}
+var SALESY_RE = /\b(?:perfect(?:ly)?|ideal(?:ly)?|great\s+(?:for|choice|option|addition|value)|excellent|amazing|fantastic|outstanding|superb|premium|high[- ]quality|top[- ]notch|best|robust|reliable|powerful|versatile|seamless(?:ly)?|stunning|must[- ]have|look no further|whether you|designed to|engineered|enhance|elevate|unlock|boost|take your|experience|enjoy|delivers?|crisp|immersive|crystal[- ]clear|sleek|stylish|impressive|exceptional|incredible|upgrade your|transform|ultimate|state[- ]of[- ]the[- ]art|cutting[- ]edge|you(?:'ll| will)?\b|your\b)/i;
+function headingKey(s) { return stripTags(s).replace(/[’']/g, "'").toLowerCase(); }
+/** One plain sentence from the facts on the record. */
+function factualOverview(record) {
+  var l = (record && record.listing) || {}, spec = l.item_specifics || {};
+  var brand = str(spec.Brand).trim(), model = str(spec.Model).trim(), type = str(spec.Type || spec['Product Type']).trim();
+  var lot = l.is_lot && num(l.lot_quantity) > 1 ? num(l.lot_quantity) : 0;
+  var core = [brand, model, type].filter(function (x) { return x && !/^(does not apply|n\/a|unknown)$/i.test(x); });
+  var lc = core.join(' ').toLowerCase();
+  // do not repeat a word the model already carries ("Dell WD19TB" + type "Docking Station")
+  if (!core.length) {
+    var tt = cleanTitle(l.title).replace(/\b(lot of \d+|for parts or repair|for parts|new open box|new other)\b/ig, ' ').replace(/\s+/g, ' ').trim();
+    return tt ? ('This listing is for ' + (lot ? 'a lot of ' + lot + ' ' : 'a ') + tt + '.') : '';
+  }
+  if (lot && type && !/s$/i.test(type)) core[core.length - 1] = core[core.length - 1] + 's';
+  return 'This listing is for ' + (lot ? 'a lot of ' + lot + ' ' : 'a ') + core.join(' ') + '.';
+}
+function firstSentence(text) {
+  var t = stripTags(text);
+  var m = t.match(/^(.+?[.!?])(?:\s|$)/);
+  return (m ? m[1] : t).trim();
+}
+/**
+ * - Overview: one plain sentence. A salesy or multi-sentence overview is cut to its first sentence; if that sentence is still salesy (or empty)
+ *   it is replaced by a sentence built from the brand, model and type.
+ * - A section heading with nothing under it is removed (Overview is refilled instead). Removed names go in listing.dropped_sections.
+ * Everything else in the description is left exactly as written.
+ */
+function cleanDescription(record) {
+  var listing = record && record.listing;
+  var html = str(listing && listing.description_html);
+  if (!html) return { changed: false, dropped: [] };
+  var body = html;
+  var parts = body.split(/(<h3>[\s\S]*?<\/h3>)/i);          // [pre, h3, content, h3, content ...]
+  var out = [parts[0]], dropped = [];
+  for (var i = 1; i < parts.length; i += 2) {
+    var head = parts[i], content = parts[i + 1] || '';
+    var key = headingKey(head);
+    var text = stripTags(content);
+    if (key === 'overview') {
+      var sentence = firstSentence(content);
+      if (!sentence || SALESY_RE.test(sentence) || /^(n\/a|none|see photos)\.?$/i.test(sentence)) sentence = factualOverview(record);
+      if (sentence) out.push(head, '<p>' + escHtml(sentence) + '</p>');
+      else dropped.push('Overview');                           // nothing to say: no heading either
+    } else if (!text) {
+      dropped.push(stripTags(head));
+    } else out.push(head, content);
+  }
+  var next = out.join('');
+  var changed = next !== html;
+  if (changed) listing.description_html = next;
+  if (dropped.length) listing.dropped_sections = dropped;
+  else if (listing.dropped_sections) delete listing.dropped_sections;
+  return { changed: changed, dropped: dropped };
+}
+/** The whole writer cleanup on one record. Safe to run twice. */
+function polishRecord(record) {
+  if (!record || !record.listing) return record;
+  var l = record.listing;
+  if (l.title) { var t = cleanTitle(l.title); if (t !== l.title) l.title = t; }
+  cleanDescription(record);
+  applyAccessoryWording(record);
+  return record;
+}
+
+module.exports = {
+  parseMeasure: parseMeasure, notesMeasure: notesMeasure, photoReadingUntrusted: photoReadingUntrusted, weightFromNotes: weightFromNotes,
+  accessoriesApply: accessoriesApply, accessoryState: accessoryState, notesSayNotIncluded: notesSayNotIncluded, applyAccessoryWording: applyAccessoryWording,
+  powerPreference: powerPreference, titleSaysNoPower: titleSaysNoPower, compareAccessories: compareAccessories, accessoryPrompt: accessoryPrompt,
+  parseAccessoryReading: parseAccessoryReading, cleanTitle: cleanTitle, cleanDescription: cleanDescription, factualOverview: factualOverview,
+  polishRecord: polishRecord, ACC_KEYS: ACC_KEYS, SALESY_RE: SALESY_RE
+};

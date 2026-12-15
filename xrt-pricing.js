@@ -61,6 +61,10 @@ function identityTokens(record){
     var clean = p.replace(/-/g, '').toLowerCase();
     if(clean.length >= 4 && /\d/.test(clean) && /[a-z]/.test(clean)) found[clean] = 1;
   });
+  // A network-gear model code that is all capital letters (UDR, UAP, USG) is the model when it is the item's Model specific. Whole words only, and the
+  // comps still have to carry the brand (xrt-price-engine brandOk), so a three-letter code never matches another maker's sale.
+  var specModel = String(spec.Model || '').trim();
+  if(/^[A-Z]{3,6}$/.test(specModel)) found[specModel.toLowerCase()] = 1;
   // "Quest 2" has no single token with both a letter and a digit.
   for(var i = 0; i < parts.length - 1; i++){
     if(/^[A-Za-z]{3,}$/.test(parts[i]) && /^\d{1,4}$/.test(parts[i + 1])){
@@ -240,12 +244,14 @@ function powerSupplyAccessory(title){
   }
   return false;
 }
+// "Scanner no power supply", "Dock w/o adapter", "Laptop (power supply not included)": the item is sold WITHOUT its supply, so the supply word is not an accessory sale.
+var NEGATED_SUPPLY_RE = /\b(?:no|without|w\/o|missing|not including)\s+(?:the\s+|an?\s+|original\s+)?(?:(?:ac|power)\s+)?(?:power\s*supply|power\s*adapters?|ac\s*adapters?|adapters?|adaptors?|chargers?|psu|power\s*cords?)\b|\b(?:power\s*supply|power\s*adapters?|ac\s*adapters?|adapters?|chargers?|psu)\s+(?:is\s+|are\s+)?(?:not\s+included|missing)\b/ig;
 function powerSupplyOnly(title){
-  var t = String(title || '');
+  var t = String(title || '').replace(NEGATED_SUPPLY_RE, ' ');
   var supply = /\b(power\s*supplies|power\s*supply|power\s*adapters?|ac\s*adapters?|chargers?|psu)\b/i.test(t);
   var adapterOnly = /\b(adapters?|adaptors?)\b/i.test(t) && /\bonly\b/i.test(t);
   if(!supply && !adapterOnly) return false;
-  var device = /\b(dock(?:ing)?(?:\s+stations?)?|switches?|phones?|laptops?|projectors?|monitors?|routers?|printers?|computers?|servers?|consoles?)\b/i.test(t);
+  var device = /\b(dock(?:s|ing)?(?:\s+stations?)?|switches?|phones?|laptops?|projectors?|monitors?|routers?|printers?|computers?|servers?|consoles?|scanners?|speakers?|sound\s*bars?|cameras?|tablets?|thin\s+clients?)\b/i.test(t);
   if(device && /\b(with|includes|included|w\/)\b/i.test(t)) return false;
   if(device && !/\b(only|replacement|for)\b/i.test(t)) return false;
   return true;
@@ -621,7 +627,8 @@ function applyGroundedPrice(record, evidence, now){
   listing.comp_ceiling = grounded.ceiling;
   listing.no_sold_data = !!grounded.no_sold_data;
   if(grounded.model_estimate > 0) listing.model_estimate = grounded.model_estimate;
-  if(grounded.price_confidence === 'override') return record;
+  if(grounded.price_confidence === 'override'){ delete listing.price_hold; delete listing.price_needs_kendall; return record; }
+  setPriceFlags(record, grounded, { parts: parts, isLot: !!(listing.is_lot && parseInt(listing.lot_quantity, 10) > 1) });
   if(grounded.no_sold_data){
     listing.avg_sold_price = null;
     listing.price_low = null;
@@ -648,6 +655,43 @@ function applyGroundedPrice(record, evidence, now){
   return record;
 }
 
+// A sold price far below what the model expected is held for Kendall; a parts item or lot with no comps at all gets no guessed price.
+var HOLD_BELOW_RATIO = 0.5;
+var HOLD_MIN_ESTIMATE = 20;
+var HOLD_BASES = ['sold_median', 'lot_comps', 'unit_x_lot', 'unit_x_lot_scaled'];
+function setPriceFlags(record, grounded, o){
+  var listing = record.listing;
+  delete listing.price_hold;
+  delete listing.price_needs_kendall;
+  if(grounded.no_sold_data){
+    if(o.parts || o.isLot){
+      var what = o.isLot ? (o.parts ? 'parts lot' : 'lot') : 'for-parts item';
+      listing.price_needs_kendall = { text: 'No sold comps were found for this ' + what + ', so no price is guessed. Set the price.', at: new Date().toISOString() };
+      listing.price_is_fallback = true;
+    }
+    return;
+  }
+  var est = parseFloat(listing.ai_suggested_price) || grounded.model_estimate || 0;
+  var price = grounded.suggested_price;
+  if(HOLD_BASES.indexOf(grounded.price_basis) >= 0 && est >= HOLD_MIN_ESTIMATE && price > 0 && price < est * HOLD_BELOW_RATIO){
+    listing.price_hold = {
+      text: 'the sold comps say $' + dollars(price) + ', far below the model estimate of $' + dollars(est) + '. The comps may be a different brand or model. Kendall to check the price.',
+      price: price, estimate: est, at: new Date().toISOString()
+    };
+  }
+}
+/** Speakers and sound bars: the learned "+N%" rule is not applied on top of weak or mismatched comps. */
+function isSpeakerItem(record){
+  var l = (record && record.listing) || {}, spec = l.item_specifics || {};
+  return /\b(speakers?|sound\s*bars?|soundbars?|subwoofers?)\b/i.test([l.title, spec.Type, record && record.ebay_category_name].filter(Boolean).join(' '));
+}
+function weakComps(listing){
+  listing = listing || {};
+  if(listing.price_hold || listing.price_needs_kendall) return true;
+  if(listing.no_sold_data) return true;
+  if(HOLD_BASES.indexOf(listing.price_basis) < 0 && listing.price_basis !== 'parts_below_working') return true;
+  return (Array.isArray(listing.sold_comps) ? listing.sold_comps.length : 0) < 3;
+}
 function enforceCeiling(listing){
   if(!listing || (listing.price_override && roundMoney(listing.price_override.price) > 0)) return listing;
   var cap = Number(listing.comp_ceiling);
@@ -905,7 +949,7 @@ module.exports = {
   askGroundedListing: askGroundedListing,
   groundPrice: groundPrice,
   applyGroundedPrice: applyGroundedPrice,
-  enforceCeiling: enforceCeiling,
+  enforceCeiling: enforceCeiling, isSpeakerItem: isSpeakerItem, weakComps: weakComps, setPriceFlags: setPriceFlags,
   parseInsightsSales: parseInsightsSales,
   parseBrowseActives: parseBrowseActives,
   parseSoldSearchHtml: parseSoldSearchHtml,

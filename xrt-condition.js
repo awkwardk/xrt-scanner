@@ -1086,6 +1086,8 @@ function conditionBlockReason(record){
 
 function weightBlockReason(record){
   if(hasManualPackageWeight(record)) return '';
+  // Reese's notes weight is a real scale reading: a flagged or missing scale photo does not block it.
+  try { if(require('./xrt-listing-polish').weightFromNotes(record)) return ''; } catch(e){}
   var warned = !!(record && (record.scale_warning || (record.meta && record.meta.scale_warning)));
   if(hasTierWeight(record)){
     if(warned) return 'The scale reading may be wrong. Save the actual package weight, or enter the weight again, before listing.';
