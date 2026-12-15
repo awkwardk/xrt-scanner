@@ -1,0 +1,1 @@
+          if (r.success && r.hidden < d.count) { setTimeout(function () { sheet('<h3>Take off this page</h3><div class="small">' + r.hidden + ' of ' + d.count + ' were taken off. The rest changed while you were looking.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }, 50); }
