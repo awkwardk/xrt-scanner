@@ -119,7 +119,8 @@ test('Status dot indicator',  has('statusDot'));
 test('Square photo crop',     has('Math.min(vw,vh)'));
 test('Full screen camera',    has('camContainer'));
 test('Grade conflict UI',     has('pfConflict'));
-test('Power test fail UI',    has('pfFail'));
+// CHANGED ON PURPOSE (test level): the Pass/Fail/N-A power screen is now the four-button Test level screen.
+test('Power test fail UI',    has('tl_no_power') && has("selectTestLevel('no_power')"));
 
 section('NEW FEATURES v3.0');
 test('Identify route /api/identify-item', has('/api/identify-item'));
@@ -135,9 +136,9 @@ test('loadListings scans folders',        has('readdirSync(itemsDir)'));
 test('Persistent SKU init',               has('function initSku('));
 test('SKU scans highest folder',          has('scanHighestItemFolder'));
 test('SKU never below 2000',              has('Math.max(stored, highest + 1, 2000)'));
-test('Power test N/A accepted',           has("selectPowerTest('N/A')") && has('pfNA'));
+test('Power test N/A accepted',           has("selectTestLevel('not_tested')") && has('tl_not_tested') && has("function selectPowerTest(r){selectTestLevel(XRTTL.legacyLevel(r));}"));
 test('N/A power label not applicable',    has('Not applicable'));
-test('Grade conflict only on FAIL',       has("r==='Fail'&&currentItem.grade"));
+test('Grade conflict only on FAIL',       has("currentItem.test_level==='no_power'&&currentItem.grade!=='D'") || has("tlWarnHtml(currentItem.condition_id"));
 test('Below threshold flag (page)',       has('Below minimum threshold'));
 test('Below threshold flag (data)',       has('belowThreshold'));
 test('1600x1600 photo output',            has('var outSize=1600'));
@@ -908,7 +909,7 @@ test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPoli
   }
   try {
     var box = {};
-    var code = (content.match(/var VOICE_BRANDS = \[[\s\S]*?\];/) || [''])[0] + '\n'
+    var code = 'var testLevelPolicy = require("./xrt-test-level");\n' + (content.match(/var VOICE_BRANDS = \[[\s\S]*?\];/) || [''])[0] + '\n'
       + (content.match(/var VOICE_TYPES = \[[\s\S]*?\];/) || [''])[0] + '\n'
       + 'var MIN_THRESHOLD = 30;\n'
       + ex('shippingPolicyIdForOz') + '\n' + ex('calculateShippingTier') + '\n' + ex('shippingPolicyName') + '\n' + ex('calcShipping') + '\n'
@@ -1031,9 +1032,10 @@ test('voice never re-implements ship', has('shippingPolicyName(tier.shippingPoli
     test('(voice) item specifics built',   rec.listing.item_specifics.Brand === 'Dell' && rec.listing.item_specifics.Model === 'E5470');
     test('(voice) source tagged',          rec.source === 'voice_intake' && rec.meta.source === 'voice_intake');
     var partsVoice = R(7001, P('Dell monitor scratched bezel 2 pounds'), 'A1', 0, { condition_id: 7000 });
-    test('(voice) chosen 7000 shows For parts and grade D', partsVoice.meta.grade === 'D' && partsVoice.listing.condition_id === 7000 && /for parts/i.test(partsVoice.listing.condition_box) && !/grade\s*b/i.test(partsVoice.listing.condition_box) && !/grade\s*b/i.test(partsVoice.listing.description_html));
+    // CHANGED ON PURPOSE (test level): As-is + Not tested now reads "Untested. Sold as-is." instead of "For parts" wording.
+    test('(voice) chosen 7000 shows For parts and grade D', partsVoice.meta.grade === 'D' && partsVoice.listing.condition_id === 7000 && partsVoice.listing.condition_box === 'Untested. Sold as-is.' && partsVoice.meta.test_level === 'not_tested' && !/grade\s*b/i.test(partsVoice.listing.condition_box) && !/grade\s*b/i.test(partsVoice.listing.description_html));
     var plainVoice = R(7002, P('Dell monitor powers on 2 pounds'), 'A1', 0, {});
-    test('(voice) fallback text has no Grade B', !/grade\s*b/i.test(plainVoice.listing.condition_box) && !/grade\s*b/i.test(plainVoice.listing.description_html) && /used/i.test(plainVoice.listing.condition_box));
+    test('(voice) fallback text has no Grade B', !/grade\s*b/i.test(plainVoice.listing.condition_box) && !/grade\s*b/i.test(plainVoice.listing.description_html) && plainVoice.listing.condition_box === 'Powers on. Other functions not tested. Pre-owned with normal wear shown in photos.');   // CHANGED ON PURPOSE (test level): Used + Power only reads "Pre-owned" now
     var boseRec = R(3142, boseSpoken, 'E4', 0, {});
     test('(voice) intake stores raw dims and spoken weight on the item', boseRec.entered_length === 10 && boseRec.entered_width === 10 && boseRec.entered_height === 7 && boseRec.entered_weight_lbs === 4 && boseRec.meta.entered_height === 7 && boseRec.listing.box_dimensions !== '10x10x7');
   } catch(e){
@@ -1613,7 +1615,7 @@ section('FEDEX ESTIMATE PADDING — over 6 lb is 1 lb higher; 6 lb and under, an
   }
   try {
     var box = {};
-    var code = 'var MIN_THRESHOLD = 30;\n'
+    var code = 'var testLevelPolicy = require("./xrt-test-level");\nvar MIN_THRESHOLD = 30;\n'
       + (content.match(/var STOCK_BOXES = \[[\s\S]*?\];/) || [''])[0] + '\n'
       + (content.match(/const STANDARD_GA_BOXES\s*=[\s\S]*?;/) || [''])[0] + '\n'
       + (content.match(/const STANDARD_FEDEX_BOXES\s*=[\s\S]*?;/) || [''])[0] + '\n'
@@ -1724,7 +1726,7 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
   }
   try {
     var box = {};
-    var code = 'var MIN_THRESHOLD = 30;\n'
+    var code = 'var testLevelPolicy = require("./xrt-test-level");\nvar MIN_THRESHOLD = 30;\n'
       + (content.match(/var POLY_MAILER_SPEC = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + (content.match(/var STOCK_BOXES = \[[\s\S]*?\];/) || [''])[0] + '\n'
       + (content.match(/var CATEGORY_REQUIRED_ASPECTS = \{[\s\S]*?\};/) || [''])[0] + '\n'
@@ -1825,7 +1827,7 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
     var sealedOnly = box.assemble('3099', 'B1', 1, 'sealed', { grade: '', brand: 'HP', product_type: 'Toner', includes: [], features: [], quantity: 1 }, null, null, false, box.tier(1, 0, 3099), { brand: 'HP' }, { title: 'HP 410A Toner', grade: 'B', condition_box: 'untested', description_html: '<p>untested</p>', avg_sold_price: 40, suggested_price: 40, item_specifics: { Brand: 'HP' } });
     test('(sealed) the word sealed is New 1000', sealedOnly.listing.condition_id === 1000 && /\bSealed\b/.test(sealedOnly.listing.title) && !/untested/i.test(voiceBlob(sealedOnly)));
     var usedRec = box.assemble('4001', 'A1', 1, 'used, untested, scratches on the bezel', { grade: '', brand: 'Dell', product_type: 'Monitor', includes: [], features: [], quantity: 1 }, null, null, false, box.tier(1, 0, 4001), { brand: 'Dell' }, { title: 'Dell Monitor', grade: 'B', condition_box: 'Scratches on the bezel. Untested.', description_html: '<p>Untested. Sold as-is.</p>', avg_sold_price: 40, suggested_price: 40, item_specifics: { Brand: 'Dell' } });
-    test('(used) untested notes stay Used and keep the wording', usedRec.listing.condition_id === 3000 && /untested/i.test(usedRec.listing.condition_box) && /untested/i.test(usedRec.listing.description_html));
+    test('(used) untested notes stay Used and keep the wording', usedRec.listing.condition_id === 3000 && /not tested/i.test(usedRec.listing.condition_box) && /untested/i.test(usedRec.listing.description_html));   // CHANGED ON PURPOSE (test level): Used + Not tested says "Not tested." in the condition box
     var spoken = box.assemble('4002', 'A1', 1, 'grade B light scratches', { grade: 'B', brand: 'Dell', product_type: 'Laptop', includes: [], features: [], quantity: 1 }, null, null, false, box.tier(1, 0, 4002), { brand: 'Dell' }, { title: 'Dell Laptop', grade: 'A', condition_box: 'Nice.', description_html: '<p>Nice.</p>', avg_sold_price: 40, suggested_price: 40, item_specifics: {} });
     test('(grade) a spoken grade B wins over an AI grade of A', spoken.listing.condition_id === 3000 && spoken.meta.grade_explicit === true);
   } catch(e){
@@ -1847,7 +1849,7 @@ section('CATEGORY 177 ITEM SPECIFICS AUTO-FILL + ERROR 240 SANITIZER');
   }
   try {
     var box = {};
-    var code = 'var MIN_THRESHOLD = 30;\n'
+    var code = 'var testLevelPolicy = require("./xrt-test-level");\nvar MIN_THRESHOLD = 30;\n'
       + (content.match(/var CATEGORY_REQUIRED_ASPECTS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + (content.match(/var KNOWN_MODEL_SPECS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + (content.match(/var GENERIC_SPEC_FALLBACKS = \{[\s\S]*?\};/) || [''])[0] + '\n'
@@ -4297,7 +4299,12 @@ section('AS-IS LEAD AND SEALED UNTESTED (DEC 7)');
   test('an item not marked as-is gets no as-is lead', notAsIs.listing.condition_box === 'Used condition with scratches.' && notAsIs.listing.description_html === desc);
   var testedNotAsIs = rec({ override: 3000, notes: 'Dell monitor tested works', title: 'Dell Monitor', box: 'Used condition with scratches.', html: desc });
   cond.applyRecord(testedNotAsIs);
-  test('a tested item not marked as-is gets the working line and no as-is lead', testedNotAsIs.listing.condition_box === 'Used condition with scratches. Tested and working.');
+  // CHANGED ON PURPOSE (test level): notes saying "tested works" no longer add "Tested and working."; the Main function works test level writes the fixed sentence.
+  test('notes that say tested and works no longer add the working line by themselves', testedNotAsIs.listing.condition_box === 'Used condition with scratches.');
+  var testedLevel = rec({ override: 3000, notes: 'Dell monitor', title: 'Dell Monitor', box: 'Used condition with scratches.', html: desc });
+  testedLevel.meta.test_level = 'main_works';
+  cond.applyRecord(testedLevel);
+  test('a tested item not marked as-is gets the working line and no as-is lead', testedLevel.listing.condition_box === 'Tested: powers on and shows a picture. Normal wear shown in photos.' && testedLevel.listing.condition_box.indexOf('sold as-is') < 0);
 
   var genOnly = rec({ override: 3000, notes: 'Ubiquiti Bullet M5 Untested.', title: 'Ubiquiti Bullet M5', box: 'Used unit. Untested and sold as-is.', html: desc });
   cond.applyRecord(genOnly);
@@ -4341,14 +4348,19 @@ section('WORKING LINE (DEC 7)');
   var sony = rec({ override: 3000, notes: 'Sony FM stereo/AM receiver, model STR-DA1000ES, tested, works well.',
     title: 'Sony STR-DA1000ES FM Stereo AM 7.1 Channel Audio Video Receiver Tested',
     box: 'This Sony STR-DA1000ES receiver is in good cosmetic condition with minor scuffs. The unit has been tested and powers on with a fully functioning display and normal operation.' });
-  test('card warns before the line is added when notes say working', /do not say working/.test(cond.conditionConflictWarning(sony, 3000)));
+  // CHANGED ON PURPOSE (test level): the "tested and working" wording in notes is no longer a trigger. Only the Main function works test level is.
+  test('no card warning comes from notes wording alone', cond.conditionConflictWarning(sony, 3000) === '');
+  var sonyBefore = sony.listing.condition_box;
   cond.applyRecord(sony);
-  test('seller notes "tested, works well" add "Tested and working." to condition_box', / Tested and working\.$/.test(sony.listing.condition_box));
-  test('working line keeps the cosmetic note', /good cosmetic condition with minor scuffs/.test(sony.listing.condition_box));
-  test('warning clears once condition_box says working', cond.conditionConflictWarning(sony, 3000) === '');
-  cond.applyRecord(sony);
-  test('working line is added only once', count(sony.listing.condition_box, /Tested and working\./g) === 1);
-  test('working line does not change the chosen condition', sony.listing.condition_id === 3000 && sony.condition_override.id === 3000);
+  test('seller notes "tested, works well" no longer add "Tested and working." to condition_box', sony.listing.condition_box === sonyBefore && !/Tested and working/.test(sony.listing.condition_box));
+  var sonyLevel = rec({ override: 3000, notes: sony.meta.notes, title: sony.listing.title, box: sonyBefore });
+  sonyLevel.meta.test_level = 'main_works';
+  cond.applyRecord(sonyLevel);
+  test('the Main function works level writes the fixed condition sentence', sonyLevel.listing.condition_box === 'Tested: powers on and plays sound. Normal wear shown in photos.');
+  test('no card warning once the test level wrote the sentence', cond.conditionConflictWarning(sonyLevel, 3000) === '');
+  cond.applyRecord(sonyLevel);
+  test('working line is added only once', count(sonyLevel.listing.condition_box, /Tested: powers on/g) === 1);
+  test('working line does not change the chosen condition', sonyLevel.listing.condition_id === 3000 && sonyLevel.condition_override.id === 3000);
 
   // Orion 2254-E2: prior listing said fully functional, playing tapes.
   var orion = rec({ cond: 3000,
@@ -4357,7 +4369,12 @@ section('WORKING LINE (DEC 7)');
     prior: { title: 'Orion VVHS HQ VCR VR0211C Auto Tracking Quick Start Full Loading System Tested',
       description_html: '&lt;h4&gt;Condition:&lt;\/h4&gt;&lt;p&gt;The unit has been power-tested and confirmed to be fully functional, playing tapes as expected.&lt;\/p&gt;' } });
   cond.applyRecord(orion);
-  test('prior listing working claim adds the VCR line', / All buttons and ports are intact\. Please see photos for full details\. Tested and confirmed to play VHS tapes\.$/.test(orion.listing.condition_box));
+  // CHANGED ON PURPOSE (test level): a working claim in the prior listing no longer adds a line. The Main function works level does ("plays tapes" for a VCR).
+  test('prior listing working claim no longer adds the VCR line', !/Tested and confirmed to play VHS tapes/.test(orion.listing.condition_box));
+  var orionLevel = rec({ cond: 3000, title: orion.listing.title, box: orion.listing.condition_box });
+  orionLevel.meta.test_level = 'main_works';
+  cond.applyRecord(orionLevel);
+  test('a VCR with the Main function works level says it plays tapes', orionLevel.listing.condition_box === 'Tested: powers on and plays tapes. Normal wear shown in photos.');
 
   var zenith = rec({ cond: 3000, title: 'Zenith VRC410 SpeakEZ Voice Directed 4-Head VHS VCR Player Tested',
     box: 'This Zenith VRC410 VCR is in good used condition. It has been tested and confirmed to power on and play VHS tapes.',
@@ -4391,7 +4408,7 @@ section('WORKING LINE (DEC 7)');
     prior: { title: 'HPE OfficeConnect 1920 Series JG928A 48-Port Gigabit PoE+ Network Switch',
       description_html: '&lt;h4&gt;Functionality:&lt;/h4&gt;&lt;p&gt;This unit has been tested and confirmed to be in full working order. It powers on, and all ports are functional.&lt;/p&gt;' } });
   cond.applyRecord(hpe);
-  test('"tested and confirmed to be in full working order" in the prior listing adds "Tested and working."', / Tested and working\.$/.test(hpe.listing.condition_box));
+  test('"tested and confirmed to be in full working order" in the prior listing no longer adds "Tested and working." (changed on purpose: test level is the trigger)', !/Tested and working\.$/.test(hpe.listing.condition_box));
   test('"presumed to be in full working order" is not a working claim', !cond.claimsWorking('It is presumed to be in full working order as new from the manufacturer.'));
 
   var cam = cond.isVcrText('RCA CC6364 AutoShot VHS-C Camcorder 400x Digital Zoom For Parts');
@@ -4414,28 +4431,29 @@ section('REVISE LISTING TEXT (DEC 7)');
     return Object.assign({ itemId: '800000000001', sku: '3137', title: 'Sony STR-DA1000ES Receiver Tested', conditionId: '3000', conditionDisplayName: 'Used',
       conditionDescription: 'In good cosmetic condition. Powers on.', description: '<h3>Condition</h3><p>Good.</p><h3>Testing Notes</h3><p>Powers on.</p>', listingStatus: 'Active', quantitySold: 0 }, o || {});
   }
-  var SAYS_WORKING = { sku: '3137', meta: { notes: 'Sony receiver, tested, works well.' } };
+  // CHANGED ON PURPOSE (test level): the working-line row is driven by the saved test level, not by notes wording.
+  var SAYS_WORKING = { sku: '3137', meta: { notes: 'Sony receiver, tested, works well.', test_level: 'main_works' } };
 
   // Groups
   var w = tr.planRow(live(), SAYS_WORKING);
   test('tested-and-works notes land in the working-line group', !!w && w.group === 'working');
-  test('the working-line row adds the line to the condition description only', w && / Tested and working\.$/.test(w.after.conditionDescription) && w.changed.conditionDescription && !w.changed.title && !w.changed.description);
+  test('the working-line row adds the line to the condition description only', w && w.after.conditionDescription === 'Tested: powers on and plays sound. Normal wear shown in photos.' && w.changed.conditionDescription && !w.changed.title && !w.changed.description);
   test('working rows start checked', w && w.checked === true);
   var asis = tr.planRow(live({ sku: '3155-F4', conditionId: '7000', title: 'Quixant QXc-63 Computer As-Is', conditionDescription: 'Used condition computer. Untested, sold as-is.' }), { sku: '3155-F4', meta: { notes: 'untested sold as is' } });
   test('a missing as-is lead lands in the as-is group', !!asis && asis.group === 'asis' && asis.after.conditionDescription.indexOf('This item is being sold as-is. ') === 0);
   var review = tr.planRow(live({ sku: '2324-H2', conditionDescription: 'Used. No power adapter was included, and therefore, the unit was not powered on or tested for functionality.' }),
-    { sku: '2324-H2', prior: { title: 'Avaya IP406', description_html: '<p>The unit has been tested and confirmed to be in working condition.</p>' } });
+    { sku: '2324-H2', meta: { test_level: 'main_works' }, prior: { title: 'Avaya IP406', description_html: '<p>The unit has been tested and confirmed to be in working condition.</p>' } });
   test('live text that says untested while an older listing said working goes to Review first', !!review && review.group === 'review');
   test('Review first rows start unchecked', review && review.checked === false);
   var power = tr.planRow(live({ sku: '2335-I2', conditionDescription: 'Used switch.', description: '<h3>Testing Notes</h3><p>This unit has been power tested only.</p>' }),
-    { sku: '2335-I2', prior: { title: 'HPE switch', description_html: '<p>This unit has been tested and confirmed to be in full working order.</p>' } });
+    { sku: '2335-I2', meta: { test_level: 'main_works' }, prior: { title: 'HPE switch', description_html: '<p>This unit has been tested and confirmed to be in full working order.</p>' } });
   test('"power tested only" live text with an older working claim is Review first', !!power && power.group === 'review');
   var sealed = tr.planRow(live({ sku: '3097-B1', conditionId: '1000', title: 'HP LaserJet 55X Toner New Old Stock #1', conditionDescription: '', description: '<h3>Condition</h3><p>Untested.</p>' }), { sku: '3097-B1', meta: { notes: 'new old stock sealed toner' } });
   test('a New (1000) listing is Sealed / open box and sends no condition description', !!sealed && sealed.group === 'sealed' && sealed.sendCondition === false && sealed.changed.conditionDescription === false);
   test('no fields are sent for the New listing condition description', sealed && tr.fieldsToSend(sealed.before, sealed.after, sealed.sendCondition).conditionDescription === undefined);
-  var none = tr.planRow(live({ conditionDescription: 'In good cosmetic condition. Powers on. Tested and working.' }), SAYS_WORKING);
+  var none = tr.planRow(live({ conditionDescription: 'Tested: powers on and plays sound. Normal wear shown in photos.' }), SAYS_WORKING);
   test('a listing the rules already match gives no row', none === null);
-  var forced = tr.planRow(live({ conditionDescription: 'In good cosmetic condition. Powers on. Tested and working.' }), { sku: '3137', meta: SAYS_WORKING.meta, forceRow: true });
+  var forced = tr.planRow(live({ conditionDescription: 'Tested: powers on and plays sound. Normal wear shown in photos.' }), { sku: '3137', meta: SAYS_WORKING.meta, forceRow: true });
   test('single-listing edit still returns a row when nothing changes', !!forced && forced.group === 'manual' && !forced.changed.any);
 
   // Protected SKUs

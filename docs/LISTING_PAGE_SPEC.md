@@ -271,7 +271,7 @@ Every tool link appears once, in the Tools menu. The "Preview what eBay gets" bu
 - Rules kept from today: never say "comes from an equipment upgrade"; name a missing part only when the notes say so; no emoji; no links.
 - Never paste in Reese's raw words. His note is facts for the writer to turn into sentences. Weights, box sizes, shipping, and shelf codes never appear in buyer text.
 - Sealed or new-old-stock items: the writer writes the sentences ("Factory sealed. New old stock. An X is written on the box. The box has light cosmetic damage."). It is not rebuilt by a separate rule at publish.
-- **Tested and working:** said only when the notes or a photo show it. VCRs are almost always listed working, with the "tested and working" line. A few valuable ones may be listed for parts or repair. This is **a judgment per item, not a rule that VCRs must be working.** The writer follows the condition you chose and the notes.
+- **Test level (replaces the "Tested and working" judgment):** the condition text comes from the stored test level and the condition button, in fixed sentences. See docs/TEST_LEVEL_WORDING.md. "Works" wording only for Main function works. Notes and photos no longer trigger it.
 - Included and not-included items are saved as two short lists, then used for both the card block and the description's "What's Included." There is one place to fix them.
 
 **Where it changes:** text is written when the draft is made and when you tap Regenerate. You see it on the card. **It is never rewritten at publish** (4.8).

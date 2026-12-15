@@ -26,7 +26,7 @@ var GROUP_LABEL = {
 };
 var GROUP_HELP = {
   review: 'Live text says untested or power tested only, but an older listing said it worked. These start unchecked. Open each one and decide.',
-  working: 'Adds "Tested and working." (VCRs: "Tested and confirmed to play VHS tapes.") to the condition description.',
+  working: 'Writes the fixed Main function works sentence ("Tested: powers on and ...") to the condition description. Only for items whose saved test level is Main function works.',
   asis: 'Starts the condition description with "This item is being sold as-is." and the Condition section of the description.',
   sealed: 'New and open box listings: sealed wording, no untested wording.',
   other: 'Other wording the current rules would change.',
@@ -45,6 +45,8 @@ var MANUAL_FIXES = [
     sku: '2254-E2',
     label: 'Orion VCR: bring back the tested claim',
     titleAppend: ' Tested',
+    // approved by hand for this one live listing; it does not depend on the test-level rule
+    conditionAppend: 'Tested and confirmed to play VHS tapes.',
     replaceInDescription: [
       {
         from: 'The unit powers on. No further testing was conducted to confirm playback, recording, or other advanced functions.',
@@ -91,6 +93,10 @@ function applyManualFix(after, fix){
     if(/\btested$/i.test(t)){ /* already says Tested */ }
     else if((t + fix.titleAppend).length <= TITLE_MAX) after.title = t + fix.titleAppend;
     else notes.push('"' + fix.titleAppend.trim() + '" does not fit in ' + TITLE_MAX + ' characters, so the title stays as it is.');
+  }
+  if(fix.conditionAppend){
+    var cd = str(after.conditionDescription).replace(/\s+$/, '');
+    if(cd.indexOf(fix.conditionAppend) < 0) after.conditionDescription = cd ? (/[.!?]$/.test(cd) ? cd : cd + '.') + ' ' + fix.conditionAppend : fix.conditionAppend;
   }
   (fix.replaceInDescription || []).forEach(function(r){
     var d = str(after.description);
@@ -139,8 +145,10 @@ function groupFor(live, before, after, ctx){
   var cid = str(live.conditionId);
   var line = condition.WORKING_LINE;
   var vline = condition.VCR_WORKING_LINE;
-  var addedWorking = (after.conditionDescription.indexOf(line) >= 0 || after.conditionDescription.indexOf(vline) >= 0)
-    && before.conditionDescription.indexOf(line) < 0 && before.conditionDescription.indexOf(vline) < 0;
+  // the fixed Main function works sentence ("Tested: powers on and ...") is the working line now; the old lines still count when already there
+  var TL = /Tested: powers on and /;
+  var addedWorking = ((after.conditionDescription.indexOf(line) >= 0 || after.conditionDescription.indexOf(vline) >= 0 || TL.test(after.conditionDescription))
+    && before.conditionDescription.indexOf(line) < 0 && before.conditionDescription.indexOf(vline) < 0 && !TL.test(before.conditionDescription));
   var lead = condition.AS_IS_LEAD;
   var addedLead = (after.conditionDescription.indexOf(lead) >= 0 && before.conditionDescription.indexOf(lead) < 0)
     || (after.description.indexOf(lead) >= 0 && before.description.indexOf(lead) < 0);
