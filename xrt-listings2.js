@@ -21,6 +21,8 @@ const cond = require('./xrt-condition');
 const ops = require('./xrt-seller-ops');
 const access = require('./xrt-access');
 const page = require('./xrt-listings2-page');
+const polish = require('./xrt-listing-polish');
+const pricingRules = require('./xrt-pricing');
 
 const CLOSING_LINE = "Please see pictures for condition and what's included. Only the items shown are included.";
 const POLICY = require('./xrt-weight-rule').POLICY;
@@ -96,6 +98,11 @@ function boxText(b) { return b ? (b.l + ' x ' + b.w + ' x ' + b.h) : ''; }
 function boxKey(b) { return b ? (b.l + 'x' + b.w + 'x' + b.h) : ''; }
 
 function scaleOzOf(record) {
+  // Reese's notes weight is a real scale reading. It is used when the photo reading is flagged as a misread, is missing, or the intake saved it as the notes weight.
+  if (polish.weightFromNotes(record)) {
+    var nm = polish.notesMeasure(record);
+    if (nm.has && nm.totalOz > 0) return nm.totalOz;
+  }
   var tier = record.shipping_tier || (record.meta && record.meta.shipping_tier) || null;
   if (tier && (num(tier.rawLbs) > 0 || num(tier.rawOz) > 0)) return num(tier.rawLbs) * 16 + num(tier.rawOz);
   if (num(record.entered_weight_lbs) > 0 || num(record.entered_weight_oz) > 0) return num(record.entered_weight_lbs) * 16 + num(record.entered_weight_oz);
@@ -141,6 +148,9 @@ function effectivePackage(record) {
     var dims = null;
     if (num(record.entered_length) > 0 && num(record.entered_width) > 0 && num(record.entered_height) > 0) {
       dims = { l: num(record.entered_length), w: num(record.entered_width), h: num(record.entered_height) };
+    } else if (polish.weightFromNotes(record)) {
+      var nmd = polish.notesMeasure(record);
+      if (nmd.dims) dims = nmd.dims;                           // the dims in the notes are real readings too
     }
     var picked = dims && scale != null ? pickBox(dims, scale) : null;
     // A box already saved on the draft (the intake's own pick) that is no bigger than this pick stays: same dimensions, same box.
@@ -291,19 +301,26 @@ function priceInfo(record) {
 var WEIGHT_WORDS_RE = /\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|oz|ounces?)\b|\b\d+\s*x\s*\d+\s*x\s*\d+\b|\b(?:ships?|shipping|shelf|box size)\b/i;
 
 /** Plain checks of a description against the 3183 style. Returns a list of problems in plain words. */
-function lintDescription(html) {
+function lintDescription(html, opts) {
   var problems = [];
+  var dropped = (opts && opts.dropped) || [];
   var h = String(html || '');
   var heads = [];
   h.replace(/<h3>\s*([^<]+?)\s*<\/h3>/gi, function (_m, t) { heads.push(t.trim()); return ''; });
   var at = -1, ordered = true;
   SECTION_ORDER.forEach(function (s) {
     var i = heads.indexOf(s);
+    if (i < 0 && dropped.indexOf(s) >= 0) return;               // the writer cleanup removed an empty section on purpose
     if (i < 0) { problems.push('Description has no "' + s + '" section.'); return; }
     if (i < at) ordered = false;
     at = i;
   });
   if (!ordered) problems.push('Description sections are not in the usual order.');
+  var emptyHeads = [];
+  h.split(/(<h3>[\s\S]*?<\/h3>)/i).forEach(function (part, idx, arr) {
+    if (idx % 2 === 1 && !String(arr[idx + 1] || '').replace(/<[^>]+>/g, ' ').replace(CLOSING_LINE, '').replace(/&nbsp;/gi, ' ').trim()) emptyHeads.push(part.replace(/<[^>]+>/g, '').trim());
+  });
+  if (emptyHeads.length) problems.push('Description has an empty section: ' + emptyHeads.join(', ') + '.');
   var closings = h.split(CLOSING_LINE).length - 1;
   if (closings === 0) problems.push('Description does not end with the standard closing line.');
   else if (closings > 1) problems.push('The closing line appears more than once.');
@@ -749,12 +766,12 @@ function attentionReasons(record, ctx) {
   if (pkg.packedOz == null) add('weight', 'No weight is saved. Enter the scale weight or save the actual package weight.', true);
   if (!pkg.box) add('box', 'No box size is saved. Set the box.', true);
   if (!String(record.ebay_category_id || listing.category_id || '').trim()) add('category', 'No eBay category is saved. Set the category before listing.', true);
-  if (record.scale_warning || (record.meta && (record.meta.scale_warning || record.meta.weight_guessed))) {
+  if ((record.scale_warning || (record.meta && (record.meta.scale_warning || record.meta.weight_guessed))) && !polish.weightFromNotes(record)) {
     add('weight_guess', 'The scale reading may be a guess or wrong. Enter the weight again, or save the actual package weight.', true);
   }
   var photos = cond.listingPhotoCount(record);
   if (photos < 5) add('photos', 'This listing has ' + photos + ' photo' + (photos === 1 ? '' : 's') + '. Add at least 5. The scale photo does not count.', true);
-  if (listing.price_is_fallback) add('price_placeholder', 'The price is a placeholder. Set the real price.', true);
+  if (listing.price_is_fallback && !listing.price_needs_kendall) add('price_placeholder', 'The price is a placeholder. Set the real price.', true);
   else if (!(num(listing.suggested_price) > 0)) add('price_zero', 'Set a price greater than 0.', true);
 
   // lot count
@@ -786,6 +803,15 @@ function attentionReasons(record, ctx) {
     if (!(lotReasonShown && /\blot\b/i.test(auditText))) add('audit', 'Price check: ' + auditText, false);
   }
   if (l2.sold_check) add('sold_check', String(l2.sold_check), false);
+  // A price Kendall typed is his answer. Until then: a price far below the model's estimate is held, and an item with no comps gets no guess.
+  var kendallPriced = !!(listing.price_override && num(listing.price_override.price) > 0);
+  if (!kendallPriced && listing.price_hold) add('price_hold', 'Price held: ' + String(listing.price_hold.text || 'the price is far below the model estimate. Kendall to check it.'), true);
+  if (!kendallPriced && listing.price_needs_kendall) add('price_kendall', 'Kendall to set price. ' + String(listing.price_needs_kendall.text || 'No sold comps were found, so no price is guessed.'), true);
+  polish.accessoryConflicts(record).forEach(function (t) { add('accessory_conflict', t + ' Fix the box or the notes.', false); });
+  var accCheck = listing.accessory_check;
+  if (accCheck && accCheck.status === 'mismatch' && !accCheck.confirmed && Array.isArray(accCheck.mismatches) && accCheck.mismatches.length) {
+    add('accessory_mismatch', 'Accessories do not match the first photo. ' + accCheck.mismatches.join(' ') + ' Fix the boxes, or save them as they are.', false);
+  }
   if (listing.is_lot && ls > 1 && num((listing.unit_median_price)) > 0 && num(listing.suggested_price) > 0 && num(listing.suggested_price) <= num(listing.unit_median_price)) {
     add('lot_price', 'The price is at or below one unit (' + money(listing.unit_median_price) + '), but this is a lot of ' + ls + '.', false);
   }
@@ -794,7 +820,7 @@ function attentionReasons(record, ctx) {
   if (String(listing.title || '').length > 80) add('title_len', 'The title is ' + String(listing.title).length + ' characters. eBay allows 80. Shorten it.', true);
   if (textHasShippingWords(listing.condition_box)) add('cond_ship_words', 'The condition text mentions a weight, box size or shipping. Take it out.', false);
   if (conditionTextDoubled(listing.condition_box)) add('cond_doubled', 'The condition text repeats itself.', false);
-  var lint = lintDescription(listing.description_html);
+  var lint = lintDescription(listing.description_html, { dropped: listing.dropped_sections });
   if (lint.length) {
     var onlyClosing = lint.length === 1 && /closing line/.test(lint[0]) && !/more than once|not last/.test(lint[0]);
     add('desc_lint', lint.join(' '), false, onlyClosing ? { kind: 'add_closing' } : null);
@@ -818,7 +844,7 @@ function attentionReasons(record, ctx) {
 
 // Reasons only Kendall can clear, because only Kendall sets prices. They do not stop Reese sending an item for
 // approval, and they do not stop Kendall approving it (he sees the reason on the card and decides).
-var PRICE_CODES = ['price_estimate', 'audit', 'sold_check', 'lot_price'];
+var PRICE_CODES = ['price_estimate', 'audit', 'sold_check', 'lot_price', 'price_hold', 'price_kendall'];
 function nonPriceReasons(reasons) { return reasons.filter(function (r) { return PRICE_CODES.indexOf(r.code) < 0; }); }
 function blockingReasons(reasons) { return (reasons || []).filter(function (r) { return r.blocking; }); }
 // Reasons nobody can wave through: a rule's pending text change has to be answered first.
@@ -944,6 +970,14 @@ function reviewRecord(record, ctx) {
       title_says: tl ? tl.n : null,
       count_mismatch: flag ? { note: flag.note, described: flag.described, weight: flag.weight, choices: flag.choices, text: flag.text } : null
     },
+    accessories: (function () {
+      if (!polish.accessoriesApply(record)) return { applies: false };
+      var st = polish.accessoryState(record) || {};
+      var chk = listing.accessory_check || null;
+      return { applies: true, confirmed: !!st.confirmed, power: st.power, cables: st.cables, other: st.other || '', from: st.from || {},
+        check: chk ? { status: chk.status, mismatches: chk.mismatches || [], confirmed: !!chk.confirmed } : null };
+    })(),
+    price_flag: listing.price_override && num(listing.price_override.price) > 0 ? null : (listing.price_hold ? { code: 'price_hold', text: listing.price_hold.text } : (listing.price_needs_kendall ? { code: 'price_kendall', text: listing.price_needs_kendall.text } : null)),
     status: status, status_label: STATUS_LABEL[status], stage: l2.stage || null,
     can_send_for_approval: !record.ebay_item_id && nonPriceReasons(reasons).length === 0 && l2.stage !== STAGES.RFK,
     can_approve: status === STATUS.ATTENTION && !record.ebay_item_id && l2.stage !== STAGES.APPROVED && blockingReasons(reasons).length === 0 && mustResolve(reasons).length === 0,
@@ -955,7 +989,7 @@ function reviewRecord(record, ctx) {
     sent_to_ebay: l2.sent ? { at: l2.sent.at, payload: l2.sent.payload } : null,
     price_changed_since_sent: !!(record.ebay_item_id && l2.sent && l2.sent.payload && round2(l2.sent.payload.price) !== round2(num(listing.suggested_price))),
     edit_history: (Array.isArray(listing.edit_history) ? listing.edit_history : []).slice(-30).concat(Array.isArray(l2.history) ? l2.history : []),
-    description_problems: lintDescription(listing.description_html),
+    description_problems: lintDescription(listing.description_html, { dropped: listing.dropped_sections }),
     pricing: listing.pricing_engine ? { source: listing.pricing_engine.source, source_label: listing.pricing_engine.source_label, confidence: listing.pricing_engine.confidence,
       comp_summary: listing.pricing_engine.comp_summary, own: listing.pricing_engine.own || null, active: listing.pricing_engine.active || null,
       product_research_url: listing.pricing_engine.product_research_url || '', at: listing.pricing_engine.at || '', errors: listing.pricing_engine.errors || [],
@@ -1303,9 +1337,65 @@ function clearError(dataDir, sku) {
   try { writeFileAtomic(errorsPath(dataDir), JSON.stringify(all, null, 2)); } catch (e) { /* ignore */ }
 }
 
+// ───────────────────────── tidy existing drafts ─────────────────────────
+
+/** Fields a person changed by hand (edit history): the tidy never rewrites those. */
+function editedByPerson(record, field) {
+  return ((record.listing && record.listing.edit_history) || []).some(function (h) { return h && h.field === field && h.by && h.by !== 'System'; });
+}
+/**
+ * The writer cleanup for a draft that already exists: title slashes and order, empty headings, a plain overview, accessory wording, and the price flags
+ * (held price, Kendall to set price) read from what is already saved (no lookup, no AI, no price change). Never a listed item, never a protected SKU,
+ * never a card that is already sent for approval or approved, never a title or description a person edited, never a price Kendall typed.
+ * Returns the list of what changed ([] = nothing to do), or null when the draft is not eligible.
+ */
+function flagKey(f) { return f ? String(f.text || '') : ''; }
+function tidyDraft(record, ctx) {
+  record = record || {};
+  var listing = record.listing;
+  if (!listing || record.ebay_item_id) return null;
+  if (ctx && typeof ctx.isProtected === 'function' && ctx.isProtected(record.sku)) return null;
+  var st = record.l2 && record.l2.stage;
+  if (st === STAGES.RFK || st === STAGES.APPROVED) return null;
+  if (listing.price_override && num(listing.price_override.price) > 0) return null;        // a price Kendall typed: the draft is his
+  var changes = [];
+  var before = { title: listing.title, desc: listing.description_html, hold: flagKey(listing.price_hold), kendall: flagKey(listing.price_needs_kendall) };
+  var textRec = { sku: record.sku, meta: record.meta, listing: JSON.parse(JSON.stringify({ title: listing.title, description_html: listing.description_html, item_specifics: listing.item_specifics, is_lot: listing.is_lot, lot_quantity: listing.lot_quantity, condition_box: listing.condition_box })),
+    ebay_category_name: record.ebay_category_name, visionData: record.visionData };
+  textRec.listing.description_html = editedByPerson(record, 'description_html') ? '' : listing.description_html;
+  if (textRec.listing.description_html || !editedByPerson(record, 'title')) {
+    var titleOk = !editedByPerson(record, 'title');
+    polish.polishRecord(textRec);
+    if (titleOk && textRec.listing.title !== listing.title) { listing.title = textRec.listing.title; changes.push('title'); }
+    if (textRec.listing.description_html && textRec.listing.description_html !== listing.description_html) { listing.description_html = textRec.listing.description_html; changes.push('description'); }
+    if (textRec.listing.dropped_sections) listing.dropped_sections = textRec.listing.dropped_sections; else delete listing.dropped_sections;
+  }
+  var kendallPriced = listing.price_override && num(listing.price_override.price) > 0;
+  var basis = String(listing.price_basis || '');
+  if (!kendallPriced && (listing.no_sold_data === true || basis === 'no_solds' || basis === 'sold_median' || basis === 'lot_comps' || basis === 'unit_x_lot' || basis === 'unit_x_lot_scaled')) {
+    var cid = cond.savedConditionId(record) || num(listing.condition_id) || 0;
+    pricingRules.setPriceFlags(record, { no_sold_data: listing.no_sold_data === true || basis === 'no_solds', suggested_price: num(listing.suggested_price), price_basis: basis, model_estimate: num(listing.model_estimate) },
+      { parts: cid === 7000 || !!listing.parts_repair, isLot: !!(listing.is_lot && num(listing.lot_quantity) > 1), priorEstimate: 0 });
+    if (flagKey(listing.price_hold) !== before.hold) changes.push('price hold');
+    if (flagKey(listing.price_needs_kendall) !== before.kendall) changes.push('price for Kendall');
+  }
+  if (changes.length) logEdit(record, 'tidy', changes.join(', '), '(tidied)', 'system');
+  return changes;
+}
+
 // ───────────────────────── edits (who may change what) ─────────────────────────
 
-var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics'];
+/** Takes out the "<label>: not included" / ticked-accessory lines the accessory boxes wrote, so a changed answer replaces them. */
+function stripAccessoryLines(html, prior) {
+  var h = String(html == null ? '' : html);
+  (prior || []).forEach(function (line) { h = h.replace(new RegExp('<li>\\s*' + String(line).replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&').replace(/&/g, '(?:&|&amp;)') + '\\s*</li>', 'gi'), ''); });
+  polish.ACC_KEYS.forEach(function (a) {
+    h = h.replace(new RegExp('<li>\\s*' + a.label.replace(/[\/]/g, '\\/') + '(?:: not included)?\\s*</li>', 'gi'), '');
+  });
+  return h;
+}
+
+var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics', 'accessories'];
 var ADMIN_ONLY_FIELDS = ['price', 'accept_pct', 'actual_package', 'clear_box', 'clear_actual_package'];
 
 function who(role) { return role === 'admin' ? 'Kendall' : role === 'system' ? 'System' : 'Reese'; }
@@ -1407,6 +1497,24 @@ function applyEdit(record, field, value, role, ctx) {
       listing.lot_count_choice = { count: n, note: cond.noteLotCount(record) || 0, described: cond.describedLotCount(record) || 0, weight: 0, at: new Date().toISOString(), by: who(role) };
       logEdit(record, 'lot_size', before, n, role); break;
     }
+    case 'accessories': {
+      // Included accessories: the two boxes (true = included) and the free text. Saved answers become the confirmed answers; the first-photo
+      // mismatch is answered by whoever saved them, and the wording lines in What's Included follow the boxes.
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, status: 400, error: 'Send the accessory boxes as power, cables and other.' };
+      if (!polish.accessoriesApply(record)) return { ok: false, status: 400, error: 'Accessory boxes are only for docks, scanners, speakers, laptops, printers and similar items.' };
+      var oldAcc = record.meta.accessories || null;
+      var other = String(value.other == null ? '' : value.other).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (other.length > 120) return { ok: false, status: 400, error: 'Other accessories is ' + other.length + ' characters. Keep it to 120.' };
+      var nextAcc = { confirmed: true, power: value.power === true || value.power === 'true', cables: value.cables === true || value.cables === 'true', other: other, by: who(role), at: new Date().toISOString() };
+      record.meta.accessories = nextAcc;
+      // lines this feature added before are taken out so the new answer is the only one in What's Included
+      listing.description_html = stripAccessoryLines(listing.description_html, listing.accessory_lines);
+      var addedLines = polish.applyAccessoryWording(record);
+      listing.accessory_check = { status: 'confirmed', confirmed: true, mismatches: [], by: who(role), at: nextAcc.at };
+      logEdit(record, 'accessories', oldAcc ? JSON.stringify({ power: !!oldAcc.power, cables: !!oldAcc.cables, other: oldAcc.other || '' }) : '', JSON.stringify({ power: nextAcc.power, cables: nextAcc.cables, other: nextAcc.other }), role);
+      if (addedLines.length) listing.accessory_lines = addedLines; else delete listing.accessory_lines;
+      break;
+    }
     case 'quantity': {
       var q = parseInt(value, 10);
       if (!(q >= 1 && q <= 9999)) return { ok: false, status: 400, error: 'Quantity must be a whole number, 1 or more.' };
@@ -1426,6 +1534,9 @@ function applyEdit(record, field, value, role, ctx) {
       listing.shipping_policy = band.name; listing.shipping_profile_id = band.id;
       listing.listed_weight = pw.polymailer ? pl.oz + pl.lbs * 16 : pl.lbs; listing.listed_weight_unit = pw.polymailer ? 'oz' : 'lbs';
       record.l2.scale_weight_by = who(role);
+      // a weight typed here is the answer: it replaces the notes weight and clears the misread flag ("Enter the weight again")
+      record.weight_source = 'manual'; record.meta.weight_source = 'manual'; record.scale_warning = false; record.meta.scale_warning = false; record.meta.weight_guessed = false;
+      record.no_scale_detected = false; record.meta.no_scale_detected = false;
       logEdit(record, 'scale_weight', from == null ? '' : weightText(from), weightText(raw), role);
       break;
     }
@@ -1881,6 +1992,46 @@ function handleRequest(req, res, ctx) {
     });
     return true;
   }
+  if (req.method === 'POST' && u === '/api/listings2/tidy') {
+    // Tidy the saved text of UNLISTED drafts (see tidyDraft). Local only: nothing on eBay changes and no price changes. The server counts the real list;
+    // nothing is rewritten without confirmed:true.
+    if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall can tidy drafts.' }); return true; }
+    readBody(req, function (err, body) {
+      if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
+      var plan = [];
+      readAll(dataDir).forEach(function (r) {
+        var copy = JSON.parse(JSON.stringify(r));
+        var ch = tidyDraft(copy, ctx);
+        if (ch && ch.length) plan.push({ sku: r.sku, changes: ch });
+      });
+      if (!plan.length) { send(res, 200, { success: true, tidied: 0, count: 0, note: 'Every unlisted draft is already tidy.' }); return; }
+      var header = 'This will tidy ' + plan.length + ' unlisted draft' + (plan.length === 1 ? '' : 's') + ' (text and price flags only)';
+      if (body.preview === true) { send(res, 200, { success: true, needs_confirm: true, count: plan.length, header: header, plan: plan }); return; }
+      if (body.confirmed !== true) { send(res, 409, { success: false, needs_confirm: true, count: plan.length, header: header, error: header + '. Confirm first. Nothing was changed.' }); return; }
+      var n = 0, skippedBusy = 0, at = 0;
+      // One draft at a time, each read-tidy-write inside the SAME per-SKU write queue the edit routes use (ctx.withLock), so an edit saved at the same
+      // moment is queued ahead or behind and never overwritten. A SKU whose eBay send is in flight (ctx.lock) is skipped.
+      function next() {
+        if (at >= plan.length) { send(res, 200, { success: true, tidied: n, count: plan.length, busy: skippedBusy }); return; }
+        var p = plan[at++];
+        var gate = new (require('events'))();
+        var work = function () {
+          var release = typeof ctx.lock === 'function' ? ctx.lock(p.sku) : function () {};
+          try {
+            if (!release) { skippedBusy++; return; }
+            var fresh = readRecord(dataDir, p.sku);                          // read inside the queue: the record as it is now
+            if (!fresh || fresh.ebay_item_id) return;                        // changed since the count: never touch a listed item
+            var ch = tidyDraft(fresh, ctx);
+            if (ch && ch.length) { writeRecord(dataDir, fresh); n++; }
+          } catch (e) { /* one bad draft never stops the rest */ }
+          finally { if (release) release(); gate.emit('finish'); setImmediate(next); }
+        };
+        if (typeof ctx.withLock === 'function') ctx.withLock(p.sku, gate, work); else work();
+      }
+      next();
+    });
+    return true;
+  }
   if (req.method === 'POST' && u === '/api/listings2/settings') {
     if (role !== 'admin') { send(res, 403, { success: false, error: 'Only Kendall can change Settings.' }); return true; }
     readBody(req, function (err, body) {
@@ -2148,6 +2299,7 @@ function handleRequest(req, res, ctx) {
 }
 
 module.exports = {
+  tidyDraft: tidyDraft,
   CLOSING_LINE: CLOSING_LINE, POLICY: POLICY, STOCK_BOXES: STOCK_BOXES, STATUS: STATUS, STAGES: STAGES, CONDITIONS: CONDITIONS,
   packedWeight: packedWeight, bandForPackedOz: bandForPackedOz, pickBox: pickBox, effectivePackage: effectivePackage, parseBox: parseBox,
   makeSiblingIndex: makeSiblingIndex, fillSpecificsFromFacts: fillSpecificsFromFacts, aspectList: aspectList, checkSpecifics: checkSpecifics,

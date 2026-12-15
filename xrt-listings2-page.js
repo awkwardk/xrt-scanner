@@ -617,27 +617,51 @@ var CLIENT = String(function () {
         save(f);
       };
     } else if (what === 'offered') {
+      var accTouched = false;
       var opts = [[1000, 'New'], [1500, 'New other / Open box'], [3000, 'Used'], [7000, 'For parts or not working']].map(function (o) { return '<option value="' + o[0] + '"' + (it.condition.id === o[0] && it.condition.chosen ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('');
       sheet('<h3>What\'s offered</h3><label for="cid">Condition</label><select id="cid">' + (it.condition.chosen ? '' : '<option value="" selected>Pick one</option>') + opts + '</select>'
         + '<label for="ct">Condition text</label><textarea id="ct">' + esc(it.condition.text) + '</textarea>'
         + '<label for="inc">Included (one per line)</label><textarea id="inc">' + esc(it.included.join('\n')) + '</textarea>'
         + '<label for="ninc">Not included (one per line)</label><textarea id="ninc">' + esc(it.not_included.join('\n')) + '</textarea>'
+        + accessoryBoxes(it)
         + '<label for="lot">Lot size</label><input id="lot" inputmode="numeric" value="' + it.lot.lot_size + '">'
         + '<label for="qty">Quantity</label><input id="qty" inputmode="numeric" value="' + it.lot.quantity + '">'
         + '<div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">Save</button></div>');
-      $('#ok').onclick = function () {
+      ['accp', 'accc', 'acco'].forEach(function (id) { var e = $('#' + id); if (e) { e.onchange = e.oninput = function () { accTouched = true; }; } });
+      // every changed field in this sheet; the boxes are included only when asked (touched, or the "Save these boxes" button)
+      var collect = function (withBoxes) {
         var f = {};
         if ($('#cid').value) f.condition_id = $('#cid').value;
         if ($('#ct').value !== it.condition.text) f.condition_box = $('#ct').value;
         if ($('#inc').value !== it.included.join('\n')) f.included = $('#inc').value;
         if ($('#ninc').value !== it.not_included.join('\n')) f.not_included = $('#ninc').value;
+        if ($('#accp') && withBoxes) f.accessories = { power: $('#accp').checked, cables: $('#accc').checked, other: $('#acco').value };
         if (String($('#lot').value) !== String(it.lot.lot_size)) f.lot_size = $('#lot').value;
         if (String($('#qty').value) !== String(it.lot.quantity)) f.quantity = $('#qty').value;
+        return f;
+      };
+      // "Save these boxes" saves the boxes AND whatever else was changed in this sheet, so nothing typed here is lost when the sheet closes
+      if ($('#accsave')) $('#accsave').onclick = function () { save(collect(true)); };
+      $('#ok').onclick = function () {
+        var f = collect(accTouched);
         if (!Object.keys(f).length) { closeSheet(); return; }
         save(f);
       };
     }
     var c = $('#cancel'); if (c) c.onclick = closeSheet;
+  }
+
+  // The two included-accessory boxes and the free text. Only for docks, scanners, speakers, laptops, printers and similar (the server decides).
+  function accessoryBoxes(it) {
+    var a = it.accessories;
+    if (!a || !a.applies) return '';
+    var warn = a.check && a.check.status === 'mismatch' && !a.check.confirmed ? '<div class="err">' + a.check.mismatches.map(esc).join(' ') + ' The first photo shows everything included.</div>' : '';
+    var note = a.confirmed ? '' : '<div class="small">Not confirmed yet. Saving here confirms both boxes: an unticked box is stated as not included.</div>';
+    return '<label>Included accessories (the first photo shows everything included)</label>' + warn + note
+      + '<label><input type="checkbox" id="accp"' + (a.power === true ? ' checked' : '') + '> Power supply/adapter included</label>'
+      + '<label><input type="checkbox" id="accc"' + (a.cables === true ? ' checked' : '') + '> Cables/wires included</label>'
+      + '<label for="acco">Other accessories</label><input id="acco" maxlength="120" value="' + esc(a.other || '') + '">'
+      + '<button type="button" id="accsave">Save these boxes</button><div class="small">Saving the other fields never confirms the boxes. Only this button, or changing a box, does.</div>';
   }
 
   function preview(sku) {
@@ -725,6 +749,7 @@ var CLIENT = String(function () {
       if (allOn2) state.selected = {}; else rdy2.forEach(function (it) { state.selected[it.sku] = true; });
       render(); return;
     }
+    if (t.id === 'tidydrafts') { $('#toolsbox').classList.remove('open'); tidyDrafts(); return; }
     if (t.id === 'hidelisted') { $('#toolsbox').classList.remove('open'); hideListed({ all_listed: true }); return; }
     var sku = t.dataset.sku;
     if (t.dataset.edit) { edit(sku, t.dataset.edit); return; }
@@ -852,6 +877,22 @@ var CLIENT = String(function () {
       });
     }).catch(function () { sheet('<h3>Take off this page</h3><div class="err">Could not reach the server. Nothing was hidden.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; });
   }
+  // Tidy unlisted drafts (text and price flags only, never a listed item). The server counts the real list first.
+  function tidyDrafts() {
+    var close = '<div class="btns"><button id="cancel">Close</button></div>';
+    var info = function (h) { sheet('<h3>Tidy drafts</h3>' + h + close); $('#cancel').onclick = closeSheet; };
+    api('POST', '/api/listings2/tidy', { preview: true }).then(function (d) {
+      if (d.success && !d.needs_confirm) { info('<div class="small">' + esc(d.note || 'Nothing to tidy.') + '</div>'); return; }
+      if (!d.needs_confirm) { info('<div class="err">' + esc(d.error || 'Could not do that.') + '</div>'); return; }
+      confirmSheet('Tidy drafts?', d.header + '. Nothing on eBay changes and no price is changed. Listed items and cards already sent for approval are left alone.', 'Tidy ' + d.count, function () {
+        api('POST', '/api/listings2/tidy', { confirmed: true }).then(function (r) {
+          if (!r.success) { info('<div class="err">' + esc(r.error || 'Could not tidy them.') + '</div>'); return; }
+          load();
+          if (r.tidied < r.count) setTimeout(function () { info('<div class="small">' + r.tidied + ' of ' + r.count + ' were tidied. The rest changed or were busy. Run Tidy drafts again.</div>'); }, 0);
+        }).catch(function () { info('<div class="err">The app did not get an answer. Reload the page to see what changed.</div>'); });
+      });
+    }).catch(function () { info('<div class="err">Could not reach the server. Nothing was changed.</div>'); });
+  }
   $('#hidebtn').onclick = function () {
     var skus = Object.keys(state.hideSel).filter(function (k) { return state.hideSel[k]; });
     if (skus.length) hideListed({ skus: skus });
@@ -879,7 +920,7 @@ function tools(role) {
   var links = L.map(function (l) { return '<a href="' + l[0] + '">' + l[1] + '</a>'; }).join('');
   // Kendall's switches come first, so they are never below the fold on a small window
   var admin = role === 'admin'
-    ? '<button id="livesw" type="button">Live sending to eBay: <span id="livestate"></span></button><button id="reesesw" type="button">Reese can list his own Ready items: <span id="reesestate"></span></button><button id="hidelisted" type="button">Hide all listed</button><button id="clearpage" type="button">Clear page</button><hr>'
+    ? '<button id="livesw" type="button">Live sending to eBay: <span id="livestate"></span></button><button id="reesesw" type="button">Reese can list his own Ready items: <span id="reesestate"></span></button><button id="hidelisted" type="button">Hide all listed</button><button id="clearpage" type="button">Clear page</button><button id="tidydrafts" type="button">Tidy drafts</button><hr>'
     : '';
   return admin + links;
 }
