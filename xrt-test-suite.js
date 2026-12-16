@@ -2545,14 +2545,18 @@ section('SELLER OPS — server timers do not crash');
   var crashed = null;
   var saved = false;
   var retryRevises = -1, raceFlag = null;
-  var offReads = false, offRevises = -1, offLogged = false, offCache = null, offDrafts = false, onRevises = -1;
+  var offReads = false, offRevises = -1, offLogged = false, offCache = null, offDrafts = false, onRevises = -1, weeklyPromo = null;
   var activeFile = path.join(dir, 'active-listings.json');
   try {
     var app = require('./server');
     // a price that changed since the last read (90 -> 100), so the auto-accept step has something to do
     fs.writeFileSync(activeFile, JSON.stringify({ at: 'x', items: [{ itemId: '1001', price: 90 }] }));
     var logged = []; var origLog = console.log; console.log = function(){ logged.push(Array.prototype.join.call(arguments, ' ')); };
+    // an old finished promoted report (more than 6 days old) with rows: the weekly step must refresh it without dropping them
+    var weeklySeed = { at: new Date(Date.now() - 10 * 86400000).toISOString(), reportAt: '2026-11-26T20:00:00.000Z', dateFrom: '2026-11-19T20:00:00.000Z', dateTo: '2026-11-26T20:00:00.000Z', pending: false, failed: false, numbersMissing: false, taskId: '', suggestions: [{ itemId: '77', title: 'Kept row', ad_fees: 2, attributed_sales: 20, text: 'Check the rate in Seller Hub.', apply: false }], note: '' };
+    fs.writeFileSync(path.join(dir, 'promoted-report.json'), JSON.stringify(weeklySeed));
     app.weeklySellerOps();            // switch is OFF by default: reads and drafts run, no revise
+    try { weeklyPromo = JSON.parse(fs.readFileSync(path.join(dir, 'promoted-report.json'), 'utf8')); } catch(e){}
     console.log = origLog;
     offReads = calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; });
     offRevises = revises.length;
@@ -2583,6 +2587,8 @@ section('SELLER OPS — server timers do not crash');
   test('weekly job and Settings save run against fake eBay', !crashed && saved && calls.some(function(p){ return p.indexOf('/ws/api.dll') >= 0; }) && fs.existsSync(path.join(dir, 'offer-run.json')));
   // changed on purpose (round 4d): the switch used to stop the whole weekly run; now it only stops the step that changes listings
   test('(round 4d) sync switch OFF: active listings are still read and refreshed, markdown drafts still built, ZERO revise calls, and it logs "skipped, switch off"', offReads && offRevises === 0 && offLogged && offCache && offCache.items && offCache.items[0].price === 100 && offDrafts);
+  test('the weekly promoted step keeps the old rows, report time and window, and writes the two-task fields', weeklyPromo && weeklyPromo.suggestions.length === 1 && weeklyPromo.suggestions[0].title === 'Kept row' && weeklyPromo.reportAt === '2026-11-26T20:00:00.000Z' && weeklyPromo.dateFrom === '2026-11-19T20:00:00.000Z' && weeklyPromo.dateTo === '2026-11-26T20:00:00.000Z' && weeklyPromo.tasks && weeklyPromo.tasks.CPS && weeklyPromo.tasks.CPC && weeklyPromo.note === 'eBay did not start a report.' && weeklyPromo.pending === false);
+  test('a weekly run that eBay refused does not move the saved time, so the next 6-hourly run tries again', weeklyPromo && Date.now() - Date.parse(weeklyPromo.at) > 9 * 86400000);
   test('(round 4d) the deferred-offer retry runs with the switch OFF', retryRevises > 0);
   test('(round 4d) a settings Save made while an auto-accept run is in flight is not undone by the run (switch and percent stay as saved)', raceFlag && raceFlag.auto_sync === false && raceFlag.best_offer_accept_pct === 66);
   test('(round 4d) sync switch ON: the auto-accept revise step runs', onRevises > 0);
@@ -3662,7 +3668,12 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   test('the photo page is sent immediately and the phone check uses the login', photoPage.indexOf('photoCheckPageHtml') > 0 && photoPage.indexOf('pullPhotoCheck') < 0 && photoPage.indexOf('planNamedPhotoRepair') < 0 && has("pathOnly === '/api/photo-check'") && !access.isPublicPath('GET', '/api/photo-check') && access.isPublicPath('GET', '/api/ops/photo-check'));
   var reportBody = ops.reportTaskBody(Date.parse('2026-12-03T12:00:00Z'));
   test('the report request asks for a gzipped TSV', reportBody.reportFormat === 'TSV_GZIP');
-  test('the report asks for CPS and CPC metrics and the listing title', reportBody.metricKeys.indexOf('ad_fees') >= 0 && reportBody.metricKeys.indexOf('sale_amount') >= 0 && reportBody.metricKeys.indexOf('cpc_ad_fees_listingsite_currency') >= 0 && reportBody.metricKeys.indexOf('cpc_sale_amount_listingsite_currency') >= 0 && reportBody.fundingModels.indexOf('COST_PER_SALE') >= 0 && reportBody.fundingModels.indexOf('COST_PER_CLICK') >= 0 && JSON.stringify(reportBody.dimensions).indexOf('listing_title') >= 0 && reportBody.metricKeys.indexOf('ad_rate') < 0);
+  // CHANGED ON PURPOSE (Dec 16): eBay refuses two funding models in one request (400 error 35124), so there are two
+  // single-model requests now. The old test asserted one request with both models and both metric sets.
+  var cpsBody = ops.reportTaskBody(Date.parse('2026-12-03T12:00:00Z'), 'CPS');
+  var cpcBody = ops.reportTaskBody(Date.parse('2026-12-03T12:00:00Z'), 'CPC');
+  test('each report asks for ONE funding model with only its own metrics and the listing title', cpsBody.fundingModels.length === 1 && cpsBody.fundingModels[0] === 'COST_PER_SALE' && cpcBody.fundingModels.length === 1 && cpcBody.fundingModels[0] === 'COST_PER_CLICK' && cpsBody.metricKeys.join(',') === 'impressions,clicks,ad_fees,sales,sale_amount,ctr,avg_cost_per_sale' && cpcBody.metricKeys.join(',') === 'cpc_impressions,cpc_clicks,cpc_ctr,cpc_attributed_sales,cpc_ad_fees_listingsite_currency,cpc_ad_fees_payout_currency,cpc_sale_amount_listingsite_currency,cpc_sale_amount_payout_currency' && !cpsBody.metricKeys.some(function(m){ return m.indexOf('cpc_') === 0; }) && !cpcBody.metricKeys.some(function(m){ return m.indexOf('cpc_') !== 0; }) && JSON.stringify(cpsBody.dimensions).indexOf('listing_title') >= 0 && JSON.stringify(cpsBody.dimensions).indexOf('campaign_id') >= 0 && cpsBody.marketplaceId === 'EBAY_US' && cpcBody.metricKeys.indexOf('ad_rate') < 0 && ops.reportTaskBody(Date.parse('2026-12-03T12:00:00Z')).fundingModels.length === 1);
+  test('the report ends a few minutes before now and covers 7 days', Date.parse('2026-12-03T12:00:00Z') - Date.parse(cpsBody.dateTo) === 5 * 60 * 1000 && Date.parse(cpsBody.dateTo) - Date.parse(cpsBody.dateFrom) === 7 * 86400000 && cpsBody.dateTo === cpcBody.dateTo && cpsBody.dateFrom === cpcBody.dateFrom);
   var cpcText = '"listing_id"\t"Listing Title"\t"cpc_ad_fees_listingsite_currency"\t"cpc_sale_amount_listingsite_currency"\n"2002"\t"Switch"\t"$266.59"\t"USD 10.00"\n';
   var cpcRows = ops.parseReportTsv(cpcText);
   test('CPC columns and dollar amounts are read', cpcRows.length === 1 && cpcRows[0].itemId === '2002' && cpcRows[0].title === 'Switch' && cpcRows[0].ad_fees === 266.59 && cpcRows[0].attributed_sales === 10 && cpcRows[0].ad_rate == null && cpcRows.headers.join(',').indexOf('cpc_ad_fees_listingsite_currency') >= 0);
@@ -3762,7 +3773,186 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   }
   test('promoted refresh logs the task, the headers, the row count, and errors', promoLogs.some(function(line){ return line.indexOf('[PROMOTED] refresh start') === 0; }) && promoLogs.some(function(line){ return line.indexOf('[PROMOTED] task NEW status SUCCESS') >= 0; }) && promoLogs.some(function(line){ return line.indexOf('[PROMOTED] rows 1 headers') >= 0 && line.indexOf('ad_fees') >= 0; }) && promoLogs.some(function(line){ return line.indexOf('[PROMOTED] error socket down') >= 0; }));
   var promoRoute = content.slice(content.indexOf("pathOnly === '/promoted'"), content.indexOf("pathOnly === '/api/promoted/refresh'") + 900);
-  test('the page and the button use the saved report task', promoRoute.indexOf('create: false') > 0 && promoRoute.indexOf('pullPromoted(client, savedPromo') > 0 && promoRoute.indexOf('pullPromoted(client, promo,') > 0 && promoRoute.indexOf('pullPromoted(client, null') < 0 && promoRoute.indexOf('eBay did not start a report.') > 0);
+  // CHANGED ON PURPOSE (Dec 16): the routes now go through runPromoted(), which calls pullPromoted() once for the page poll,
+  // the button and the 6-hourly job. The old test looked for pullPromoted(client, savedPromo / promo, ...) in the route text.
+  var promoRoute = content.slice(content.indexOf("pathOnly === '/promoted'"), content.indexOf("pathOnly === '/api/admin/set-return-policy'"));
+  var runFn = content.slice(content.indexOf('function runPromoted('), content.indexOf('var photoScan = null;'));
+  test('the page and the button use the saved report tasks', promoRoute.indexOf('runPromoted(client, false') > 0 && promoRoute.indexOf('runPromoted(client, true') > 0 && promoRoute.indexOf('promotedHasPending(savedPromo)') > 0 && promoRoute.indexOf('eBay did not start a report.') > 0 && runFn.indexOf('{ create: create }') > 0 && runFn.indexOf('ops.promotedHasPending(prev) ? prev : null') > 0 && runFn.indexOf('savePromotedReport(prev, result)') > 0 && runFn.indexOf('if(finished) return;') > 0 && runFn.indexOf('promotedRun = null') > 0);
+  // ---- Two reports, one per funding model (Dec 16). Fake eBay only; it refuses what the real Marketing API refuses. ----
+  var CPS_TSV = 'listing_id\tlisting_title\tcampaign_id\timpressions\tclicks\tad_fees\tsales\tsale_amount\n1001\tMonitor\tc1\t100\t5\t1.50\t1\t30.00\n1002\tMouse\tc1\t50\t2\t0.50\t1\t10.00\n';
+  var CPC_TSV = 'listing_id\tlisting_title\tcampaign_id\tcpc_impressions\tcpc_clicks\tcpc_attributed_sales\tcpc_ad_fees_listingsite_currency\tcpc_ad_fees_payout_currency\tcpc_sale_amount_listingsite_currency\tcpc_sale_amount_payout_currency\n1001\tMonitor\tc2\t200\t10\t1\t2.00\t2.00\t40.00\t40.00\n1003\tKeyboard\tc2\t80\t4\t0\t1.25\t1.25\t0.00\t0.00\n';
+  function ebayPromoFake(o){
+    o = o || {};
+    var fake = { seen: [], posts: [], n: 0 };
+    fake.rest = function(spec, cb){
+      fake.seen.push(spec.method + ' ' + spec.path);
+      var m;
+      if(spec.method === 'POST'){
+        var b = spec.body;
+        fake.posts.push(b);
+        var fm = b.fundingModels || [];
+        if(fm.length > 1){ cb(null, 400, { errors: [{ errorId: 35124, domain: 'API_MARKETING', category: 'REQUEST', message: 'Multiple funding models are not supported. Please use one of the following funding models: COST_PER_SALE' }] }, {}); return; }
+        if(Date.parse(b.dateTo) > (o.now || Date.now())){ cb(null, 400, { errors: [{ errorId: 35103, message: 'The date cannot be in future.' }] }, {}); return; }
+        var key = fm[0] === 'COST_PER_SALE' ? 'CPS' : 'CPC';
+        var wrong = (b.metricKeys || []).some(function(mk){ return key === 'CPS' ? mk.indexOf('cpc_') === 0 : mk.indexOf('cpc_') !== 0; });
+        if(wrong){ cb(null, 400, { errors: [{ errorId: 35122, message: 'The metric key is not supported for the funding model.' }] }, {}); return; }
+        if(o.refuse && o.refuse[key]){ var r = o.refuse[key]; cb(null, r.status, { errors: [{ errorId: r.errorId, domain: 'API_MARKETING', message: r.message }] }, {}); return; }
+        var id = key + '-' + (++fake.n);
+        cb(null, 202, {}, { location: 'https://api.ebay.com/sell/marketing/v1/ad_report_task/' + id });
+        return;
+      }
+      if((m = /ad_report_task\/([^/?]+)$/.exec(spec.path))){
+        var tid = decodeURIComponent(m[1]);
+        var k2 = tid.indexOf('CPC') === 0 ? 'CPC' : (tid.indexOf('CPS') === 0 ? 'CPS' : 'OLD');
+        var st = (o.status && (typeof o.status[k2] === 'function' ? o.status[k2]() : o.status[k2])) || (o.status && o.status[tid]) || 'SUCCESS';
+        if(o.taskHttp && o.taskHttp[k2]){ cb(null, o.taskHttp[k2], { errors: [{ errorId: 35001, message: 'Report task not found.' }] }, {}); return; }
+        cb(null, 200, { reportTaskId: tid, reportTaskStatus: st, reportHref: st === 'SUCCESS' ? 'https://api.ebay.com/sell/marketing/v1/ad_report/' + tid : undefined }, {});
+        return;
+      }
+      if((m = /\/ad_report\/([^/?]+)$/.exec(spec.path))){
+        var rk = m[1].indexOf('CPC') === 0 ? 'CPC' : 'CPS';
+        var tsv = (o.reports && o.reports[rk] != null) ? o.reports[rk] : (rk === 'CPS' ? CPS_TSV : CPC_TSV);
+        cb(null, 200, (o.gzip ? zlib.gzipSync(Buffer.from(tsv)) : tsv), {});
+        return;
+      }
+      cb(null, 200, {}, {});
+    };
+    return fake;
+  }
+  function captureLogs(fn){
+    var lines = [];
+    var orig = console.log;
+    console.log = function(){ lines.push(Array.prototype.slice.call(arguments).join(' ')); };
+    try { fn(); } finally { console.log = orig; }
+    return lines;
+  }
+  function pullSync(client, saved, opts){
+    var out = {};
+    ops.pullPromoted(client, saved, now, opts || {}, function(err, result){ out.err = err; out.result = result; });
+    return out;
+  }
+  function rowOf(result, id){ return (result.suggestions || []).filter(function(r){ return r.itemId === id; })[0]; }
+
+  var f1 = ebayPromoFake({ now: now });
+  var r1 = pullSync(f1, null);
+  test('Refresh against an eBay that refuses two funding models succeeds and creates two tasks', !r1.err && f1.posts.length === 2 && f1.posts.every(function(b){ return b.fundingModels.length === 1; }) && f1.posts[0].fundingModels[0] === 'COST_PER_SALE' && f1.posts[1].fundingModels[0] === 'COST_PER_CLICK' && r1.result.started === true && r1.result.tasks.CPS.taskId === 'CPS-1' && r1.result.tasks.CPC.taskId === 'CPC-2');
+  var m1001 = rowOf(r1.result, '1001'), m1002 = rowOf(r1.result, '1002'), m1003 = rowOf(r1.result, '1003');
+  test('both reports SUCCESS: rows merge by listing_id with CPS and CPC added together', r1.result.pending === false && r1.result.suggestions.length === 3 && m1001.ad_fees === 3.5 && m1001.attributed_sales === 70 && m1001.clicks === 15 && m1001.impressions === 300 && m1001.title === 'Monitor' && r1.result.apply === false);
+  test('a listing in only one report still appears, and the CPC fee is not counted twice (listing-site and payout currency are the same money)', m1002 && m1002.ad_fees === 0.5 && m1002.attributed_sales === 10 && m1003 && m1003.ad_fees === 1.25 && m1003.clicks === 4 && r1.result.note === '' && r1.result.dateFrom && r1.result.dateTo && Date.parse(r1.result.dateTo) < now);
+  test('the finished state keeps the task ids and no row data', r1.result.tasks.CPS.status === 'done' && r1.result.tasks.CPC.status === 'done' && !r1.result.tasks.CPS.rows && !r1.result.tasks.CPC.rows);
+  var gzFake = ebayPromoFake({ now: now, gzip: true });
+  var gzOut = pullSync(gzFake, null);
+  test('gzipped files for both reports are unpacked and merged', !gzOut.err && gzOut.result.suggestions.length === 3 && rowOf(gzOut.result, '1001').ad_fees === 3.5);
+  var dupRows = ops.mergeReportRows([ops.parseReportTsv('listing_id\tlisting_title\tcampaign_id\tad_fees\tsale_amount\n7\tLamp\ta\t1.00\t5\n7\tLamp\tb\t2.00\t5\n')]);
+  test('a listing in two campaigns of one report is one row', dupRows.length === 1 && dupRows[0].ad_fees === 3 && dupRows[0].attributed_sales === 10);
+
+  // one half still pending, then a later poll finishes it
+  var cpcState = 'PENDING';
+  var f2 = ebayPromoFake({ now: now, status: { CPC: function(){ return cpcState; } } });
+  var r2 = pullSync(f2, null);
+  var page2 = ops.promotedPageHtml(r2.result, 'staff', '');
+  test('one report still PENDING: the answer is pending and the page says eBay is still preparing it', r2.result.pending === true && r2.result.suggestions.length === 0 && r2.result.tasks.CPS.status === 'done' && r2.result.tasks.CPS.rows.length === 2 && r2.result.tasks.CPC.status === 'pending' && page2.indexOf('eBay is still preparing the report') > 0);
+  var savedPending = JSON.parse(JSON.stringify({ pending: true, taskId: r2.result.taskId, at: new Date(now).toISOString(), tasks: r2.result.tasks, suggestions: [] }));
+  test('the saved state keeps the finished half so the next poll does not ask for it again', savedPending.tasks.CPS.rows.length === 2 && savedPending.taskId === 'CPC-2' && ops.promotedHasPending(savedPending) === true);
+  var f2b = ebayPromoFake({ now: now, status: { CPC: function(){ return 'PENDING'; } } });
+  var r2b = pullSync(f2b, savedPending, { create: false });
+  test('a poll while it is still pending checks only the pending task and creates nothing', r2b.result.pending === true && f2b.seen.join('|') === 'GET /sell/marketing/v1/ad_report_task/CPC-2');
+  cpcState = 'SUCCESS';
+  var f2c = ebayPromoFake({ now: now + 60000, status: { CPC: function(){ return cpcState; } } });
+  var r2c = pullSync(f2c, savedPending, { create: false });
+  test('a later poll finishes it and merges both halves', r2c.result.pending === false && r2c.result.suggestions.length === 3 && rowOf(r2c.result, '1001').ad_fees === 3.5 && f2c.posts.length === 0 && f2c.seen.join('|').indexOf('POST') < 0);
+
+  // CPC refused: 403 / 35089
+  var refuse35089 = { CPC: { status: 403, errorId: 35089, message: 'You are currently not authorized to access the Promoted Listings Advanced program. Please contact support' } };
+  var f3 = ebayPromoFake({ now: now, refuse: refuse35089 });
+  var logs3 = captureLogs(function(){ f3.out = pullSync(f3, null); });
+  var r3 = f3.out;
+  var page3 = ops.promotedPageHtml(Object.assign({ reportAt: new Date(now).toISOString() }, r3.result), 'staff', '');
+  test('CPC refused with 403 / 35089: the CPS rows still show with a note about the missing CPC half', !r3.err && r3.result.started === true && r3.result.pending === false && r3.result.suggestions.length === 2 && !rowOf(r3.result, '1003') && r3.result.note.indexOf('Cost Per Click (CPC) half is missing') >= 0 && r3.result.note.indexOf('35089') >= 0 && r3.result.note.indexOf('not authorized') >= 0 && page3.indexOf('Cost Per Click (CPC) half is missing') > 0 && page3.indexOf('Monitor') > 0 && !r3.result.reconnect);
+  test('a refused create is logged with the HTTP status, error id and eBay message', logs3.some(function(l){ return l === '[PROMOTED] create CPC HTTP 403 error 35089 You are currently not authorized to access the Promoted Listings Advanced program. Please contact support'; }) && logs3.every(function(l){ return !/bearer|token=|authorization/i.test(l); }));
+  var f3b = ebayPromoFake({ now: now, refuse: { CPS: { status: 403, errorId: 35089, message: 'No access' } } });
+  var r3b = pullSync(f3b, null);
+  test('CPS refused: the CPC rows still show with a note about the missing CPS half', r3b.result.suggestions.length === 2 && !!rowOf(r3b.result, '1003') && r3b.result.note.indexOf('Cost Per Sale (CPS) half is missing') >= 0);
+
+  // both refused
+  var f4 = ebayPromoFake({ now: now, refuse: { CPS: { status: 400, errorId: 35124, message: 'Multiple funding models are not supported.' }, CPC: { status: 400, errorId: 35121, message: 'The fundingModel is invalid.' } } });
+  var logs4 = captureLogs(function(){ f4.out = pullSync(f4, null); });
+  var r4 = f4.out;
+  test('both refused: nothing started, the plain message carries eBay\'s reason, status and error id', !r4.err && r4.result.started === false && r4.result.pending === false && r4.result.suggestions.length === 0 && r4.result.note.indexOf('Multiple funding models are not supported.') >= 0 && r4.result.note.indexOf('HTTP 400, error 35124') >= 0 && r4.result.note.indexOf('error 35121') >= 0 && r4.result.note !== 'eBay did not start a report.');
+  test('both refused: each refusal is logged', logs4.some(function(l){ return l.indexOf('[PROMOTED] create CPS HTTP 400 error 35124 Multiple funding models') === 0; }) && logs4.some(function(l){ return l.indexOf('[PROMOTED] create CPC HTTP 400 error 35121 ') === 0; }));
+  var page4 = ops.promotedPageHtml({ note: r4.result.note, suggestions: [] }, 'staff', '');
+  test('the page shows the refusal in plain words', page4.indexOf('eBay refused the CPS report (HTTP 400, error 35124)') > 0);
+
+  // missing sell.marketing permission still asks for a reconnect, and the second create is never sent
+  var f5 = { seen: [], rest: function(spec, cb){ f5.seen.push(spec.method); cb(null, 403, { errors: [{ errorId: 1100, message: 'Insufficient permissions to fulfill the request.' }] }, {}); } };
+  var r5 = pullSync(f5, null);
+  test('a missing sell.marketing permission still means reconnect (one request only)', r5.result.reconnect === true && f5.seen.length === 1);
+
+  // stale tasks
+  var oldIso = new Date(now - 3 * 3600000).toISOString();
+  var freshIso = new Date(now - 30 * 60000).toISOString();
+  var staleSaved = { pending: true, taskId: 'CPS-OLD', at: oldIso, tasks: { CPS: { taskId: 'CPS-OLD', status: 'pending', created: oldIso }, CPC: { taskId: 'CPC-NEW', status: 'pending', created: freshIso } } };
+  var f6 = ebayPromoFake({ now: now, status: { CPS: 'PENDING', CPC: 'PENDING' } });
+  var r6 = pullSync(f6, staleSaved);
+  test('only the half older than two hours is replaced; the fresh half is kept', f6.posts.length === 1 && f6.posts[0].fundingModels[0] === 'COST_PER_SALE' && r6.result.tasks.CPC.taskId === 'CPC-NEW' && r6.result.tasks.CPS.taskId !== 'CPS-OLD' && r6.result.pending === true);
+  var f6b = ebayPromoFake({ now: now, status: { CPS: 'PENDING', CPC: 'PENDING' } });
+  var r6b = pullSync(f6b, staleSaved, { create: false });
+  test('the page poll never replaces a stale task but says so', f6b.posts.length === 0 && r6b.result.pending === true && r6b.result.note.indexOf('2 hours') > 0);
+  var failSaved = { pending: true, taskId: 'CPC-9', at: freshIso, tasks: { CPS: { taskId: 'CPS-9', status: 'done', created: freshIso, rows: ops.parseReportTsv(CPS_TSV).slice() }, CPC: { taskId: 'CPC-9', status: 'pending', created: freshIso } } };
+  var f7 = ebayPromoFake({ now: now, status: { CPC: 'FAILED' } });
+  var r7 = pullSync(f7, failSaved);
+  test('a FAILED half is asked for again on its own; the finished half is not asked for again', f7.posts.length === 1 && f7.posts[0].fundingModels[0] === 'COST_PER_CLICK' && f7.seen.filter(function(x){ return x.indexOf('/ad_report/CPS') >= 0 || x.indexOf('ad_report_task/CPS') >= 0; }).length === 0 && r7.result.tasks.CPC.taskId === 'CPC-1');
+  var f7b = ebayPromoFake({ now: now, status: { CPC: 'EXPIRED' } });
+  var r7b = pullSync(f7b, failSaved, { create: false });
+  test('an EXPIRED half on a page poll shows the other half with a note', r7b.result.pending === false && r7b.result.suggestions.length === 2 && r7b.result.note.indexOf('half is missing') >= 0 && r7b.result.note.indexOf('could not finish') >= 0 && f7b.posts.length === 0);
+  var f7c = ebayPromoFake({ now: now, status: { CPS: 'FAILED', CPC: 'FAILED' }, refuse: {} });
+  var f7cSaved = { pending: true, taskId: 'CPS-5', at: freshIso, tasks: { CPS: { taskId: 'CPS-5', status: 'pending', created: freshIso }, CPC: { taskId: 'CPC-5', status: 'pending', created: freshIso } } };
+  var r7c = pullSync(f7c, f7cSaved, { create: false });
+  test('both halves FAILED on a page poll: failed, with a plain note, no rows', r7c.result.failed === true && r7c.result.suggestions.length === 0 && r7c.result.note.indexOf('Tap Refresh') > 0);
+  var f7d = ebayPromoFake({ now: now, taskHttp: { CPS: 404 } , status: { CPC: 'PENDING' } });
+  var r7d = pullSync(f7d, f7cSaved, { create: false });
+  test('a report request eBay no longer knows (404) is a failed half, not a pending one', r7d.result.pending === true && r7d.result.note.indexOf('HTTP 404') > 0);
+
+  // old saved file with one task id
+  var legacy = { at: freshIso, pending: true, taskId: 'OLD', suggestions: [{ itemId: '5', title: 'Old row', ad_fees: 1, attributed_sales: 2, text: 'Check the rate in Seller Hub.', apply: false }] };
+  var legacyDone = { at: freshIso, reportAt: freshIso, pending: false, taskId: '', suggestions: legacy.suggestions };
+  var f8 = ebayPromoFake({ now: now, status: { OLD: 'PENDING' } });
+  var r8 = pullSync(f8, legacy);
+  test('an old saved file with a single taskId is polled and, when fresh, kept (no new tasks)', !r8.err && r8.result.pending === true && f8.posts.length === 0 && f8.seen.join('|') === 'GET /sell/marketing/v1/ad_report_task/OLD' && ops.promotedHasPending(legacy) === true);
+  var f8b = ebayPromoFake({ now: now, status: { OLD: 'PENDING' } });
+  var r8b = pullSync(f8b, Object.assign({}, legacy, { at: oldIso }));
+  test('an old single task older than two hours is replaced by the two new ones', f8b.posts.length === 2 && r8b.result.tasks.ALL === undefined && !!r8b.result.tasks.CPS && !!r8b.result.tasks.CPC);
+  var f8c = ebayPromoFake({ now: now });
+  var r8c = pullSync(f8c, legacy);
+  test('an old single task that finished is read like any other report', r8c.result.pending === false && f8c.posts.length === 0 && r8c.result.suggestions.length > 0);
+  var legacyPage = ops.promotedPageHtml(legacyDone, 'staff', '');
+  test('old saved files without tasks still load into the page', legacyPage.indexOf('Old row') > 0 && legacyPage.indexOf('Report from') > 0 && ops.promotedHasPending(legacyDone) === false && ops.promotedHasPending({}) === false && ops.promotedHasPending(null) === false);
+
+  // networking
+  var r9 = pullSync({ rest: function(spec, done){ done(new Error('socket down')); } }, null);
+  test('no connection at all is still an error', !!r9.err && r9.err.message === 'socket down');
+  var nothingYet = pullSync(ebayPromoFake({ now: now }), { pending: false, suggestions: [{ itemId: '1' }], note: 'x' }, { create: false });
+  test('a page poll with nothing pending asks eBay nothing', nothingYet.result.suggestions.length === 1 && nothingYet.result.started === false);
+  var noId = pullSync({ rest: function(spec, cb){ cb(null, 202, {}, {}); } }, null);
+  test('a 202 with no task id is still "eBay did not start a report."', noId.result.started === false && noId.result.note === 'eBay did not start a report.');
+  var dlFail = ebayPromoFake({ now: now });
+  var origRest = dlFail.rest;
+  dlFail.rest = function(spec, cb){ if(/\/ad_report\/CPC/.test(spec.path)){ cb(null, 500, { errors: [{ errorId: 1, message: 'boom' }] }, {}); return; } origRest(spec, cb); };
+  var dlOut = pullSync(dlFail, null);
+  test('a report file that cannot be downloaded yet stays pending instead of losing the task', dlOut.result.pending === true && dlOut.result.tasks.CPC.status === 'pending' && dlOut.result.tasks.CPS.status === 'done');
+  var emptyFile = pullSync(ebayPromoFake({ now: now, reports: { CPC: '' } }), null);
+  test('an empty report file is a failed half with a note, and the other half still shows', emptyFile.result.suggestions.length === 2 && emptyFile.result.note.indexOf('empty CPC report file') > 0);
+  var headerOnly = pullSync(ebayPromoFake({ now: now, reports: { CPC: 'listing_id\tcpc_clicks\n' } }), null);
+  test('a report with only a header row is a finished report with no rows', headerOnly.result.suggestions.length === 2 && headerOnly.result.note === '');
+  var blankNums = pullSync(ebayPromoFake({ now: now, reports: { CPS: 'listing_id\tlisting_title\tad_fees\tsale_amount\n1\tA\t0\t0\n', CPC: 'listing_id\tlisting_title\tcpc_ad_fees_listingsite_currency\n1\tA\t0\n' } }), null);
+  test('all-zero numbers still say they did not come through from eBay', blankNums.result.numbersMissing === true && blankNums.result.note === 'The numbers did not come through from eBay');
+  // the page keeps its three lines
+  var pageKeep = ops.promotedPageHtml(Object.assign({ reportAt: '2026-12-03T23:34:55.000Z' }, r1.result, { dateFrom: '2026-11-26T23:34:55.000Z', dateTo: '2026-12-03T23:34:55.000Z' }), 'staff', '');
+  test('the page still shows Report from, the 7-day window and the merged rows', pageKeep.indexOf('Report from Dec 3, 2026, 3:34 PM PT') > 0 && pageKeep.indexOf('Nov 26, 2026 through Dec 3, 2026 (7 days).') > 0 && pageKeep.indexOf('Ad fees $3.50') > 0);
+  var pageScripts = (pageKeep.match(/<script>([\s\S]*?)<\/script>/g) || []).map(function(x){ return x.replace(/<\/?script>/g, ''); });
+  var parseOk = pageScripts.length > 0;
+  pageScripts.forEach(function(src){ try { new Function(src); } catch(e){ parseOk = false; } });
+  test('the promoted page inline script parses', parseOk);
 })();
 
 section('REESE ENTERED SIZE AND WEIGHT');

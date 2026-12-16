@@ -166,3 +166,71 @@ test('Reese (allowed to list): a card Kendall approved with warnings is Ready fo
   await k2.ctx.request.post('/api/listings2/settings', { data: { reese_can_list: false } });
   await k2.ctx.close();
 });
+
+// ─────────────── Promoted report: one task per funding model (Dec 16) ───────────────
+const promoFile = function () { const f = path.join(DATA, 'promoted-report.json'); return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null; };
+const promoPosts = function () { return calls().filter(function (c) { return c.method === 'POST' && c.path === '/sell/marketing/v1/ad_report_task'; }).map(function (c) { return JSON.parse(c.body); }); };
+
+test('/promoted: loads clean with no report yet; Refresh makes two single-model tasks and shows the merged rows, the report time and the 7-day window', async ({ browser }) => {
+  try { fs.rmSync(path.join(DATA, 'promoted-report.json')); } catch (e) { /* none yet */ }
+  control({ promoted: {} });
+  const { ctx, page, errors, dialogs } = await open(browser, '1111', '/promoted');
+  await expect(page.locator('h1')).toHaveText('Promoted listings');
+  await expect(page.locator('li').first()).toHaveText('No report yet.');
+  const before = promoPosts().length;
+  await page.locator('#promoBtn').click();
+  await expect(page.locator('#promoWhen')).toBeVisible();                                   // page reloaded with the saved report
+  await expect(page.locator('#promoWhen')).toContainText('Report from ');
+  await expect(page.locator('#promoWindow')).toContainText('(7 days).');
+  await expect(page.locator('li', { hasText: 'Monitor' })).toContainText('Ad fees $3.50 · sales $70.00');
+  await expect(page.locator('li', { hasText: 'Mouse' })).toBeVisible();                     // only in the CPS report
+  await expect(page.locator('li', { hasText: 'Keyboard' })).toBeVisible();                  // only in the CPC report
+  await expect(page.locator('body')).not.toContainText('eBay did not start a report');
+  const posts = promoPosts().slice(before);
+  expect(posts.length).toBe(2);
+  posts.forEach(function (b) { expect(b.fundingModels.length).toBe(1); });
+  expect(errors()).toEqual([]); expect(dialogs).toEqual([]);
+  await ctx.close();
+});
+
+test('/promoted: one half still pending shows "still preparing"; the next page load finishes it', async ({ browser }) => {
+  control({ promoted: { status: { CPC: 'PENDING' } } });
+  const { ctx, page, errors } = await open(browser, '1111', '/promoted');
+  await page.locator('#promoBtn').click();
+  await expect(page.locator('body')).toContainText('eBay is still preparing the report');
+  expect(promoFile().pending).toBe(true);
+  control({ promoted: { status: { CPC: 'SUCCESS' } } });
+  await page.reload();
+  await expect(page.locator('body')).not.toContainText('still preparing');
+  await expect(page.locator('li', { hasText: 'Keyboard' })).toBeVisible();
+  expect(promoFile().pending).toBe(false);
+  expect(errors()).toEqual([]);
+  await ctx.close();
+});
+
+test('/promoted: CPC refused (403 / 35089) shows the CPS rows with a note; both refused shows eBay\'s reason next to the button and re-enables it', async ({ browser }) => {
+  control({ promoted: { refuse: { CPC: { status: 403, errorId: 35089, message: 'You are currently not authorized to access the Promoted Listings Advanced program. Please contact support' } } } });
+  const { ctx, page, errors, dialogs } = await open(browser, '1111', '/promoted');
+  await page.locator('#promoBtn').click();
+  await expect(page.locator('body')).toContainText('The Cost Per Click (CPC) half is missing.');
+  await expect(page.locator('li', { hasText: 'Monitor' })).toBeVisible();
+  await expect(page.locator('li', { hasText: 'Keyboard' })).toHaveCount(0);
+  control({ promoted: { refuse: { CPS: { status: 400, errorId: 35121, message: 'The fundingModel is invalid.' }, CPC: { status: 400, errorId: 35124, message: 'Multiple funding models are not supported.' } } } });
+  await page.locator('#promoBtn').click();
+  await expect(page.locator('#promoMsg')).toContainText('eBay refused the CPS report (HTTP 400, error 35121): The fundingModel is invalid.');
+  await expect(page.locator('#promoBtn')).toBeEnabled();
+  await expect(page.locator('li', { hasText: 'Monitor' })).toBeVisible();                   // the older rows stay
+  expect(errors()).toEqual([]); expect(dialogs).toEqual([]);
+  await ctx.close();
+});
+
+test('/promoted: the server cannot be reached -> a plain message, button back on, no console error from our code', async ({ browser }) => {
+  control({ promoted: {} });
+  const { ctx, page, dialogs } = await open(browser, '1111', '/promoted');
+  await page.route('**/api/promoted/refresh', function (route) { route.abort(); });
+  await page.locator('#promoBtn').click();
+  await expect(page.locator('#promoMsg')).toHaveText('Could not reach the server. Try again.');
+  await expect(page.locator('#promoBtn')).toBeEnabled();
+  expect(dialogs).toEqual([]);
+  await ctx.close();
+});

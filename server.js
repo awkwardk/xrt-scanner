@@ -2369,14 +2369,9 @@ function weeklySellerOps(){
     var promo = readJsonFile(PROMOTED_FILE, {});
     var staleReport = promo.pending || (Date.now() - Date.parse(promo.at || 0) > 6 * 86400000);
     if(!staleReport) return;
-    ops.pullPromoted(client, promo.pending ? promo : null, Date.now(), safeJob('[OFFER] weekly', function(e3, result){
+    // Same path as the page and the Refresh button: keeps both report tasks, the older rows and the report time.
+    runPromoted(client, true, safeJob('[OFFER] weekly', function(e3, result){
       if(e3 || !result) return;
-      try {
-        fs.writeFileSync(PROMOTED_FILE, JSON.stringify({
-          at: new Date().toISOString(), pending: !!result.pending, taskId: result.taskId || promo.taskId || '',
-          suggestions: result.suggestions || promo.suggestions || [], reconnect: !!result.reconnect
-        }, null, 2));
-      } catch(w){}
     }));
   }));
 }
@@ -4100,7 +4095,8 @@ function savePromotedReport(prev, result){
   var keptPrevious = !freshRows && !!(prev.suggestions && prev.suggestions.length);
   var window = ops.reportTaskBody(Date.now());
   var saved = {
-    at: sameTask ? prev.at : new Date().toISOString(),
+    // Kept when this is the same task, or when eBay started nothing (so the 6-hourly job tries again instead of waiting a week).
+    at: ((sameTask || result.started === false) && prev.at) ? prev.at : new Date().toISOString(),
     reportAt: freshRows ? new Date().toISOString() : (prev.reportAt || (keptPrevious ? (prev.at || '') : '')),
     dateFrom: result.dateFrom || prev.dateFrom || window.dateFrom,
     dateTo: result.dateTo || prev.dateTo || window.dateTo,
@@ -4109,11 +4105,50 @@ function savePromotedReport(prev, result){
     failed: !!result.failed,
     numbersMissing: result.numbersMissing != null ? !!result.numbersMissing : !!prev.numbersMissing,
     taskId: result.taskId || (result.pending ? (prev.taskId || '') : ''),
+    // One task per funding model (CPS, CPC). Old files have only taskId and no tasks.
+    tasks: result.tasks || (result.pending ? (prev.tasks || undefined) : undefined),
     suggestions: freshRows ? result.suggestions : ((result.suggestions && result.suggestions.length) ? result.suggestions : (prev.suggestions || [])),
     note: result.note || ''
   };
+  if(!saved.tasks) delete saved.tasks;
   try { fs.writeFileSync(PROMOTED_FILE, JSON.stringify(saved, null, 2)); } catch(w){}
   return saved;
+}
+// The page poll, the Refresh button and the 6-hourly job all come through here, so two of them never
+// create tasks at the same time. A caller that arrives while one is running gets that run's answer
+// (same mode) or waits for it to finish (different mode). It reads and writes promoted-report.json itself.
+var promotedRun = null;
+function runPromoted(client, create, cb){
+  if(promotedRun){
+    if(promotedRun.create === create){ promotedRun.waiters.push(cb); return; }
+    promotedRun.after.push(function(){ runPromoted(client, create, cb); });
+    return;
+  }
+  var run = { create: create, waiters: [cb], after: [] };
+  promotedRun = run;
+  var finished = false;
+  var timer = null;
+  function done(err, result, saved){
+    if(finished) return;
+    finished = true;
+    if(timer) clearTimeout(timer);
+    promotedRun = null;
+    run.waiters.forEach(function(w){ try { w(err, result, saved); } catch(e){ console.log('[PROMOTED] callback error ' + (e && e.message)); } });
+    run.after.forEach(function(fn){ try { fn(); } catch(e){} });
+  }
+  timer = setTimeout(function(){ done(new Error('eBay took too long to answer. Try again.')); }, 3 * 60 * 1000);
+  if(timer.unref) timer.unref();
+  var prev = readJsonFile(PROMOTED_FILE, {});
+  try {
+    ops.pullPromoted(client, create ? (ops.promotedHasPending(prev) ? prev : null) : prev, Date.now(), { create: create }, function(err, result){
+      if(finished) return;   // the run already timed out and was released: do not write over a newer run's file
+      if(err || !result){ done(err || new Error('No answer from eBay.')); return; }
+      if(result.reconnect){ done(null, result, prev); return; }
+      done(null, result, savePromotedReport(prev, result));
+    });
+  } catch(e){
+    done(e);
+  }
 }
 var photoScan = null;
 function newPhotoJobId(){
@@ -5015,12 +5050,12 @@ function handleSellerOps(req, res){
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(ops.promotedPageHtml(state || {}, req.xrtRole || '', promoNote || trafficNote));
     }
-    if(!savedPromo.pending || !savedPromo.taskId || savedPromo.failed){ sendPromo(savedPromo); return true; }
+    if(!ops.promotedHasPending(savedPromo)){ sendPromo(savedPromo); return true; }
     withSellerClient(function(err, client){
       if(err || !client){ sendPromo(savedPromo); return; }
-      ops.pullPromoted(client, savedPromo, Date.now(), { create: false }, function(e2, result){
-        if(e2 || !result){ sendPromo(savedPromo); return; }
-        sendPromo(savePromotedReport(savedPromo, result));
+      runPromoted(client, false, function(e2, result, saved){
+        if(e2 || !result || result.reconnect){ sendPromo(savedPromo); return; }
+        sendPromo(saved || savedPromo);
       });
     });
     return true;
@@ -5028,16 +5063,14 @@ function handleSellerOps(req, res){
   if(req.method === 'POST' && pathOnly === '/api/promoted/refresh'){
     withSellerClient(function(err, client){
       if(err){ sendJSON(res, 200, { success: false, error: err.message }); return; }
-      var promo = readJsonFile(PROMOTED_FILE, {});
-      ops.pullPromoted(client, promo, Date.now(), function(e2, result){
+      runPromoted(client, true, function(e2, result, saved){
         if(e2){ sendJSON(res, 200, { success: false, error: e2.message || 'Could not reach eBay.' }); return; }
         if(result && result.reconnect){ sendJSON(res, 200, { success: false, error: ops.reconnectPlain(tokenMeta(), 'promoted', '/promoted') }); return; }
         if(!result || result.started === false){
           sendJSON(res, 200, { success: false, error: (result && result.note) || 'eBay did not start a report.' });
           return;
         }
-        var saved = savePromotedReport(promo, result);
-        sendJSON(res, 200, { success: true, pending: !!saved.pending, note: saved.note || '' });
+        sendJSON(res, 200, { success: true, pending: !!(saved && saved.pending), note: (saved && saved.note) || '' });
       });
     });
     return true;
