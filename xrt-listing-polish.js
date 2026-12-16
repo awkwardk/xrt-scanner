@@ -551,7 +551,28 @@ var ART = '(?:(?:an?|the|its|their|our)\\s+)?';
 var ADJ = '(?:(?:custom|small|large|sturdy|solid|simple|flat|square|round|rotating)\\s+){0,2}';
 var MID = '(?:(?:swivel|mounting|photo|photography|rotating|revolving|round|circular|square|rectangular|flat|base)\\s+)*';
 // Things whose wooden base / stand / plinth is part of the item. When the title, the notes or the text itself names one, its base stays.
-var REAL_ITEM_RE = /\b(?:lamps?|lanterns?|clocks?|sculptures?|statues?|statuettes?|figurines?|trophy|trophies|speakers?|vases?|busts?|awards?|plaques?|candlesticks?|candelabras?|globes?|music\s+box(?:es)?|jewel(?:l)?ery\s+box(?:es)?)\b/i;
+var REAL_WORD = '(?:lamps?|lanterns?|clocks?|sculptures?|statues?|statuettes?|figurines?|trophy|trophies|speakers?|vases?|busts?|awards?|plaques?|candlesticks?|candelabras?|globes?|music\\s+box(?:es)?|jewel(?:l)?ery\\s+box(?:es)?)';
+var REAL_HEAD_RE = new RegExp('^' + REAL_WORD + '$', 'i');
+var TITLE_FILLER_RE = /^(?:pair|pairs|set|sets|lot|of|unit|units|new|used|working|tested|untested|vintage|antique|retro|classic|nice|great|rare|original|oem|genuine|and|or|\d+|pcs?|pack|only|parts|repair|as|is|read)$/i;
+// "Real item" = the lamp / clock / statue / speaker IS the thing: its head noun is that word. "Phone Stand Alarm Clock Holder" and "photo taken under lamp light" are not.
+function headWord(chunk) {
+  var words = str(chunk).split(/[\s\/]+/).map(function (w) { return w.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''); }).filter(Boolean);
+  while (words.length && TITLE_FILLER_RE.test(words[words.length - 1])) words.pop();
+  return words.length ? words[words.length - 1] : '';
+}
+function titleHeadReal(title) {
+  var t = str(title).split(/\s(?:with|w\/|for|from|featuring|includes?|including|-|–)\s|[,(]/i)[0];
+  var two = str(headWord(t.replace(/\s+(?:box|boxes)\s*$/i, ' box')));
+  return REAL_HEAD_RE.test(two) || /\b(?:music|jewel(?:l)?ery)\s+box(?:es)?\s*$/i.test(t.trim());
+}
+// the subject of one sentence, or any entry of a short list, is the real item ("The statue is mounted ...", "Each speaker is bolted ...", "lamp, wooden base")
+function unitSubjectReal(plain) {
+  var t = str(plain).replace(/^\s*(?:includes?|included|including|plus)\s*:?\s*/i, '');
+  var subj = t.split(/\b(?:is|are|was|were|has|have|had|holds?|sits?|rests?|stands?|features?|includes?|comes?|mounted|attached|bolted|screwed|fastened|secured|which|that|with|on)\b/i)[0].replace(/^\s*(?:the|this|that|these|those|each|both|all|every|our|its|an?)\s+/i, '');
+  if (subj.trim() && !/[,;]/.test(subj) && REAL_HEAD_RE.test(headWord(subj))) return true;
+  if (/\b(?:is|are|was|were|has|have|had|holds?|mounted|attached|bolted|screwed)\b/i.test(t)) return false;
+  return t.split(/\s*[,;]\s*|\s+and\s+/i).some(function (e) { return REAL_HEAD_RE.test(headWord(e)); });
+}
 var PHOTO_T = '(?:\\blazy[\\s-]?susans?\\b|\\b' + WOOD + '\\s+swivel(?:ing)?\\s+(?:base|stand|board|platform|plate|turntable)s?\\b|\\bswivel(?:ing)?\\s+(?:board|turntable)s?\\b|\\bphoto(?:graphy)?\\s+(?:stand|turntable|board|platform|base)s?\\b)';
 var MOUNT_V = '(?:mounted|attached|affixed|secured|fastened|bolted|screwed|clamped|installed|mounts?)';
 var PROP_V = '(?:mounted|attached|affixed|secured|fastened|bolted|screwed|clamped|installed|mounts?|sits?|sitting|sat|rests?|resting|placed|set|displayed|standing|seated|perched|positioned)';
@@ -566,14 +587,16 @@ var _modes = {};
 function modeRes(real) {
   var key = real ? 'real' : 'plain';
   if (_modes[key]) return _modes[key];
-  var noun = real ? '(?:board|turntable|plate|disc|disk)' : '(?:base|board|platform|turntable|plate|disc|disk)';
-  var bareN = real ? '(?:board)' : '(?:platform|board|base)';
-  var TARGET_W = ADJ + '\\b' + WOOD + '\\s+' + MID + noun + 's?\\b' + NOT_BASE_TAIL;
-  var BARE = ART + WOOD + '\\s+' + MID + bareN + 's?\\b' + NOT_BASE_TAIL;
-  var BARE_PLAIN = '\\b' + WOOD + '\\s+' + MID + bareN + 's?\\b' + NOT_BASE_TAIL;
+  var FOR_PHOTO = '(?=\\s+for\\s+(?:the\\s+|a\\s+)?(?:photos?|pictures?|photography|photographs?)\\b)';
+  // plain: a wooden base / board / platform ...; real item (lamp, statue ...): only a turntable / plate / disc, or a board "for the photo" - its own base, platform and a plain board stay
+  var TARGET_W = real ? '(?:' + ADJ + '\\b' + WOOD + '\\s+' + MID + '(?:turntable|plate|disc|disk)s?\\b' + NOT_BASE_TAIL + '|' + ADJ + '\\b' + WOOD + '\\s+' + MID + 'boards?' + FOR_PHOTO + ')'
+    : ADJ + '\\b' + WOOD + '\\s+' + MID + '(?:base|board|platform|turntable|plate|disc|disk)s?\\b' + NOT_BASE_TAIL;
+  var BARE_CORE = real ? WOOD + '\\s+' + MID + 'boards?' + FOR_PHOTO : WOOD + '\\s+' + MID + '(?:platform|board|base)s?\\b' + NOT_BASE_TAIL;
+  var BARE = ART + BARE_CORE;
+  var BARE_PLAIN = '\\b' + BARE_CORE;
   var o = {
     BARE: BARE, BARE_PLAIN: BARE_PLAIN, BARE_PLAIN_RE: rx(BARE_PLAIN, 'i'),
-    CLAUSE_BODY: LEAD + MOUNT_V + '\\s+' + PREP + '\\s+' + ART + '(?:' + TARGET_W + '|' + PHOTO_T + ')' + NOT_RELATIVE,
+    CLAUSE_BODY: LEAD + MOUNT_V + '\\s+' + PREP + '\\s+' + ART + '(?:' + TARGET_W + '|' + PHOTO_T + ')' + '(?:\\s+for\\s+(?:the\\s+|a\\s+)?(?:photos?|pictures?|photography|photographs?)\\b)?' + NOT_RELATIVE,
     CLAUSE_TT: LEAD + MOUNT_V + '\\s+' + PREP + '\\s+' + BARE_TT + NOT_RELATIVE,
     HW_ON: '(?:mounting\\s+)?(?:bolts?|nuts?|screws?|hardware)(?:\\s+(?:with|and)\\s+(?:\\w+\\s+)?(?:nuts?|washers?|bolts?|screws?))?\\s+(?:on|to|into|through)\\s+' + ART + TARGET_W,   // the stand's own hardware
     PHOTO_CLAUSE: '(?:' + LEAD + PROP_V + '\\s+' + PREP + '\\s+|\\b(?:with|and|includes?|including|plus|on)\\s+)?' + ART + PHOTO_T,
@@ -587,6 +610,7 @@ var TT_RE = rx('\\b' + MOUNT_V + '\\s+' + PREP + '\\s+' + BARE_TT, 'i');
 var ACC_WORD_RE = /\b(?:cords?|cables?|wires?|remotes?|adapters?|adaptors?|chargers?|manuals?|batter(?:y|ies)|power\s+supply|bolts?|nuts?|screws?|cases?|bags?|stylus|cartridge|feet)\b/i;
 var OTHER_VERB_RE = /\b(?:is|are|was|were|has|have|had|holds?|features?|includes?|contains?|comes?|works?|measures?|offers?|provides?|supports?|powers?|tested|shows?|displays?|runs?|turns?|connects?|fits?|stores?|accepts?|weighs?)\b/i;
 var VERB_START_RE = /^(?:has|have|had|holds?|features?|includes?|contains?|comes?|works?|measures?|offers?|provides?|supports?|powers?|is|are|was|were|runs?|fits?|stores?|accepts?|weighs?|shows?|displays?|connects?|turns?)\b/i;
+var PHOTO_WORDING_RE = /\bphoto(?:graphy|graphs?)?\s+(?:stand|prop|board|turntable|platform|base)\b|\bfor\s+(?:the\s+|our\s+)?(?:photos?|pictures?|photography|photographs?)\b|\b(?:just|only)\s+(?:a\s+|the\s+)?(?:prop|photo\s+prop)\b/i;
 var NEGATION_RE = /\b(?:no|not|without|isn'?t|aren'?t|doesn'?t|never|ignore|ignoring|excluding|except|excluded)\b|\bfor\s+(?:the\s+)?(?:photos?|pictures?)\b|\bphoto\s+(?:stand|prop|board|turntable)\b/i;
 
 // Do the notes say the base is sold? A negation only counts when it is in the same clause as the base ("wooden base not included", "no wooden base"):
@@ -598,6 +622,8 @@ function noteMentionsStand(notes) {
     '|\\blazy[\\s-]?susans?\\b|\\b(?:display|swivel)\\s+(?:base|board|platform|stand)s?\\b|\\b' + MOUNT_V + '\\s+' + PREP + '\\s+' + BARE_TT);
   var m;
   while ((m = re.exec(n))) {
+    var sent = (n.slice(0, m.index).split(/[.;!?\n]/).pop() || '') + m[0] + (n.slice(m.index + m[0].length).split(/[.;!?\n]/)[0] || '');
+    if (PHOTO_WORDING_RE.test(sent)) continue;          // "just the photo stand, wooden board": the sentence calls it a photo prop
     var before = n.slice(0, m.index), after = n.slice(m.index + m[0].length);
     var b = before.split(/[.;!?,\n]|\b(?:and|but|while)\b/i).pop();          // the clause the base sits in
     var a = after.split(/[.;!?,\n]|\b(?:and|but|while)\b/i)[0];
@@ -607,11 +633,14 @@ function noteMentionsStand(notes) {
 }
 function wordCount(t) { return (stripTags(t).match(/[A-Za-z0-9][A-Za-z0-9'\-]*/g) || []).length; }
 function cap(t) { return str(t).replace(/^(\s*(?:<[^>]+>\s*)*)([a-z])/, function (_, a, c) { return a + c.toUpperCase(); }); }
-function tidyAfterCut(t) {
+function tidyAfterCut(t, orig) {
   var out = str(t).replace(/\(\s*\)/g, ' ').replace(/\s+([,.;:!?)])/g, '$1').replace(/\(\s+/g, '(').replace(/([,;:])\s*([.!?])/g, '$2').replace(/,\s*,+/g, ',').replace(/,\s*(and|or)\s*,/gi, ' $1').replace(/\b(and|or)\s*,/gi, '$1').replace(/;\s*;/g, ';');
   for (var i = 0; i < 3; i++) {                         // a dangling word can sit behind a comma and the comma behind a word
     out = out.replace(/^[\s,;:\-–]+/, '').replace(/[\s,;:\-–]+$/, '')
-      .replace(/\s+(?:with|on|onto|and|or|but|plus|to|for|the|a|an|its|each|both|all|every|including|includes?|has|have|comes?)\s*$/i, '');
+      .replace(/\s+(?:with|on|onto|and|or|but|plus|to|for|the|a|an|its|each|both|all|every|including|includes?|has|have|comes?)\s*$/i, function (m) {
+        var w = m.trim().toLowerCase();
+        return orig != null && new RegExp('\\b' + w + '\\s*[.!?]?$', 'i').test(str(orig)) ? m : '';       // "powers on" / "turns on": a word the sentence already ended with stays
+      });
   }
   return out.replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim();
 }
@@ -648,7 +677,10 @@ function cutClause(body, clauseSrc, hw) {
   var general = rx('\\s*,?\\s*(?:(?:and|but|while)\\s+(?:it|they|this|that)\\s+)?(?:' + clauseSrc + ')' + hw, 'i');
   while (guard++ < 4) {
     if (paren.test(s)) { s = s.replace(paren, ' '); continue; }
-    if (wrapped.test(s)) { s = s.replace(wrapped, ' '); continue; }
+    if (wrapped.test(s)) {                                                            // "The holder, mounted on its wooden base, holds 12 vials" -> no commas; "Light scuffs, mounted on a board, tested" -> one comma
+      s = s.replace(wrapped, function (mm, off) { return VERB_START_RE.test(s.slice(off + mm.length).trim()) ? ' ' : ', '; });
+      continue;
+    }
     m = general.exec(s);
     if (!m) break;
     var P = s.slice(0, m.index), F = s.slice(m.index + m[0].length), F0 = F.replace(/^\s+/, '');
@@ -658,9 +690,15 @@ function cutClause(body, clauseSrc, hw) {
     var clauseAfter = F0.match(/^(?:[,;]\s*)(?:(?:and|but|while|so)\s+)?((?:it|they|this|that|the|these|those|its)\b[\s\S]*)$/i);
     var andVerb = F0.match(/^,?\s*(?:and\s+)([\s\S]+)$/i);
     var dash = F0.match(/^[-–—:]\s*([\s\S]+)$/);
-    if (!F0) res = (be && !Pverb) ? null : P;
+    var relative = /^\s*,?\s*(?:which|that)\b/i.test(m[0]);
+    var commaVerb = F0.match(/^,\s*([\s\S]+)$/);
+    var andClause = F0.match(/^,?\s*and\s+((?:it|they|this|that|the|these|those|its)\b[\s\S]*)$/i);
+    if (relative) res = P + (F0 ? ' ' + F0 : '');                                      // "The holder which is mounted on a wooden base holds 12 vials"
+    else if (!F0) res = (be && !Pverb) ? null : P;
     else if (clauseAfter && !Pverb) res = cap(clauseAfter[1]);                 // the subject was only "The holder": the second clause is the sentence
     else if (clauseAfter) res = P + (/^[,;]/.test(F0) ? F0.charAt(0) : ',') + ' ' + clauseAfter[1];
+    else if (andClause) res = Pverb ? P + ' and ' + andClause[1] : cap(andClause[1]);          // "... mounted on a wooden base and it has 12 slots" -> "It has 12 slots"
+    else if (commaVerb && VERB_START_RE.test(commaVerb[1])) res = P + ' ' + commaVerb[1];     // "Item mounted on a wooden board for the photo, includes power cord" -> "Item includes power cord"
     else if (andVerb && VERB_START_RE.test(andVerb[1])) res = P + ' ' + andVerb[1];       // "is mounted ... and has 12 slots" -> "has 12 slots"
     else if (part && be && (/^(?:,|and)/i.test(F0) || true) && /^[a-z]+ed\b/i.test(part[1])) res = P + ' ' + (be === 'sits' || be === 'sit' || be === 'sat' || be === 'rests' || be === 'rest' ? 'is' : be) + ' ' + part[1];
     else if (part && !be) res = P + ' ' + part[1];
@@ -672,7 +710,7 @@ function cutClause(body, clauseSrc, hw) {
     s = res;
     if (be && !OTHER_VERB_RE.test(s) && !/^[A-Z]/.test(s.trim())) { /* nothing */ }
   }
-  s = tidyAfterCut(s);
+  s = tidyAfterCut(s, body);
   return s;
 }
 /** One unit of copy (a sentence, a list entry or a specific value). Returns '' when the unit is only about the stand, else the unit without the stand. */
@@ -680,7 +718,7 @@ function cutStandFromUnit(unit, opts) {
   opts = opts || {};
   var u = str(unit);
   var plain = stripTags(u).trim().replace(/[.!?]+$/, '');
-  var M = modeRes(!!opts.real || REAL_ITEM_RE.test(plain));
+  var M = modeRes(!!opts.real || unitSubjectReal(plain));
   var hasTT = !opts.titleHasTurntable && TT_RE.test(u);
   if (!M.ANY_RE.test(u) && !hasTT) return u;
   // a whole entry that is only a bare wooden base: cut under an Included list, with an "Included:" label, or when it says platform / board; a plain "Wooden base" elsewhere stays
@@ -702,8 +740,8 @@ function cutStandFromUnit(unit, opts) {
   }
   var listCut = false;
   if (M.BARE_PLAIN_RE.test(cut)) { var lc = cutBareFromList(cut, M); listCut = lc !== cut; cut = lc; }
-  cut = tidyAfterCut(cut);
-  if (cut === tidyAfterCut(body)) return u;
+  cut = tidyAfterCut(cut, body);
+  if (cut === tidyAfterCut(body, body)) return u;
   if (/^[A-Z]/.test(body.replace(/^<[^>]*>/, '').trim())) cut = cap(cut);
   // a clause cut that leaves no verb ("The holder is mounted on a wooden base" -> "The holder"), or text that is broken, goes whole
   var ownVerb = !opts.entry && /\b(?:is|are|was|were|being|sits?|sitting|sat|rests?|resting|stands?|standing|mounts?)\b/i.test(body.replace(cut, '')) && cutDone;
@@ -743,13 +781,13 @@ function cutStandFromHtml(html, opts) {
 function cleanIncludesText(text, notes, context) {
   var t = str(text);
   if (!t || noteMentionsStand(notes)) return t;
-  var real = REAL_ITEM_RE.test(t + ' ' + str(context) + ' ' + str(notes));        // "lamp, wooden base": the base is the lamp's
+  var real = titleHeadReal(context) || unitSubjectReal(t);                     // "lamp, wooden base": the base is the lamp's
   if (!(modeRes(false).ANY_RE.test(t) || TT_RE.test(t))) return t;
   return t.split(/\s*[;,]\s*|\s+and\s+(?=(?:an?\s+)?(?:wood|swivel|lazy))/i).map(function (x) { return cutStandFromUnit(x, { entry: true, real: real }); }).filter(function (x) { return str(x).trim(); }).join(', ');
 }
 // only clear leak wording leaves a title: "... Mounted on Wooden Board", lazy Susan, photo stand. "Lamp With Wooden Base" and "Sculpture on Wooden Base" stay
 function stripStandFromTitle(title) {
-  var t = str(title), M = modeRes(REAL_ITEM_RE.test(t));
+  var t = str(title), M = modeRes(titleHeadReal(t));
   var out = t.replace(rx('\\s*(?:,|-|–)?\\s*' + M.CLAUSE_BODY), ' ').replace(rx('\\s*(?:,|-|–)?\\s*' + M.PHOTO_CLAUSE), ' ').replace(/\s{2,}/g, ' ').trim();
   return out || t;
 }
@@ -771,7 +809,7 @@ function stripPhotoStand(record, extraNotes) {
   // a title that names a wooden base / stand as part of the item keeps everything; one that only says "... Mounted on Wooden Board" is the leak
   if (titleNamesStand(l.title)) return changed;
   var vis = record.visionData || {}, idn = (m.identified_item && m.identified_item.item_name) || '';
-  var opts = { real: REAL_ITEM_RE.test([l.title, record.ebay_category_name, vis.item_name, idn, notes].join(' ')), titleHasTurntable: /\b(?:turntable|swivel)\b/i.test(str(l.title) + ' ' + str(record.ebay_category_name)), keepHardware: /\b(?:bolts?|nuts?|screws?|hardware)\b/i.test(notes) };
+  var opts = { real: titleHeadReal(l.title || vis.item_name || idn), titleHasTurntable: /\b(?:turntable|swivel)\b/i.test(str(l.title) + ' ' + str(record.ebay_category_name)), keepHardware: /\b(?:bolts?|nuts?|screws?|hardware)\b/i.test(notes) };
   ['description_html', 'condition_box'].forEach(function (k) {
     if (!l[k]) return;
     var next = cutStandFromHtml(l[k], opts);
