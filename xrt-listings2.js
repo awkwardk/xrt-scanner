@@ -1494,10 +1494,10 @@ function applyEdit(record, field, value, role, ctx) {
     }
     case 'test_level': {
       var lv = testLevel.normalizeLevel(value);
-      if (!lv) return { ok: false, status: 400, error: 'Pick a test level: Not tested, Power only, Main function works, or No power.' };
+      if (!lv) return { ok: false, status: 400, error: 'Pick a test level: Not tested, Power only, Main function works, No power, or Non-electrical.' };
       from = testLevel.levelOf(record);
       record.meta.test_level = lv;
-      record.meta.powerTest = lv === 'no_power' ? 'Fail' : (lv === 'not_tested' ? 'N/A' : 'Pass');
+      record.meta.powerTest = testLevel.legacyPowerTest(lv) || 'N/A'; // Non-electrical is never stored as Pass or Fail
       record.meta.parts_spoken = !!(lv === 'no_power' || String(record.meta.grade || '').toUpperCase() === 'D');
       delete record.meta.mismatch_reason;
       logEdit(record, 'test_level', testLevel.LEVEL_LABELS[from] || from, testLevel.LEVEL_LABELS[lv], role);

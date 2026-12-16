@@ -12,12 +12,13 @@
 // (with a warning) for NEW / LIKE_NEW / NEW_OTHER / NEW_WITH_DEFECTS and has a 1000 character
 // maximum. See docs/TEST_LEVEL_WORDING.md.
 
-var LEVELS = ['not_tested', 'power_only', 'main_works', 'no_power'];
+var LEVELS = ['not_tested', 'power_only', 'main_works', 'no_power', 'non_electrical'];
 var LEVEL_LABELS = {
   not_tested: 'Not tested',
   power_only: 'Power only',
   main_works: 'Main function works',
-  no_power: 'No power'
+  no_power: 'No power',
+  non_electrical: 'Non-electrical'
 };
 var COND_NAMES = { 1000: 'New', 1500: 'Open box', 3000: 'Used', 7000: 'As-is' };
 var CONDITION_MAX = 1000; // eBay conditionDescription maximum length
@@ -30,7 +31,8 @@ function normalizeLevel(v){
   if(LEVELS.indexOf(s) >= 0) return s;
   var map = { untested: 'not_tested', power: 'power_only', power_tested_only: 'power_only', powers_on: 'power_only',
     main: 'main_works', main_function: 'main_works', main_function_works: 'main_works', main_function_working: 'main_works',
-    nopower: 'no_power', does_not_power_on: 'no_power' };
+    nopower: 'no_power', does_not_power_on: 'no_power',
+    not_electrical: 'non_electrical', nonelectrical: 'non_electrical' };
   return map[s] || '';
 }
 
@@ -44,6 +46,7 @@ function legacyLevel(powerTest){
 // The old Pass/Fail field kept in step so older readers (parts_spoken, the old page) still work.
 function legacyPowerTest(level){
   if(level === 'no_power') return 'Fail';
+  // Non-electrical is neither Pass nor Fail: nothing was powered or tested.
   if(level === 'power_only' || level === 'main_works') return 'Pass';
   return '';
 }
@@ -71,6 +74,8 @@ var NO_POWER_RES = [
 ];
 // Only a whole-item "not working" counts. "Fast-forward does not work" is a flaw, not No power.
 var WHOLE_NOT_WORKING_RE = /^(?:(?:it|this|unit|item|the unit|the item|machine)\s+)?(?:is\s+)?(?:not\s+working|does\s*not\s+work|doesn't\s+work|broken|non[\s-]?working)$/;
+// Said about the item itself: it is not an electrical item. Checked before No power, so "not electrical, for parts only" is Non-electrical.
+var NON_ELECTRICAL_RE = /\bnon[\s-]?electrical\b|\bnot\s+electrical\b/;
 var NOT_TESTED_RE = /\b(?:untested|not\s+tested|haven't\s+tested|have\s+not\s+tested|didn't\s+test|did\s+not\s+test|no\s+testing|not\s+been\s+tested)\b/;
 var MAIN_WORKS_RE = /\b(?:main\s+function(?:s)?\s+(?:works?|working|tested|ok|good)|main\s+function\s+(?:is\s+)?(?:working|good)|fully\s+(?:working|functional|operational)|tested\s+(?:and\s+)?working|tested\s+(?:and\s+)?(?:confirmed\s+)?works?|works\s+(?:great|perfectly|well|fine))\b/;
 var POWER_ONLY_SPEECH_RES = [
@@ -82,10 +87,11 @@ var POWER_ONLY_SPEECH_RES = [
 ];
 
 // Returns { level, said }. said=false means nothing was said about testing: the level is Not tested,
-// never Pass. Order: No power wins, then Not tested, then Main function works, then Power only.
+// never Pass. Order: Non-electrical, then No power wins, then Not tested, then Main function works, then Power only.
 function levelFromSpeech(text){
   var t = norm(text).toLowerCase();
   if(!t) return { level: 'not_tested', said: false };
+  if(NON_ELECTRICAL_RE.test(t)) return { level: 'non_electrical', said: true };
   for(var i = 0; i < NO_POWER_RES.length; i++){
     if(NO_POWER_RES[i].test(t)) return { level: 'no_power', said: true };
   }
@@ -167,7 +173,7 @@ function condKey(id){
 function condName(id){ return COND_NAMES[condKey(id)] || ''; }
 
 // Mismatch = Reese had a reason. As-is + Main function works; Used + Not tested; Used + No power;
-// New or Open box + No power. Everything else is a normal pair.
+// New or Open box + No power. Everything else is a normal pair, including Non-electrical with any condition.
 function mismatchOf(conditionId, level){
   var id = condKey(conditionId);
   level = normalizeLevel(level);
@@ -262,7 +268,8 @@ var S = {
   OPEN_UNTESTED: 'Unused, not tested.',
   WEAR: 'Normal wear shown in photos.',
   PREOWNED_WEAR: 'Pre-owned with normal wear shown in photos.',
-  AS_IS_NO_RETURNS: 'Sold as-is, no returns.'
+  AS_IS_NO_RETURNS: 'Sold as-is, no returns.',
+  NON_ELECTRICAL: 'Non-electrical item, no testing needed. Condition as shown in photos.'
 };
 
 function mainLine(main, wear){
@@ -285,7 +292,11 @@ function conditionText(opts){
   var main = mainFunctionPhrase(notes, opts.hintText);
   var text = '';
   var asIsLine = false;
-  if(id === 7000){
+  if(level === 'non_electrical' && id){
+    // Same sentence for Used, Open box, New and As-is. Never untested, as-is or no power.
+    text = S.NON_ELECTRICAL;
+    asIsLine = id === 7000;
+  } else if(id === 7000){
     asIsLine = true;
     if(level === 'not_tested') text = S.ASIS_UNTESTED;
     else if(level === 'power_only') text = S.ASIS_POWER;

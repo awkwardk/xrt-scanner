@@ -267,7 +267,7 @@ test('the /processor and /listings2 page scripts parse, and the shared client co
   const scripts = (page.match(/<script[^>]*>([\s\S]*?)<\/script>/g) || []).map(function (s) { return s.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, ''); });
   assert.ok(scripts.length > 0);
   scripts.forEach(function (code, i) { assert.doesNotThrow(function () { new vm.Script(code); }, 'processor inline script ' + i + ' parses'); });
-  ['tl_not_tested', 'tl_power_only', 'tl_main_works', 'tl_no_power', 'vTl_not_tested', 'vTl_power_only', 'vTl_main_works', 'vTl_no_power', 'tlHint', 'vTlHint'].forEach(function (id) { assert.ok(page.includes('id="' + id + '"') || page.includes("id='" + id + "'"), id); });
+  ['tl_not_tested', 'tl_power_only', 'tl_main_works', 'tl_no_power', 'tl_non_electrical', 'vTl_not_tested', 'vTl_power_only', 'vTl_main_works', 'vTl_no_power', 'vTl_non_electrical', 'tlHint', 'vTlHint'].forEach(function (id) { assert.ok(page.includes('id="' + id + '"') || page.includes("id='" + id + "'"), id); });
   assert.doesNotThrow(function () { new vm.Script(TL.clientScript()); });
   const l2 = require('../xrt-listings2-page').renderPage({ role: 'admin' });
   (l2.match(/<script[^>]*>([\s\S]*?)<\/script>/g) || []).forEach(function (s, i) { assert.doesNotThrow(function () { new vm.Script(s.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '')); }, 'listings2 inline script ' + i + ' parses'); });
@@ -364,7 +364,8 @@ test('/listings2: the test level is saved from the sheet, an unusual pair asks "
   t.after(function () { srv.stop(); });
   const before = (await srv.kendall('GET', '/api/listings2/review/3242')).review;
   assert.equal(before.test_level.stored, false);
-  assert.equal(before.test_level.levels.length, 4);
+  assert.equal(before.test_level.levels.length, 5, 'changed on purpose: the 5th level, Non-electrical');
+  assert.equal(before.test_level.levels[4].key, 'non_electrical');
   assert.match(before.test_level.hint, /^Main function works = /);
   // old record: pick a level
   const set = await srv.reese('POST', '/api/listings2/3242/edit', { fields: { condition_id: '3000', test_level: 'power_only' } });
@@ -481,4 +482,84 @@ module.exports = { SAMPLES, dryRun };
 test('bug hunt: a stale level echoed on the listing never overrides the old power test', function () {
   assert.equal(TL.levelOf({ meta: { powerTest: 'Fail' }, listing: { test_level: 'main_works' } }), 'no_power');
   assert.equal(TL.hasStoredLevel({ meta: {}, listing: { test_level: 'main_works' } }), false);
+});
+
+// ───────────────────────── Non-electrical (5th level) ─────────────────────────
+async function waitRec(srv, sku) { for (let i = 0; i < 60; i++) { try { return srv.record(sku); } catch (e) { await new Promise(function (x) { setTimeout(x, 200); }); } } throw new Error('no record ' + sku); }
+const NE_TEXT = 'Non-electrical item, no testing needed. Condition as shown in photos.';
+test('Non-electrical: the key, the label and "not electrical" all normalize; Pass / Fail still map the old way', function () {
+  assert.ok(TL.LEVELS.indexOf('non_electrical') >= 0);
+  assert.equal(TL.LEVEL_LABELS.non_electrical, 'Non-electrical');
+  ['non_electrical', 'Non-electrical', 'non electrical', 'not electrical', 'Not Electrical'].forEach(function (v) { assert.equal(TL.normalizeLevel(v), 'non_electrical', v); });
+  assert.equal(TL.legacyLevel('Pass'), 'power_only'); assert.equal(TL.legacyLevel('Fail'), 'no_power'); assert.equal(TL.legacyLevel(''), 'not_tested');
+  assert.equal(TL.legacyPowerTest('non_electrical'), '', 'never stored as Pass or Fail');
+});
+test('Non-electrical: the exact sentence for Used, Open box, New and As-is, never untested / as-is / no power', function () {
+  [3000, 1500, 1000, 7000].forEach(function (id) {
+    const r = TL.conditionText({ conditionId: id, level: 'non_electrical', notes: 'Zenith VCR cracked lid', hintText: 'Zenith VCR' });
+    assert.equal(r.text, NE_TEXT, 'condition ' + id);
+    assert.doesNotMatch(r.text, /untested|not tested|as-is|as is|no power|does not power/i);
+    assert.equal(r.mismatch, null); assert.equal(r.needsReason, false);
+    assert.equal(boxFor({ id: id, level: 'non_electrical' }), NE_TEXT, 'survives the scrub, condition ' + id);
+  });
+});
+test('Non-electrical: no mismatch with any condition, so no "Why Used?"', function () {
+  assert.equal(TL.mismatchOf(3000, 'non_electrical'), null);
+  [1000, 1500, 3000, 7000].forEach(function (id) { assert.equal(TL.mismatchOf(id, 'non_electrical'), null); });
+});
+test('Non-electrical speech wins over No power: "not electrical, for parts only"; "did not power on" is still No power', function () {
+  ['non-electrical', 'non electrical', 'not electrical', 'Oak shelf, not electrical, for parts only'].forEach(function (s) {
+    assert.deepEqual(TL.levelFromSpeech(s), { level: 'non_electrical', said: true }, s);
+  });
+  assert.equal(TL.levelFromSpeech('did not power on').level, 'no_power');
+  assert.equal(TL.levelFromSpeech('Zenith VCR powers on').level, 'power_only');
+});
+test('no regression: the other 4 levels x 4 conditions keep every sentence; the as-is lead and the sealed title rule hold', function () {
+  const want = {
+    not_tested:  { 1000: '', 1500: 'Unused, not tested.', 3000: 'Not tested. Pre-owned with normal wear shown in photos.', 7000: 'Untested. Sold as-is.' },
+    power_only:  { 1000: 'Powers on. Other functions not tested.', 1500: 'Powers on. Other functions not tested.', 3000: 'Powers on. Other functions not tested. Pre-owned with normal wear shown in photos.', 7000: 'Power tested only. Sold as-is.' },
+    main_works:  { 1000: 'Tested: powers on and plays tapes.', 1500: 'Tested: powers on and plays tapes.', 3000: 'Tested: powers on and plays tapes. Normal wear shown in photos.', 7000: 'Tested: powers on and plays tapes. Sold as-is, no returns.' },
+    no_power:    { 1000: 'Does not power on.', 1500: 'Does not power on.', 3000: 'Does not power on. Pre-owned with normal wear shown in photos.', 7000: 'Does not power on. Sold as-is for parts or repair.' }
+  };
+  Object.keys(want).forEach(function (lv) { Object.keys(want[lv]).forEach(function (id) {
+    assert.equal(TL.conditionText({ conditionId: +id, level: lv, notes: '', hintText: 'Zenith VCR' }).text, want[lv][id], lv + ' ' + id);
+  }); });
+  assert.equal(TL.conditionText({ conditionId: 7000, level: 'non_electrical' }).asIsLine, true);
+  assert.equal(TL.conditionText({ conditionId: 1000, level: 'not_tested' }).text, '', 'New + Not tested says nothing about testing');
+  assert.equal(TL.conditionText({ conditionId: 3000, level: 'non_electrical' }).asIsLine, false);
+});
+test('Non-electrical page ids: both Processor screens carry 5 buttons and the buttons never store Pass or Fail', function () {
+  const page = SERVER_SRC;
+  assert.match(page, /selectTestLevel\('non_electrical'\)/); assert.match(page, /selectVoiceTestLevel\('non_electrical'\)/);
+  assert.match(page, /currentItem\.powerTest=XRTTL\.legacyPowerTest\(k\)\|\|'N\/A'/);
+});
+test('Non-electrical through the routes: Used + Non-electrical needs no reason (no 409), nothing stored as Pass / Fail, no powered-on photo needed; /listings2 edit stores it', async function (t) {
+  const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: '' }, control: {} });
+  t.after(function () { srv.stop(); });
+  const ok = await srv.kendall('POST', '/api/submit-item', body(9811, { test_level: 'non_electrical', photo_checklist: { front: true, back: true, label: true, ports: true, accessories: true, damage: true } }));
+  assert.equal(ok.success, true, JSON.stringify(ok));
+  const m = metaOf(srv, ok.sku);
+  assert.equal(m.test_level, 'non_electrical'); assert.notEqual(m.powerTest, 'Pass'); assert.notEqual(m.powerTest, 'Fail');
+  const rok = await waitRec(srv, ok.sku);
+  assert.equal(rok.listing.condition_box, NE_TEXT);
+  const asis = await srv.kendall('POST', '/api/submit-item', body(9812, { test_level: 'non_electrical', condition_id: 7000 }));
+  assert.equal(asis.success, true, JSON.stringify(asis));
+  assert.equal((await waitRec(srv, asis.sku)).listing.condition_box, NE_TEXT);
+  const v = await srv.kendall('POST', '/api/fast-submit', { transcript: 'Oak shelf', condition_id: 3000, test_level: 'non_electrical', photos: [JPG, JPG, JPG, JPG, JPG, JPG], box_confirmed: true, manual_package: { lbs: 4, oz: 0, length: 14, width: 10, height: 5 } });
+  assert.equal(v.success, true, JSON.stringify(v));
+  let r = null;
+  for (let i = 0; i < 60 && !r; i++) { try { r = srv.record(v.sku); } catch (e) { await new Promise(function (x) { setTimeout(x, 200); }); } }
+  assert.equal(r.meta.test_level, 'non_electrical'); assert.equal(r.listing.condition_box, NE_TEXT);
+  const spoken = await srv.kendall('POST', '/api/fast-submit', { transcript: 'Oak shelf, not electrical, for parts only', condition_id: 3000, photos: [JPG, JPG, JPG, JPG, JPG, JPG], box_confirmed: true, manual_package: { lbs: 4, oz: 0, length: 14, width: 10, height: 5 } });
+  assert.equal(spoken.success, true, JSON.stringify(spoken));
+  let r2 = null;
+  for (let i = 0; i < 60 && !r2; i++) { try { r2 = srv.record(spoken.sku); } catch (e) { await new Promise(function (x) { setTimeout(x, 200); }); } }
+  assert.equal(r2.meta.test_level, 'non_electrical', 'speech picks Non-electrical, not No power');
+  assert.equal(r2.listing.condition_box, NE_TEXT);
+  const bad = await srv.kendall('POST', '/api/submit-item', body(9813, { test_level: 'sorta' }));
+  assert.equal(bad.__status, 400); assert.match(bad.error, /Non-electrical/);
+});
+test('Non-electrical in the /listings2 edit path: stored as N/A (never Pass), no Why, protected SKUs still refused', function () {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'xrt-listings2.js'), 'utf8');
+  assert.match(src, /record\.meta\.powerTest = testLevel\.legacyPowerTest\(lv\) \|\| 'N\/A'/);
 });

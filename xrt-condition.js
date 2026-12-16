@@ -880,7 +880,7 @@ function scrubDoubtAndUpgrade(text, level, keepFixed){
   var parts = String(text == null ? '' : text).split(/(?<=[.!?])\s+/);
   var kept = parts.filter(function(p){
     if(!p.trim()) return false;
-    if(keepFixed && /^(?:Tested: powers on and |Powers on\. |Power tested only\.|Untested\.|Unused, not tested\.|Does not power on\.|Not tested\.)/.test(p.trim())) return true;
+    if(keepFixed && /^(?:Tested: powers on and |Powers on\. |Power tested only\.|Untested\.|Unused, not tested\.|Does not power on\.|Not tested\.|Non-electrical item, no testing needed\.)/.test(p.trim())) return true;
     if(testLevel.hasDoubtWords(p)) return false;
     if(level !== 'main_works' && testLevel.claimsUpgrade(p)) return false;
     return true;
