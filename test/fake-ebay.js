@@ -17,6 +17,9 @@ const CONTROL = process.env.FAKE_EBAY_CONTROL || '';
 let itemCounter = 0;
 let imageCounter = 0;
 let sent401 = false;
+let promoSeq = 0;
+const PROMO_CPS_TSV = 'listing_id\tlisting_title\tcampaign_id\timpressions\tclicks\tad_fees\tsales\tsale_amount\n1001\tMonitor\tc1\t100\t5\t1.50\t1\t30.00\n1002\tMouse\tc1\t50\t2\t0.50\t1\t10.00\n';
+const PROMO_CPC_TSV = 'listing_id\tlisting_title\tcampaign_id\tcpc_impressions\tcpc_clicks\tcpc_attributed_sales\tcpc_ad_fees_listingsite_currency\tcpc_ad_fees_payout_currency\tcpc_sale_amount_listingsite_currency\tcpc_sale_amount_payout_currency\n1001\tMonitor\tc2\t200\t10\t1\t2.00\t2.00\t40.00\t40.00\n1003\tKeyboard\tc2\t80\t4\t0\t1.25\t1.25\t0.00\t0.00\n';
 const LIVE = {};   // ItemID -> what the fake eBay currently has for that listing (AddItem creates it, ReviseFixedPriceItem changes it)
 
 function ctl() { try { return JSON.parse(fs.readFileSync(CONTROL, 'utf8')); } catch (e) { return {}; } }
@@ -90,6 +93,45 @@ function reply(opts, body) {
     if (method === 'POST') { imageCounter++; return { status: 201, headers: { location: 'https://apim.ebay.com/commerce/media/v1_beta/image/IMG' + imageCounter }, body: '' }; }
     const id = p.split('/').pop();
     return { status: 200, headers: {}, body: JSON.stringify({ imageUrl: 'https://i.ebayimg.com/images/g/' + id + '/s-l1600.jpg' }) };
+  }
+  if (p.indexOf('/sell/marketing/v1/ad_report_task') === 0 || p.indexOf('/sell/marketing/v1/ad_report/') === 0) {
+    // Promoted Listings report tasks, behaving like eBay's Marketing API v1 where it matters here:
+    //   POST with two fundingModels -> 400 error 35124; a future dateTo -> 400 error 35103; a metric of the other model -> 400 error 35122.
+    // control.promoted: { delay_ms: hold task calls this long, refuse: { CPS|CPC: { status, errorId, message } }, status: { CPS|CPC: 'PENDING'|'SUCCESS'|'FAILED'|'EXPIRED' },
+    //   reports: { CPS|CPC: '<tsv text>' }, gzip: bool, task_http: { CPS|CPC: 404 } }. Read on every call, so a test can flip PENDING to SUCCESS.
+    const pc = c.promoted || {};
+    const errBody = function (status, id, message) { return { status: status, headers: {}, body: JSON.stringify({ errors: [{ errorId: id, domain: 'API_MARKETING', category: 'REQUEST', message: message }] }) }; };
+    const kindOf = function (id) { return String(id).indexOf('CPC') === 0 ? 'CPC' : 'CPS'; };
+    if (method === 'POST' && p === '/sell/marketing/v1/ad_report_task') {
+      let b = {}; try { b = JSON.parse(text); } catch (e) { return errBody(400, 35120, 'Bad body'); }
+      const fm = b.fundingModels || [];
+      if (fm.length > 1) return errBody(400, 35124, 'Multiple funding models are not supported. Please use one of the following funding models: COST_PER_SALE');
+      if (Date.parse(b.dateTo) > Date.now()) return errBody(400, 35103, 'The date cannot be in future.');
+      const kind = fm[0] === 'COST_PER_CLICK' ? 'CPC' : 'CPS';
+      const wrong = (b.metricKeys || []).some(function (m) { return kind === 'CPS' ? m.indexOf('cpc_') === 0 : m.indexOf('cpc_') !== 0; });
+      if (wrong) return errBody(400, 35122, 'The metric key is not supported for the funding model.');
+      const rf = (pc.refuse || {})[kind];
+      if (rf) return errBody(rf.status, rf.errorId, rf.message);
+      promoSeq++;
+      const id = kind + '-' + promoSeq;
+      return { status: 202, headers: { location: 'https://api.ebay.com/sell/marketing/v1/ad_report_task/' + id }, body: '' };
+    }
+    const mt = /\/ad_report_task\/([^/?]+)$/.exec(p);
+    if (mt) {
+      const id = decodeURIComponent(mt[1]), kind = kindOf(id);
+      if ((pc.task_http || {})[kind]) return errBody(pc.task_http[kind], 35001, 'Report task not found.');
+      const st = (pc.status || {})[kind] || 'SUCCESS';
+      const o = { reportTaskId: id, reportTaskStatus: st };
+      if (st === 'SUCCESS') o.reportHref = 'https://api.ebay.com/sell/marketing/v1/ad_report/' + id;
+      return { status: 200, headers: {}, body: JSON.stringify(o) };
+    }
+    const mr = /\/ad_report\/([^/?]+)$/.exec(p);
+    if (mr) {
+      const kind = kindOf(decodeURIComponent(mr[1]));
+      const tsv = ((pc.reports || {})[kind]) != null ? pc.reports[kind] : (kind === 'CPS' ? PROMO_CPS_TSV : PROMO_CPC_TSV);
+      return { status: 200, headers: { 'content-type': 'application/octet-stream' }, body: pc.gzip ? require('zlib').gzipSync(Buffer.from(tsv)) : tsv };
+    }
+    return errBody(404, 35001, 'No such report call in the fake.');
   }
   if (p.indexOf('/sell/marketing/v1/item_price_markdown/') === 0) return { status: 200, headers: {}, body: '{}' };
   if (p.indexOf('/identity/v1/oauth2/token') === 0) return { status: 200, headers: {}, body: JSON.stringify({ access_token: 'fake-refreshed-token', expires_in: 7200 }) };
@@ -209,7 +251,9 @@ function fakeRequest(opts, cb, openrouter) {   // openrouter: true | 'external'
         req.emit('response', res);
         setImmediate(function () { if (r.body) res.emit('data', Buffer.from(r.body)); res.emit('end'); });
       };
-      if (delay && /\/ws\/api\.dll/.test(String(opts.path)) && /AddItem|Revise/.test(String((opts.headers && opts.headers['X-EBAY-API-CALL-NAME']) || ''))) setTimeout(go, delay); else go();
+      const promoDelay = Number((ctl().promoted || {}).delay_ms) || 0;
+      if (promoDelay && /\/ad_report_task/.test(String(opts.path))) setTimeout(go, promoDelay);
+      else if (delay && /\/ws\/api\.dll/.test(String(opts.path)) && /AddItem|Revise/.test(String((opts.headers && opts.headers['X-EBAY-API-CALL-NAME']) || ''))) setTimeout(go, delay); else go();
     });
     return req;
   };

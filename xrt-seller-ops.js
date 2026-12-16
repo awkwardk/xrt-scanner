@@ -466,28 +466,39 @@ function ordersSince(orders, since){
   return (orders || []).filter(function(row){ return Date.parse(row.soldAt || '') >= t; });
 }
 
-function reportTaskBody(now){
-  var end = new Date(now || Date.now());
+// eBay's Marketing API v1 createReportTask: "Multiple value support for the fundingModels array has been
+// deprecated" and a two-value array is refused with HTTP 400 error 35124. So one report is asked for per
+// funding model, each with only the metrics that belong to it. LISTING_PERFORMANCE_REPORT does not include
+// the ad rate. listing_title is an annotation on listing_id, not a metric.
+var PROMOTED_MODELS = [
+  { key: 'CPS', funding: 'COST_PER_SALE', label: 'Cost Per Sale (CPS)',
+    metrics: ['impressions', 'clicks', 'ad_fees', 'sales', 'sale_amount', 'ctr', 'avg_cost_per_sale'] },
+  { key: 'CPC', funding: 'COST_PER_CLICK', label: 'Cost Per Click (CPC)',
+    metrics: ['cpc_impressions', 'cpc_clicks', 'cpc_ctr', 'cpc_attributed_sales',
+      'cpc_ad_fees_listingsite_currency', 'cpc_ad_fees_payout_currency',
+      'cpc_sale_amount_listingsite_currency', 'cpc_sale_amount_payout_currency'] }
+];
+function promotedModel(key){
+  for(var i = 0; i < PROMOTED_MODELS.length; i++){ if(PROMOTED_MODELS[i].key === key) return PROMOTED_MODELS[i]; }
+  return PROMOTED_MODELS[0];
+}
+// dateTo is a few minutes before now so eBay can never see it as a future date (error 35103).
+var PROMOTED_END_LAG_MS = 5 * 60 * 1000;
+function reportTaskBody(now, modelKey){
+  var model = promotedModel(modelKey || 'CPS');
+  var end = new Date((now == null ? Date.now() : now) - PROMOTED_END_LAG_MS);
   var start = new Date(end.getTime() - 7 * 86400000);
-  // LISTING_PERFORMANCE_REPORT does not include the ad rate. CPS metrics are
-  // ad_fees and sale_amount. Priority (CPC) campaigns use the cpc_* columns.
-  // listing_title is an annotation on listing_id, not a metric.
   return {
     reportType: 'LISTING_PERFORMANCE_REPORT',
     marketplaceId: 'EBAY_US',
     dateFrom: start.toISOString(),
     dateTo: end.toISOString(),
-    fundingModels: ['COST_PER_SALE', 'COST_PER_CLICK'],
+    fundingModels: [model.funding],
     dimensions: [
       { dimensionKey: 'listing_id', annotationKeys: ['listing_title'] },
       { dimensionKey: 'campaign_id' }
     ],
-    metricKeys: [
-      'impressions', 'clicks', 'ad_fees', 'sales', 'sale_amount', 'ctr', 'avg_cost_per_sale',
-      'cpc_impressions', 'cpc_clicks', 'cpc_ctr', 'cpc_attributed_sales',
-      'cpc_ad_fees_listingsite_currency', 'cpc_ad_fees_payout_currency',
-      'cpc_sale_amount_listingsite_currency', 'cpc_sale_amount_payout_currency'
-    ],
+    metricKeys: model.metrics.slice(),
     reportFormat: 'TSV_GZIP'
   };
 }
@@ -542,6 +553,18 @@ function sumReportAmounts(row, names){
   });
   return any ? sum : null;
 }
+function firstReportAmount(row, names){
+  for(var i = 0; i < names.length; i++){
+    if(!row || row[names[i]] == null || row[names[i]] === '') continue;
+    var n = reportAmount(row[names[i]]);
+    if(n != null) return n;
+  }
+  return null;
+}
+function addReportAmounts(a, b){
+  if(a == null && b == null) return null;
+  return (a == null ? 0 : a) + (b == null ? 0 : b);
+}
 function parseReportTsv(text){
   var lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(function(line){ return line.trim(); });
   var rows = [];
@@ -563,8 +586,10 @@ function parseReportTsv(text){
     var parsed = {
       itemId: pick(row, ['listing_id', 'item_id', 'listingid']),
       title: pick(row, ['listing_title', 'title', 'campaign_name']),
-      ad_fees: sumReportAmounts(row, ['cpc_ad_fees_listingsite_currency', 'cpc_ad_fees_payout_currency', 'ad_fees', 'ad_fee', 'spend']),
-      attributed_sales: sumReportAmounts(row, ['cpc_sale_amount_listingsite_currency', 'cpc_sale_amount_payout_currency', 'sale_amount', 'attributed_sales']),
+      // The listing-site and payout-currency columns are the same money in two currencies, so only the first one
+      // present is counted (adding both double counts). A CPS column and a CPC column are different money: added.
+      ad_fees: addReportAmounts(firstReportAmount(row, ['cpc_ad_fees_listingsite_currency', 'cpc_ad_fees_payout_currency']), firstReportAmount(row, ['ad_fees', 'ad_fee', 'spend'])),
+      attributed_sales: addReportAmounts(firstReportAmount(row, ['cpc_sale_amount_listingsite_currency', 'cpc_sale_amount_payout_currency']), firstReportAmount(row, ['sale_amount', 'attributed_sales'])),
       clicks: sumReportAmounts(row, ['cpc_clicks', 'clicks']),
       impressions: sumReportAmounts(row, ['cpc_impressions', 'impressions']),
       ad_rate: rate
@@ -1159,89 +1184,278 @@ function pullPayoutWeek(client, anchor, environment, cb){
   });
 }
 
+// ---- Promoted report: one task per funding model (CPS and CPC) --------------------------------------
+var PROMOTED_STALE_MS = 2 * 60 * 60 * 1000;
+function promotedTaskStale(task, saved, now){
+  var at = Date.parse((task && task.created) || (saved && saved.at) || '');
+  if(isNaN(at)) return true;
+  var age = (now == null ? Date.now() : now) - at;
+  return age < 0 || age > PROMOTED_STALE_MS;
+}
+// True when the saved file has a report request that still needs checking (old one-task files too).
+function promotedHasPending(saved){
+  if(!saved || !saved.pending || saved.failed) return false;
+  if(saved.tasks && typeof saved.tasks === 'object'){
+    return Object.keys(saved.tasks).some(function(k){ var t = saved.tasks[k]; return !!(t && t.status === 'pending' && t.taskId); });
+  }
+  return !!saved.taskId;
+}
+function ebayErrorInfo(status, json){
+  var first = json && typeof json === 'object' && json.errors && json.errors[0];
+  var message = first ? (first.message || first.longMessage || '') : (typeof json === 'string' ? json : '');
+  return {
+    status: status,
+    errorId: first && first.errorId != null ? String(first.errorId) : '',
+    message: String(message || '').replace(/\s+/g, ' ').trim().slice(0, 240)
+  };
+}
+// 35089 means "not authorized for Promoted Listings Advanced". It is a 403 but not a missing sell.marketing scope.
+function promotedProgramRefusal(info){
+  return !!info && info.errorId === '35089';
+}
+function promotedRefusalText(label, info){
+  var bits = 'HTTP ' + info.status + (info.errorId ? ', error ' + info.errorId : '');
+  return 'eBay refused the ' + label + ' report (' + bits + ')' + (info.message ? ': ' + info.message : '.');
+}
+function promotedPublicTasks(tasks, keepRows){
+  var out = {};
+  Object.keys(tasks).forEach(function(k){
+    var t = tasks[k];
+    var c = { taskId: t.taskId || '', status: t.status, created: t.created || '', dateFrom: t.dateFrom || '', dateTo: t.dateTo || '', note: t.note || '' };
+    if(keepRows && t.status === 'done') c.rows = t.rows || [];
+    out[k] = c;
+  });
+  return out;
+}
+function mergeReportRows(sets){
+  var map = {};
+  var order = [];
+  function add(a, b){ return addReportAmounts(amountOrNull(a), amountOrNull(b)); }
+  (sets || []).forEach(function(rows){
+    (rows || []).forEach(function(row){
+      if(!row || (!row.itemId && !row.title)) return;
+      var key = row.itemId ? ('id:' + row.itemId) : ('title:' + row.title);
+      var m = map[key];
+      if(!m){
+        m = map[key] = { itemId: row.itemId || '', title: row.title || '', ad_fees: null, attributed_sales: null, clicks: null, impressions: null, ad_rate: null };
+        order.push(key);
+      }
+      if(!m.title && row.title) m.title = row.title;
+      m.ad_fees = add(m.ad_fees, row.ad_fees);
+      m.attributed_sales = add(m.attributed_sales, row.attributed_sales);
+      m.clicks = add(m.clicks, row.clicks);
+      m.impressions = add(m.impressions, row.impressions);
+      if(m.ad_rate == null && row.ad_rate != null) m.ad_rate = row.ad_rate;
+    });
+  });
+  return order.map(function(k){ return map[k]; });
+}
+
 function pullPromoted(client, saved, now, opts, cb){
   if(typeof opts === 'function'){ cb = opts; opts = {}; }
   opts = opts || {};
+  now = now == null ? Date.now() : now;
+  var canCreate = opts.create !== false;
+  var answered = false;
+  function finish(err, result){
+    if(answered) return;
+    answered = true;
+    cb(err, result);
+  }
   var startedLog = false;
   function markStart(){
     if(startedLog) return;
     startedLog = true;
     promotedLog('refresh start');
   }
-  function download(href, taskId){
+  var tasks = {};
+  var lastErr = null;
+  var progress = false;
+  if(saved && saved.pending && !saved.failed){
+    if(saved.tasks && typeof saved.tasks === 'object'){
+      Object.keys(saved.tasks).forEach(function(k){
+        var t = saved.tasks[k];
+        if(t && typeof t === 'object') tasks[k] = JSON.parse(JSON.stringify(t));
+      });
+    } else if(saved.taskId){
+      // Saved before the two-report change: one task that asked for both funding models.
+      tasks.ALL = { taskId: saved.taskId, status: 'pending', created: saved.at || '' };
+    }
+  }
+  function labelOf(key){ return key === 'ALL' ? 'promoted' : promotedModel(key).key; }
+  function reconnectResult(){ return { reconnect: true, suggestions: [], pending: false, started: false }; }
+  function transient(status){ return status === 429 || status >= 500; }
+
+  function download(key, href, next){
+    var t = tasks[key];
     var path = href;
     try {
       if(/^https?:\/\//i.test(href)){
         var u = new URL(href);
-        if(!/ebay\.com$/i.test(u.hostname) && !/\.ebay\.com$/i.test(u.hostname)){ promotedLog('error unexpected report link'); cb(new Error('Unexpected report link')); return; }
+        if(!/ebay\.com$/i.test(u.hostname) && !/\.ebay\.com$/i.test(u.hostname)){
+          promotedLog('error unexpected report link');
+          t.status = 'failed'; t.note = 'eBay gave an unexpected link for the ' + labelOf(key) + ' report.'; progress = true;
+          next(false); return;
+        }
         path = u.pathname + u.search;
       }
-    } catch(e){ cb(e); return; }
-    client.rest({ host: 'api.ebay.com', method: 'GET', path: path, raw: true }, function(err, status, body){
-      if(err){ promotedLog('error ' + (err.message || err)); cb(err); return; }
-      var text = decodeReportBody(body);
+    } catch(e){
+      t.status = 'failed'; t.note = 'eBay gave an unreadable link for the ' + labelOf(key) + ' report.'; progress = true;
+      next(false); return;
+    }
+    client.rest({ host: 'api.ebay.com', method: 'GET', path: path, raw: true, headers: { 'Accept': 'text/tab-separated-values, application/octet-stream, */*' } }, function(err, status, body){
+      if(err){ promotedLog('error ' + (err.message || err)); lastErr = err; next(false); return; }
+      if(status >= 400){
+        var info = ebayErrorInfo(status, body);
+        promotedLog('download ' + labelOf(key) + ' HTTP ' + status + ' error ' + (info.errorId || 'none') + ' ' + info.message);
+        if(transient(status)){ next(false); return; }
+        t.status = 'failed'; t.note = promotedRefusalText(labelOf(key), info); progress = true;
+        next(false); return;
+      }
+      var text = decodeReportBody(body && typeof body === 'object' && !Buffer.isBuffer(body) ? '' : body);
+      if(!String(text).trim()){
+        promotedLog('error empty report file for ' + labelOf(key));
+        t.status = 'failed'; t.note = 'eBay sent an empty ' + labelOf(key) + ' report file.'; progress = true;
+        next(false); return;
+      }
       var parsed = parseReportTsv(text);
-      var suggestions = suggestAdChanges(parsed);
-      var missing = suggestions.length > 0 && suggestions.every(function(row){ return row.text === PROMOTED_NUMBERS_MISSING; });
       promotedLog('rows ' + parsed.length + ' headers ' + (parsed.headers || []).join(','));
-      cb(null, {
-        pending: false, failed: false, started: true, taskId: taskId, suggestions: suggestions, apply: false,
-        numbersMissing: missing, note: missing ? PROMOTED_NUMBERS_MISSING : ''
-      });
+      t.rows = parsed.slice();
+      t.status = 'done'; t.note = ''; progress = true;
+      next(false);
     });
   }
-  function readTask(taskId){
+  // next(true) means the sell.marketing permission is missing: stop and ask for a reconnect.
+  function pollTask(key, next){
     markStart();
-    client.rest({ host: 'api.ebay.com', method: 'GET', path: '/sell/marketing/v1/ad_report_task/' + encodeURIComponent(taskId) }, function(err, status, json){
-      if(err){ promotedLog('error ' + (err.message || err)); cb(err); return; }
-      if(needsReconnect(status, json)){ cb(null, { reconnect: true, suggestions: [], pending: false, started: false }); return; }
+    var t = tasks[key];
+    client.rest({ host: 'api.ebay.com', method: 'GET', path: '/sell/marketing/v1/ad_report_task/' + encodeURIComponent(t.taskId) }, function(err, status, json){
+      if(err){ promotedLog('error ' + (err.message || err)); lastErr = err; next(false); return; }
+      var info = ebayErrorInfo(status, json);
+      if(needsReconnect(status, json) && !promotedProgramRefusal(info)){ next(true); return; }
+      if(status >= 400){
+        promotedLog('task ' + t.taskId + ' HTTP ' + status + ' error ' + (info.errorId || 'none') + ' ' + info.message);
+        if(transient(status)){ next(false); return; }
+        t.status = 'failed'; t.note = promotedRefusalText(labelOf(key), info); progress = true;
+        next(false); return;
+      }
       var state = String((json && (json.reportTaskStatus || json.status)) || '').toUpperCase();
-      promotedLog('task ' + taskId + ' status ' + (state || 'none'));
+      promotedLog('task ' + t.taskId + ' status ' + (state || 'none'));
       if(state === 'FAILED' || state === 'ERROR' || state === 'EXPIRED'){
         promotedLog('error report status ' + state);
-        cb(null, { pending: false, failed: true, started: true, taskId: taskId, suggestions: [], note: 'eBay could not finish the report. Tap Refresh to ask again.' });
+        t.status = 'failed'; t.note = 'eBay could not finish the ' + labelOf(key) + ' report.'; progress = true;
+        next(false); return;
+      }
+      if(state && state !== 'SUCCESS' && state !== 'COMPLETED'){ next(false); return; }
+      var href = (json && (json.reportHref || json.report_href)) || '';
+      if(!href){ next(false); return; }
+      download(key, href, next);
+    });
+  }
+  function needsNew(model){
+    var t = tasks[model.key];
+    if(!t) return true;
+    if(t.status === 'failed' || t.status === 'refused') return true;
+    return t.status === 'pending' && promotedTaskStale(t, saved, now);
+  }
+  function createTask(model, next){
+    markStart();
+    var body = reportTaskBody(now, model.key);
+    client.rest({ host: 'api.ebay.com', method: 'POST', path: '/sell/marketing/v1/ad_report_task', body: body }, function(err, status, json, headers){
+      if(err){
+        promotedLog('error ' + (err.message || err));
+        lastErr = err;
+        tasks[model.key] = { status: 'refused', created: new Date(now).toISOString(), note: 'Could not reach eBay to ask for the ' + model.key + ' report.' };
+        next(false); return;
+      }
+      var info = ebayErrorInfo(status, json);
+      if(needsReconnect(status, json) && !promotedProgramRefusal(info)){ next(true); return; }
+      var loc = headers && (headers.location || headers.Location);
+      var taskId = (json && typeof json === 'object' && (json.reportTaskId || json.report_task_id)) || ((String(loc || '').match(/ad_report_task\/([^/?#]+)/) || [])[1] || '');
+      if(status >= 200 && status < 300 && taskId){
+        taskId = decodeURIComponent(taskId);
+        promotedLog('create ' + model.key + ' HTTP ' + status + ' task ' + taskId);
+        tasks[model.key] = { taskId: taskId, status: 'pending', created: new Date(now).toISOString(), dateFrom: body.dateFrom, dateTo: body.dateTo, note: '' };
+        progress = true;
+        pollTask(model.key, next);
         return;
       }
-      if(state && state !== 'SUCCESS' && state !== 'COMPLETED'){ cb(null, { pending: true, failed: false, started: true, taskId: taskId, suggestions: [] }); return; }
-      var href = (json && (json.reportHref || json.report_href)) || '';
-      if(!href){ cb(null, { pending: false, failed: false, started: true, taskId: taskId, suggestions: [], note: 'eBay finished the report without a file yet.' }); return; }
-      download(href, taskId);
+      var plain;
+      if(status >= 200 && status < 300){
+        promotedLog('create ' + model.key + ' HTTP ' + status + ' error none eBay did not give a report task id');
+        promotedLog('error eBay did not start a report');
+        plain = 'eBay did not start a report.';
+      } else {
+        promotedLog('create ' + model.key + ' HTTP ' + status + ' error ' + (info.errorId || 'none') + ' ' + (info.message || 'no message'));
+        plain = promotedRefusalText(model.key, info);
+      }
+      tasks[model.key] = { status: 'refused', created: new Date(now).toISOString(), note: plain };
+      next(false);
     });
   }
-  function createTask(){
-    markStart();
-    client.rest({ host: 'api.ebay.com', method: 'POST', path: '/sell/marketing/v1/ad_report_task', body: reportTaskBody(now) }, function(err, status, json, headers){
-      if(err){ promotedLog('error ' + (err.message || err)); cb(err); return; }
-      if(needsReconnect(status, json)){ cb(null, { reconnect: true, suggestions: [], pending: false, started: false }); return; }
-      var loc = headers && (headers.location || headers.Location);
-      var taskId = (json && (json.reportTaskId || json.report_task_id)) || ((String(loc || '').match(/ad_report_task\/([^/?#]+)/) || [])[1] || '');
-      if(!taskId){ promotedLog('error eBay did not start a report'); cb(null, { pending: false, failed: false, started: false, suggestions: [], note: 'eBay did not start a report.' }); return; }
-      readTask(decodeURIComponent(taskId));
+
+  function finalize(){
+    if(!progress && lastErr){ finish(lastErr); return; }
+    var keys = Object.keys(tasks).sort();
+    var anyPending = keys.some(function(k){ return tasks[k].status === 'pending'; });
+    var done = keys.filter(function(k){ return tasks[k].status === 'done'; });
+    var broken = keys.filter(function(k){ return tasks[k].status === 'failed' || tasks[k].status === 'refused'; });
+    var firstId = '';
+    keys.forEach(function(k){ if(!firstId && tasks[k].status === 'pending' && tasks[k].taskId) firstId = tasks[k].taskId; });
+    if(!firstId) keys.forEach(function(k){ if(!firstId && tasks[k].taskId) firstId = tasks[k].taskId; });
+    var dates = { dateFrom: '', dateTo: '' };
+    keys.forEach(function(k){ if(!dates.dateFrom && tasks[k].dateFrom){ dates.dateFrom = tasks[k].dateFrom; dates.dateTo = tasks[k].dateTo; } });
+    var anyStarted = keys.some(function(k){ return !!tasks[k].taskId; });
+    var missingNote = broken.map(function(k){
+      var label = k === 'ALL' ? 'promoted' : promotedModel(k).label;
+      return 'The ' + label + ' half is missing. ' + tasks[k].note;
     });
+    var result = { pending: anyPending, failed: false, started: anyStarted, taskId: firstId, dateFrom: dates.dateFrom, dateTo: dates.dateTo, apply: false, suggestions: [] };
+    if(anyPending){
+      result.tasks = promotedPublicTasks(tasks, true);
+      result.note = broken.map(function(k){ return tasks[k].note; }).join(' ');
+      if(!canCreate && keys.some(function(k){ return tasks[k].status === 'pending' && promotedTaskStale(tasks[k], saved, now); })){
+        result.note = (result.note ? result.note + ' ' : '') + 'eBay has not finished this report after 2 hours. Tap Refresh to ask again.';
+      }
+      finish(null, result);
+      return;
+    }
+    result.tasks = promotedPublicTasks(tasks, false);
+    if(done.length){
+      var merged = mergeReportRows(done.map(function(k){ return tasks[k].rows || []; }));
+      result.suggestions = suggestAdChanges(merged);
+      var blank = result.suggestions.length > 0 && result.suggestions.every(function(row){ return row.text === PROMOTED_NUMBERS_MISSING; });
+      result.numbersMissing = blank;
+      result.note = missingNote.length ? missingNote.join(' ') : (blank ? PROMOTED_NUMBERS_MISSING : '');
+      finish(null, result);
+      return;
+    }
+    // Nothing came through.
+    var notes = [];
+    broken.forEach(function(k){ if(notes.indexOf(tasks[k].note) < 0) notes.push(tasks[k].note); });
+    var failedAfterStart = broken.some(function(k){ return !!tasks[k].taskId; });
+    result.failed = failedAfterStart;
+    result.note = notes.join(' ') + (failedAfterStart ? ' Tap Refresh to ask again.' : '');
+    if(!notes.length) result.note = 'eBay did not start a report.';
+    finish(null, result);
   }
-  function afterKnownTask(result){
-    if(opts.create === false){ cb(null, result); return; }
-    if(result && result.failed){ createTask(); return; }
-    if(result && result.pending && !promotedTaskFresh(saved, now)){ createTask(); return; }
-    cb(null, result);
+  function afterPoll(){
+    if(!canCreate){ finalize(); return; }
+    var all = tasks.ALL;
+    var oldCovers = !!all && (all.status === 'done' || (all.status === 'pending' && !promotedTaskStale(all, saved, now)));
+    if(all && !oldCovers) delete tasks.ALL;
+    var needs = oldCovers ? [] : PROMOTED_MODELS.filter(needsNew);
+    (function createNext(i){
+      if(i >= needs.length){ finalize(); return; }
+      createTask(needs[i], function(reconnect){
+        if(reconnect){ finish(null, reconnectResult()); return; }
+        createNext(i + 1);
+      });
+    })(0);
   }
-  if(saved && saved.pending && saved.taskId && !saved.failed){
-    var deliver = readTask;
-    readTask = function(taskId){
-      var orig = cb;
-      cb = function(err, result){
-        cb = orig;
-        if(err){ orig(err); return; }
-        if(String(taskId) !== String(saved.taskId)){ orig(null, result); return; }
-        afterKnownTask(result);
-      };
-      deliver(taskId);
-    };
-    readTask(saved.taskId);
-    return;
-  }
-  if(opts.create === false){
-    cb(null, {
+  var toPoll = Object.keys(tasks).filter(function(k){ return tasks[k].status === 'pending' && tasks[k].taskId; });
+  if(!toPoll.length && !canCreate){
+    finish(null, {
       pending: false,
       failed: !!(saved && saved.failed),
       started: false,
@@ -1251,7 +1465,13 @@ function pullPromoted(client, saved, now, opts, cb){
     });
     return;
   }
-  createTask();
+  (function pollNext(i){
+    if(i >= toPoll.length){ afterPoll(); return; }
+    pollTask(toPoll[i], function(reconnect){
+      if(reconnect){ finish(null, reconnectResult()); return; }
+      pollNext(i + 1);
+    });
+  })(0);
 }
 
 function toolsNav(role){
@@ -1566,6 +1786,11 @@ module.exports = {
   mergeOrders: mergeOrders,
   ordersSince: ordersSince,
   reportTaskBody: reportTaskBody,
+  PROMOTED_MODELS: PROMOTED_MODELS,
+  mergeReportRows: mergeReportRows,
+  promotedHasPending: promotedHasPending,
+  promotedTaskStale: promotedTaskStale,
+  ebayErrorInfo: ebayErrorInfo,
   decodeReportBody: decodeReportBody,
   promotedTaskFresh: promotedTaskFresh,
   parseReportTsv: parseReportTsv,
