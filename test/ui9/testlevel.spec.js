@@ -19,10 +19,11 @@ async function open(browser, pin, url) {
   return { ctx: ctx, page: page, errors: function () { return errors.slice(); }, dialogs: dialogs };
 }
 
-test('Voice Intake: four level buttons with a one-line hint, speech picks the level, a tap overrides it, an odd pair warns with Switch to As-is, nothing is Pass by default', async ({ browser }) => {
+test('Voice Intake: five level buttons with a one-line hint, speech picks the level, a tap overrides it, an odd pair warns with Switch to As-is, nothing is Pass by default', async ({ browser }) => {
   const { ctx, page, errors } = await open(browser, '1111', '/processor');
   await page.getByRole('button', { name: 'Voice Intake' }).click();
-  for (const k of ['not_tested', 'power_only', 'main_works', 'no_power']) await expect(page.locator('#vTl_' + k)).toBeVisible();
+  for (const k of ['not_tested', 'power_only', 'main_works', 'no_power', 'non_electrical']) await expect(page.locator('#vTl_' + k)).toBeVisible();
+  await expect(page.locator('#vTlGrid .grade-btn')).toHaveCount(5);
   await expect(page.locator('#vTl_power_only')).toContainText('Power only');
   await expect(page.locator('#vBlockSum')).toContainText('Test level', { useInnerText: true }).catch(function () {});
   expect(await page.evaluate(function () { return voiceTestLevel; })).toBeFalsy();
@@ -105,7 +106,7 @@ test('/listings2 sheet: the level chips, the hint, the unusual-pair warning with
   await expect(page.locator('.card').first()).toBeVisible();
   const c = page.locator('.card[data-sku="3242"]');
   await c.locator('[data-edit="offered"]').click();
-  await expect(page.locator('#tlrow .tl')).toHaveCount(4);
+  await expect(page.locator('#tlrow .tl')).toHaveCount(5);
   await expect(page.locator('#tlhint')).toContainText('Main function works =');
   await expect(page.locator('#tlwarn')).toBeHidden();
   // Cancel after picking: nothing is saved
@@ -134,6 +135,51 @@ test('/listings2 sheet: the level chips, the hint, the unusual-pair warning with
   await page.locator('#ok').click();
   await expect(page.locator('#tlrow')).toHaveCount(0);
   expect(rec(3242).listing.condition_box).toBe('Powers on. Other functions not tested. Pre-owned with normal wear shown in photos.');
+  expect(errors()).toEqual([]);
+  await ctx.close();
+});
+
+test('Non-electrical: both Processor screens show 5 buttons; tapping it stores non_electrical (never Pass/Fail), speech picks it, Used + Non-electrical shows no warning', async ({ browser }) => {
+  const { ctx, page, errors } = await open(browser, '1111', '/processor');
+  // classic screen
+  await expect(page.locator('#tlGrid .grade-btn')).toHaveCount(5);
+  await expect(page.locator('#tl_non_electrical .grade-name')).toHaveText('Non-electrical');
+  const st = await page.evaluate(function () {
+    currentItem = { sku: 1, condition_id: 3000, test_level: null, powerTest: null, mismatch_reason: '' };
+    document.getElementById('tl_non_electrical').click();
+    return { lv: currentItem.test_level, pt: currentItem.powerTest, sel: document.getElementById('tl_non_electrical').classList.contains('selected'), warn: document.getElementById('pfConflict').style.display, cont: document.getElementById('pfContinue').disabled };
+  });
+  expect(st).toEqual({ lv: 'non_electrical', pt: 'N/A', sel: true, warn: 'none', cont: false });
+  // voice screen
+  await page.getByRole('button', { name: 'Voice Intake' }).click();
+  await expect(page.locator('#vTlGrid .grade-btn')).toHaveCount(5);
+  await page.locator('#vCond3000').click();
+  await page.locator('#vTl_non_electrical').click();
+  await expect(page.locator('#vTl_non_electrical')).toHaveClass(/selected/);
+  expect(await page.evaluate(function () { return voiceTestLevel; })).toBe('non_electrical');
+  await expect(page.locator('#vTlWarn')).toBeHidden();
+  await page.evaluate(function () { voiceTlManual = false; voiceTestLevel = null; var t = document.getElementById('vTranscript'); t.value = 'Oak shelf not electrical, for parts only'; t.dispatchEvent(new Event('input', { bubbles: true })); });
+  await expect(page.locator('#vTl_non_electrical')).toHaveClass(/selected/);
+  await expect(page.locator('#vTl_no_power')).not.toHaveClass(/selected/);
+  expect(errors()).toEqual([]);
+  await ctx.close();
+});
+
+test('/listings2 sheet: Non-electrical chip on a Used item saves with no Why, writes the exact sentence, stores no Pass/Fail', async ({ browser }) => {
+  const { ctx, page, errors } = await open(browser, '2222', '/listings2');
+  await expect(page.locator('.card').first()).toBeVisible();
+  const c = page.locator('.card[data-sku="3242"]');
+  await c.locator('[data-edit="offered"]').click();
+  await page.locator('#cid').selectOption('3000');
+  await page.locator('#tlrow .tl[data-k="non_electrical"]').click();
+  await expect(page.locator('#tlwarn')).toBeHidden();
+  await expect(page.locator('#whywrap')).toBeHidden();
+  await page.locator('#ok').click();
+  await expect(page.locator('#tlrow')).toHaveCount(0);
+  const saved = rec(3242);
+  expect(saved.meta.test_level).toBe('non_electrical');
+  expect(['Pass', 'Fail']).not.toContain(saved.meta.powerTest);
+  expect(saved.listing.condition_box).toBe('Non-electrical item, no testing needed. Condition as shown in photos.');
   expect(errors()).toEqual([]);
   await ctx.close();
 });
