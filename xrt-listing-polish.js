@@ -155,8 +155,10 @@ function notesSayNotIncluded(record, withListing) {
  * subwoofers, or any item whose notes / description / photo reading name an IEC / C13 / C14 / AC inlet or a power cord. An item whose text names
  * an adapter / brick / wall charger (and no cord inlet) is an adapter item and stays one.
  */
-var NOT_CORD_AFTER = '(?!\\s+(?:docks?|docking|dock\\b|laptops?|notebooks?|stands?|mounts?|replicators?|adapters?|chargers?|keyboards?|mice|mouse|monitors?|displays?|scanners?|printers?|phones?|cables?|cards?|ssds?|drives?|memory|ram|parts?|cases?|bags?|cover)\\b)';
-var CORD_TYPE_RE = new RegExp('(?<!\\b(?:for|fits|fit|with|compatible)\\s)(?<!\\b(?:for|with)\\s\\w+\\s)\\b(?:(?:desktops?|workstations?|servers?)' + NOT_CORD_AFTER + '|subwoofers?|powered\\s+(?:speakers?|monitors?|subs?)|active\\s+(?:speakers?|subs?)|amplified\\s+speakers?)\\b', 'i');
+var NOT_CORD_AFTER = '(?!\\s+(?:racks?|cabinets?|rails?|shelf|shelves|trays?|sleds?|docks?|docking|dock\\b|laptops?|notebooks?|stands?|mounts?|replicators?|adapters?|chargers?|keyboards?|mice|mouse|monitors?|displays?|scanners?|printers?|phones?|cables?|cards?|ssds?|drives?|memory|ram|parts?|cases?|bags?|cover)\\b)';
+var CORD_TYPE_RE = new RegExp('(?<!\\b(?:for|fits|fit|with|compatible)\\s)(?<!\\b(?:for|with)\\s\\w+\\s)\\b(?:(?:desktops?|workstations?|servers?)' + NOT_CORD_AFTER + '|(?:powered|active|amplified|self[\\s-]?powered)\\s+(?:\\w+\\s+){0,2}(?:subwoofers?|speakers?|subs?|monitors?))\\b', 'i');
+// the item itself is a dock, laptop, scanner, printer, rack or passive speaker: a desktop / workstation / server word is only a modifier
+var NOT_CORD_ITEM_RE = /\b(?:docks?|docking|port\s+replicators?|laptops?|notebooks?|scanners?|printers?|kvm|passive)\b/i;
 var CORD_TEXT_RE = /\b(?:iec(?:[\s-]?60320)?|c13|c14|c7|c5|ac\s+inlet|power\s+inlet|detachable\s+power\s+cord|removable\s+power\s+cord|kettle\s+(?:cord|lead|plug))\b/i;
 var ADAPTER_TEXT_RE = /\b(?:ac\s+adapter|power\s+adapter|wall\s+(?:wart|adapter|charger)|power\s+brick|barrel\s+(?:jack|plug|connector)|dc\s+(?:jack|input|adapter)|external\s+(?:power\s+)?(?:supply|adapter))\b/i;
 function powerEvidenceText(record) {
@@ -171,7 +173,7 @@ function usesPowerCord(record) {
   var typeText = [l.title, spec.Type, spec['Product Type'], record.ebay_category_name, record.visionData && record.visionData.item_name].filter(Boolean).join(' ');
   var ev = powerEvidenceText(record);
   if (ADAPTER_TEXT_RE.test(ev) && !CORD_TEXT_RE.test(ev)) return false;
-  return CORD_TYPE_RE.test(typeText) || CORD_TEXT_RE.test(ev);
+  return (CORD_TYPE_RE.test(typeText) && !NOT_CORD_ITEM_RE.test(typeText)) || CORD_TEXT_RE.test(ev);
 }
 /** The label for the power line: "Power cord" for a cord item, "Power supply / adapter" for an adapter item. */
 function powerLabel(record) { return usesPowerCord(record) ? 'Power cord' : 'Power supply / adapter'; }
@@ -295,7 +297,12 @@ function listedAsIncluded(html, key) {
   var m = /<h3>\s*What(?:'|&#39;|&rsquo;|’)s Included\s*<\/h3>([\s\S]*?)(?=<h3>|$)/i.exec(str(html));
   if (!m) return false;
   var items = m[1].split(/<\/li>|<\/p>|<br\s*\/?>/i).map(stripTags).filter(Boolean);
-  return items.some(function (t) { return re.test(t) && !STATE_NOT_RE.test(t); });
+  return items.some(function (t) {
+    if (STATE_NOT_RE.test(t)) return false;
+    // a line naming only the power cord ("Power cord", "AC cable") is not a data / video / network cable
+    if (key === 'cables') t = t.replace(/\b(?:(?:ac|mains)\s+(?:power\s+)?|power\s+)(?:cords?|cables?|leads?)\b/gi, ' ');
+    return re.test(t);
+  });
 }
 var ATTACHED_WORD = '(?:attached|built[\\s-]?in|captive|hard[\\s-]?wired|integrated|fixed|non[\\s-]?detachable|permanently\\s+(?:attached|connected))';
 var CABLE_ATTACHED_RE = new RegExp('\\b' + ATTACHED_WORD + '\\s+(?:\\w+\\s+){0,2}(?:cables?|cords?|leads?)\\b|\\b(?:cables?|cords?|leads?)\\s+(?:is\\s+|are\\s+)?(?:\\w+\\s+){0,2}' + ATTACHED_WORD + '\\b|\\b(?:with|has|have)\\s+(?:an?\\s+)?(?:attached|built[\\s-]?in)\\s+(?:\\w+\\s+)?(?:cables?|cords?)', 'i');
@@ -371,11 +378,18 @@ function conditionSectionText(record) {
     return cond.fallbackConditionSentence({ listing: { condition_id: id || l.condition_id }, meta: record.meta || {}, condition_override: record.condition_override || null }, 'See photos.');
   } catch (e) { return 'See photos.'; }
 }
+/** A Condition heading in any form the writer uses: h1-h6, or a bold / plain paragraph ("<p><b>Condition</b></p>", "<strong>Condition:</strong>"). A spec line "<li><b>Condition:</b> Used</li>" is not a section. */
+function hasConditionSection(html) {
+  var h = str(html);
+  return /<h[1-6][^>]*>\s*(?:<[^>]+>\s*)*Condition\b/i.test(h)
+    || /<(?:p|div)[^>]*>\s*(?:<(?:b|strong|u|em|span)[^>]*>\s*)+Condition(?:\s+(?:details|notes|report))?\s*:?\s*(?:<\/(?:b|strong|u|em|span)>\s*)+\s*(?::\s*)?(?:<\/(?:p|div)>|<br|$)/i.test(h)
+    || /<(?:p|div)[^>]*>\s*Condition(?:\s+(?:details|notes|report))?\s*:?\s*<\/(?:p|div)>/i.test(h);
+}
 /** Adds <h3>Condition</h3> in its place (after What's Included, before Testing Notes / Specifications / the closing line) when the description has none. */
 function ensureConditionSection(record) {
   var l = record && record.listing;
   var html = str(l && l.description_html);
-  if (!html || /<h[23][^>]*>\s*Condition\b/i.test(html)) return false;
+  if (!html || hasConditionSection(html)) return false;
   var text = conditionSectionText(record);
   if (!text) return false;
   var block = '<h3>Condition</h3>\n<p>' + escHtml(text) + '</p>\n';

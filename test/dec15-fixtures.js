@@ -44,3 +44,11 @@ const BUILD = {
     description_html: desc({ Overview: '<p>This listing is for a Fluke multimeter.</p>', "What's Included": '<ul><li>Multimeter</li></ul>', 'Testing Notes': '<p>Powers on and reads.</p>', Specifications: '<ul><li>Brand: Fluke</li></ul>' }) }, o || {}))
 };
 module.exports = { BUILD, desc, rec, CLOSING, HEADS };
+// round 2: the stored first-photo check the card shows
+const STALE = 'Cables / wires is unticked, but the first photo shows one.';
+module.exports.withStoredCheck = function (r, o) {
+  o = o || {};
+  r.listing.accessory_check = { status: o.status || 'mismatch', mismatches: o.mismatches || [STALE], confirmed: !!o.confirmed, seen: o.seen || { power: false, cables: true }, at: '2026-12-15T12:00:00.000Z' };
+  return r;
+};
+module.exports.STALE = STALE;

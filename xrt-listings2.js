@@ -834,6 +834,8 @@ function attentionReasons(record, ctx) {
   var payloadSpecs = specificsForPayload(record);
   var longSpecs = Object.keys(payloadSpecs).filter(function (k) { return k.length > 65 || specValueParts(payloadSpecs[k]).some(function (v) { return v.length > 65; }); });
   if (longSpecs.length) add('spec_long', 'These specifics are over 65 characters, which eBay refuses: ' + longSpecs.join(', ') + '.', true);
+  // eBay refuses a listing that lacks a required specific, and the publish gate stops with "Missing required specifics". Say so on the card now, in plain words.
+  if (!record.ebay_item_id && sr.missingRequired.length) reasons.unshift({ code: 'spec_required_missing', blocking: false, button: null, text: 'eBay requires ' + sr.missingRequired.join(', ') + ' for this category and it is empty, so this cannot be listed yet. Fill it in, or enter Does Not Apply where eBay accepts it. It is never filled in for you.'}); // first, so the card's first three lines always show it
   if (sr.missing.length) add('spec_missing', "Couldn't find: " + sr.missing.join(', ') + '.', false);
   if (sr.unconfirmed.length) add('spec_unconfirmed', 'Unconfirmed: ' + sr.unconfirmed.join(', ') + '.', false);
 
@@ -1390,6 +1392,16 @@ function tidyDraft(record, ctx) {
     if (listing.item_specifics) {
       var skuGone = polish.dropSkuIdentifiers(listing.item_specifics, record.sku, listing.custom_sku);
       if (skuGone.length) changes.push('item specifics');
+    }
+  }
+  // The stored first-photo check is what the card shows. An unconfirmed check with a stored photo reading is recomputed with today's rules, so a
+  // mismatch that no longer holds (cable attached or listed) goes away and a real one stays. Confirmed checks and the accessory answers are never touched.
+  var chk = listing.accessory_check;
+  if (chk && !chk.confirmed && chk.status !== 'confirmed' && chk.seen && typeof chk.seen === 'object' && polish.accessoriesApply(record)) {
+    var cmp = polish.compareAccessories(record, chk.seen);
+    if (cmp.status !== 'unchecked' && (cmp.status !== chk.status || JSON.stringify(cmp.mismatches) !== JSON.stringify(chk.mismatches || []))) {
+      chk.status = cmp.status; chk.mismatches = cmp.mismatches;
+      changes.push('accessory check');
     }
   }
   var kendallPriced = listing.price_override && num(listing.price_override.price) > 0;
