@@ -12958,7 +12958,7 @@ function l2TradingGate(need, cb){
 function l2ReadFresh(sku){
   try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'items', String(sku), 'listing.json'), 'utf8')); } catch(e){ return null; }
 }
-function l2LiveSend(payload, record, callback){
+function l2LiveSend(payload, record, callback, sendOpts){
   var sku = record && record.sku;
   if(l2Protected(sku)){ callback(new Error('SKU ' + sku + ' is protected and is never listed from this page.')); return; }
   var fresh = l2ReadFresh(sku);
@@ -12984,7 +12984,9 @@ function l2LiveSend(payload, record, callback){
           sendPayload = listings2.withOfferLeftOff(payload); offerLeftOff = true;
         } else if(payload.best_offer && payload.best_offer.left_off){ offerLeftOff = true; }
         function attempt(){
-          var xml = listings2.payloadToAddItemXml(sendPayload, policies || {}, { pictureUrls: urls });
+          var addOpts = { pictureUrls: urls };
+          if(sendOpts && sendOpts.scheduleTime) addOpts.scheduleTime = sendOpts.scheduleTime;     // GMT, already checked by publish(); absent = list now, as before
+          var xml = listings2.payloadToAddItemXml(sendPayload, policies || {}, addOpts);
           ebayTradingCall('AddItem', xml, token, function(e, sc, body){
             if(e){ callback(e); return; }
             if(sc === 401 && !refreshed){

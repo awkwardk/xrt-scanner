@@ -339,7 +339,9 @@ Publish is a pure send. It does not rewrite anything.
 
 **If a rule wants to change something** (a title over 80 characters, missing specifics, condition wording), it shows as a before/after on the card, and nothing is saved until you tap "Use the change" or "Keep mine." The title is never cut automatically.
 
-**Kept as they are:** the "already listed" guard, scheduled listing, the daily eBay call limit, and the bulk "List selected."
+**Kept as they are:** the "already listed" guard, the daily eBay call limit, and the bulk "List selected."
+
+**Scheduled listing (restored on /listings2).** Publish takes an optional `scheduleTime` (ISO, UTC). It goes through the same gates as List (canList, live sending, the one-send-per-SKU lock, already listed, protected SKUs) and needs `confirmed:true`. The XML gets `<ScheduleTime>` in GMT (Trading API Item.ScheduleTime). With no `scheduleTime` the request is exactly what it was. A time that is invalid, in the past (or under a minute away), or more than 21 days ahead is refused with a message and nothing goes to eBay; it never falls back to listing now. On success the record gets `ebay_offer_status: "SCHEDULED"` and `ebay_scheduled_time`, like the old publish. The page has a Pacific-time picker and a Schedule button on each unlisted card, and a picker plus "Schedule selected (N)" beside "List selected." Each asks first ("Schedule SKU X on eBay for <Pacific time>?" / "This will schedule N listings on eBay for <Pacific time>."). Scheduled cards read "Scheduled for <Pacific time>", the header counts them, and there is a Scheduled filter. Rescheduling or cancelling is done in eBay's scheduled items (My eBay); this page makes no EndItem or ReviseItem call for it.
 
 ### 4.9 Reese and roles
 
