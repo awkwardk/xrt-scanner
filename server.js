@@ -5801,7 +5801,7 @@ function generateVoiceListingAI(sku, transcript, shelf, pvHints, weightLine, vis
       'Brand (from label, if read): ' + (v.brand || pvHints.brand || 'not confirmed'),
       'Model (from label, if read): ' + (v.model || pvHints.model || 'not confirmed'),
       'Category: ' + (v.category || pvHints.product_type || 'not specified'),
-      'Included items visible in photos: ' + (polish.cleanIncludesText(listings2.normalizeListItem(v.includes) || joinIncludes(pvHints.includes), transcript) || 'see photos'),
+      'Included items visible in photos: ' + (polish.cleanIncludesText(listings2.normalizeListItem(v.includes) || joinIncludes(pvHints.includes), transcript, itemName) || 'see photos'),
       'Condition notes from photos: ' + (v.condition_notes || 'see photos'),
       'Detected from speech (confirm or correct): grade=' + (pvHints.grade || 'not stated') + ', test level=' + (testLevelPolicy.LEVEL_LABELS[testLevelPolicy.normalizeLevel(pvHints.test_level) || 'not_tested']) + ' (say only this; never upgrade it; no "works" or "fully functional" unless it is Main function works; no doubt words), eBay quantity=' + (pvHints.quantity || 1) + ', lot=' + (pvHints.is_lot && pvHints.lot_quantity > 1 ? ('Lot of ' + pvHints.lot_quantity + ' (one purchase, do not set eBay quantity to the lot size)') : 'not a lot'),
       'Shelf location: ' + (shelf || 'not recorded'),
@@ -10388,7 +10388,7 @@ function regenerateListing(sku, userNotes, callback){
   meta.test_level = regenLevel;
   conditionLine += '\nTest level: ' + testLevelPolicy.LEVEL_LABELS[regenLevel] + '. Say only that. Never upgrade it: no "works", "working", "fully functional" or "tested and working" unless it is Main function works. No doubt words ("may not work", "unknown", "possibly"). The server writes the condition description in fixed sentences.';
   var catName = record.ebay_category_name || idItem.ebay_category_name || (record.ebay_category_id ? ('ID ' + record.ebay_category_id) : '');
-  var includes = (typeof polish !== 'undefined' ? polish.cleanIncludesText : function(t){ return t; })(idItem.includes || vis.includes, [meta.notes, meta.test_notes, meta.voice_transcript, typeof userNotes === 'string' ? userNotes : ''].join('\n')) || 'See photos';
+  var includes = (typeof polish !== 'undefined' ? polish.cleanIncludesText : function(t){ return t; })(idItem.includes || vis.includes, [meta.notes, meta.test_notes, meta.voice_transcript, typeof userNotes === 'string' ? userNotes : ''].join('\n'), itemName) || 'See photos';
   var condNotes = idItem.condition_notes || vis.condition_notes || 'See photos';
   var sellerNotes = cleanDictation([meta.test_notes, meta.notes].filter(Boolean).join(' | ')) || 'None';
   userNotes = userNotes ? cleanDictation(String(userNotes).trim()) : '';
@@ -10556,7 +10556,7 @@ function buildDualUserMessage(record, userNotes){
   var itemName = idItem.item_name || listing.title || ('SKU ' + record.sku);
   var conditionLine = conditionPolicy.conditionPromptLine(record);
   var catName = record.ebay_category_name || idItem.ebay_category_name || (record.ebay_category_id ? ('ID ' + record.ebay_category_id) : '');
-  var includes = (typeof polish !== 'undefined' ? polish.cleanIncludesText : function(t){ return t; })(idItem.includes || vis.includes, [meta.notes, meta.test_notes, meta.voice_transcript, typeof userNotes === 'string' ? userNotes : ''].join('\n')) || 'See photos';
+  var includes = (typeof polish !== 'undefined' ? polish.cleanIncludesText : function(t){ return t; })(idItem.includes || vis.includes, [meta.notes, meta.test_notes, meta.voice_transcript, typeof userNotes === 'string' ? userNotes : ''].join('\n'), itemName) || 'See photos';
   var condNotes = idItem.condition_notes || vis.condition_notes || 'See photos';
   var sellerNotes = [meta.test_notes, meta.notes].filter(Boolean).join(' | ') || 'None';
   var qty = (meta.quantity && meta.quantity > 1) ? meta.quantity : ((record.quantity && record.quantity > 1) ? record.quantity : 1);
