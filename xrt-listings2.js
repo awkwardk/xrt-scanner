@@ -1005,6 +1005,7 @@ function reviewRecord(record, ctx) {
     approval: { stage: l2.stage || null, sent_by: l2.sent_by || null, sent_at: l2.sent_at || null, approved_by: l2.approved_by || null, approved_at: l2.approved_at || null,
       sent_back: l2.sent_back || null },
     listed: record.ebay_item_id ? { item_id: record.ebay_item_id, url: 'https://www.ebay.com/itm/' + record.ebay_item_id, status: record.ebay_offer_status || 'ACTIVE' } : null,
+    scheduled_for: record.ebay_item_id && record.ebay_offer_status === 'SCHEDULED' && record.ebay_scheduled_time ? record.ebay_scheduled_time : null,
     sent_to_ebay: l2.sent ? { at: l2.sent.at, payload: l2.sent.payload } : null,
     price_changed_since_sent: !!(record.ebay_item_id && l2.sent && l2.sent.payload && round2(l2.sent.payload.price) !== round2(num(listing.suggested_price))),
     edit_history: (Array.isArray(listing.edit_history) ? listing.edit_history : []).slice(-30).concat(Array.isArray(l2.history) ? l2.history : []),
@@ -1809,6 +1810,25 @@ function withOfferLeftOff(payload) {
   return c;
 }
 
+/** eBay lets a listing start up to 3 weeks (21 days) ahead (eBay help, "Listing durations and timings"). */
+var SCHEDULE_MAX_DAYS = 21;
+/**
+ * Scheduled start (Trading API Item.ScheduleTime: a future time, in GMT). Returns { ok:true, iso } (normalized to UTC, e.g.
+ * 2026-12-20T17:00:00.000Z) or { ok:false, error }. Anything that is not a clear future time within 21 days is refused. There is
+ * no fallback: the caller must never list right away when this fails.
+ */
+function validateScheduleTime(value, nowMs) {
+  nowMs = nowMs == null ? Date.now() : nowMs;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(value.trim())) {
+    return { ok: false, error: 'The schedule time is not a valid date and time. Nothing was sent to eBay.' };
+  }
+  var ms = Date.parse(value.trim());
+  if (isNaN(ms)) return { ok: false, error: 'The schedule time is not a valid date and time. Nothing was sent to eBay.' };
+  if (ms <= nowMs + 60000) return { ok: false, error: 'The schedule time is in the past (or less than a minute away). Pick a time in the future. Nothing was sent to eBay.' };
+  if (ms > nowMs + SCHEDULE_MAX_DAYS * 86400000) return { ok: false, error: 'eBay only lets a listing be scheduled up to ' + SCHEDULE_MAX_DAYS + ' days ahead. Pick an earlier time. Nothing was sent to eBay.' };
+  return { ok: true, iso: new Date(ms).toISOString() };
+}
+
 /**
  * Publish: check, build one package from saved data, send (or dry run), save a copy of what was sent.
  * Sending needs, in order: the live switch on, nobody else sending this SKU, and the SKU still not listed
@@ -1818,8 +1838,19 @@ function withOfferLeftOff(payload) {
  */
 function publish(dataDir, sku, role, opts, ctx, done) {
   opts = opts || {};
+  // A scheduled publish (opts.scheduleTime given, even if empty) is checked first, and a bad time is refused outright.
+  // It never falls back to listing now.
+  var scheduled = null;
+  if (opts.scheduleTime != null && !opts.dryRun) {
+    var sv = validateScheduleTime(opts.scheduleTime, opts.now);
+    if (!sv.ok) return done({ ok: false, status: 400, error: sv.error });
+    scheduled = sv.iso;
+  }
   var record = readRecord(dataDir, sku);
   if (!record) return done({ ok: false, status: 404, error: 'Listing not found for SKU ' + sku });
+  if (scheduled && ctx && typeof ctx.isProtected === 'function' && ctx.isProtected(sku)) {
+    return done({ ok: false, status: 403, error: 'SKU ' + sku + ' is protected and is never listed or scheduled from this page.' });
+  }
   var l2s = readL2Settings(dataDir);
   var gate = canList(record, role, l2s, ctx);
   if (!gate.ok) return done({ ok: false, status: role === 'admin' ? 409 : 403, error: gate.error, blocks: gate.blocks || [] });
@@ -1829,6 +1860,10 @@ function publish(dataDir, sku, role, opts, ctx, done) {
     return done({ ok: false, status: 403, error: 'Live sending to eBay is switched off for /listings2. Preview works. Kendall turns it on in Tools.', payload: payload });
   }
   if (typeof ctx.sender !== 'function') return done({ ok: false, status: 503, error: 'No eBay sender is connected.', payload: payload });
+  // Scheduling changes a live eBay listing, so the server wants confirmed:true, like the other eBay paths here.
+  if (scheduled && opts.confirmed !== true) {
+    return done({ ok: false, status: 409, needs_confirm: true, error: 'Confirm first. Nothing was sent to eBay.', payload: payload });
+  }
   var release = typeof ctx.lock === 'function' ? ctx.lock(sku) : function () {};
   if (!release) return done({ ok: false, status: 409, error: 'SKU ' + sku + ' is being listed right now. Wait for it to finish.', payload: payload });
   var finished = false;
@@ -1838,7 +1873,7 @@ function publish(dataDir, sku, role, opts, ctx, done) {
     var fresh = readRecord(dataDir, sku) || record;
     if (fresh.ebay_item_id) return finish({ ok: false, status: 409, error: 'Already listed on eBay (item ' + fresh.ebay_item_id + ').', payload: payload });
     payload = buildPayload(fresh, ctx);
-    ctx.sender(payload, fresh, function (err, result) {
+    var afterSend = function (err, result) {
       try {
         if (err || !result || !result.itemId) {
           var why = String((err && err.message) || err || 'eBay did not return an item number.');
@@ -1849,21 +1884,25 @@ function publish(dataDir, sku, role, opts, ctx, done) {
         var at = new Date().toISOString();
         rec.ebay_item_id = result.itemId;
         rec.ebay_listing_url = 'https://www.ebay.com/itm/' + result.itemId;
-        rec.ebay_offer_status = result.status || 'ACTIVE';
+        rec.ebay_offer_status = scheduled ? 'SCHEDULED' : (result.status || 'ACTIVE');
+        if (scheduled) rec.ebay_scheduled_time = scheduled;      // the same two fields the old publish saves
         rec.listed_at = at;
         rec.published_at = at;
         rec.published_price = round2(num(payload.price));
         rec.l2 = rec.l2 || {};
         var sentPayload = result.offerLeftOff ? withOfferLeftOff(payload) : payload;
         rec.l2.sent = { at: at, by: who(role), payload: sentPayload, ebay_item_id: result.itemId };
+        if (scheduled) rec.l2.sent.scheduled_for = scheduled;
         if (result.paymentProfileId) rec.l2.sent.payment_profile_id = String(result.paymentProfileId);   // the payment policy that actually went out
-        rec.l2.history = (rec.l2.history || []).concat([{ at: at, field: 'listed', from: '', to: 'item ' + result.itemId, by: who(role) }]);
+        rec.l2.history = (rec.l2.history || []).concat([{ at: at, field: 'listed', from: '', to: (scheduled ? 'scheduled for ' + scheduled + ', item ' : 'item ') + result.itemId, by: who(role) }]);
         writeRecord(dataDir, rec);
         clearError(dataDir, sku);
         if (typeof ctx.onListed === 'function') { try { ctx.onListed(rec); } catch (e) { /* learning rebuild must never undo a listing */ } }
-        finish({ ok: true, item_id: result.itemId, payload: sentPayload, offer_left_off: !!result.offerLeftOff });
+        finish({ ok: true, item_id: result.itemId, payload: sentPayload, offer_left_off: !!result.offerLeftOff, scheduled: !!scheduled, schedule_time: scheduled });
       } catch (e) { finish({ ok: false, status: 500, error: 'Listed on eBay (item ' + (result && result.itemId) + ') but saving failed: ' + e.message }); }
-    });
+    };
+    // unscheduled: the call is exactly what it was (three arguments)
+    if (scheduled) ctx.sender(payload, fresh, afterSend, { scheduleTime: scheduled }); else ctx.sender(payload, fresh, afterSend);
   } catch (e) { finish({ ok: false, status: 500, error: String(e.message || e) }); }
 }
 
@@ -1911,8 +1950,8 @@ function readBody(req, cb, limit) {
 function send(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
 
 function counts(items) {
-  var c = { all: items.length, needs_attention: 0, ready_for_kendall: 0, ready: 0, listed: 0, live_issues: 0 };
-  items.forEach(function (i) { c[i.status]++; if (i.status === 'listed' && i.live_issues && i.live_issues.length) c.live_issues++; });
+  var c = { all: items.length, needs_attention: 0, ready_for_kendall: 0, ready: 0, listed: 0, live_issues: 0, scheduled: 0 };
+  items.forEach(function (i) { c[i.status]++; if (i.scheduled_for) c.scheduled++; if (i.status === 'listed' && i.live_issues && i.live_issues.length) c.live_issues++; });
   return c;
 }
 
@@ -2272,9 +2311,9 @@ function handleRequest(req, res, ctx) {
       if (err) { send(res, 400, { success: false, error: 'Bad request' }); return; }
       if (kind === 'preview' || kind === 'publish') {
         // Preview and Publish go through the same function. Preview sends nothing.
-        publish(dataDir, sku, role, { dryRun: kind === 'preview' || body.dry_run === true }, c2(), function (out) {
-          if (!out.ok) { send(res, out.status || 400, { success: false, error: out.error, blocks: out.blocks, ebay_reason: out.ebay_reason, payload: out.payload }); return; }
-          send(res, 200, { success: true, dry_run: !!out.dry_run, item_id: out.item_id, payload: out.payload, offer_left_off: !!out.offer_left_off });
+        publish(dataDir, sku, role, { dryRun: kind === 'preview' || body.dry_run === true, scheduleTime: body.scheduleTime, confirmed: body.confirmed === true }, c2(), function (out) {
+          if (!out.ok) { send(res, out.status || 400, { success: false, error: out.error, needs_confirm: out.needs_confirm, blocks: out.blocks, ebay_reason: out.ebay_reason, payload: out.payload }); return; }
+          send(res, 200, { success: true, dry_run: !!out.dry_run, item_id: out.item_id, payload: out.payload, offer_left_off: !!out.offer_left_off, scheduled: !!out.scheduled, schedule_time: out.schedule_time || null });
         });
         return;
       }
@@ -2378,7 +2417,7 @@ module.exports = {
   lintDescription: lintDescription, includedLists: includedLists, specificsReport: specificsReport, specificsForPayload: specificsForPayload,
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,
   buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml, revisePriceXml: revisePriceXml, withOfferLeftOff: withOfferLeftOff,
-  applyEdit: applyEdit, applyAction: applyAction, addPhotoFiles: addPhotoFiles, blockingReasons: blockingReasons, proposeChange: proposeChange, canList: canList, publish: publish,
+  applyEdit: applyEdit, applyAction: applyAction, addPhotoFiles: addPhotoFiles, blockingReasons: blockingReasons, proposeChange: proposeChange, canList: canList, publish: publish, validateScheduleTime: validateScheduleTime,
   readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings, writeFileAtomic: writeFileAtomic,
   autoCheckDraft: autoCheckDraft, setCategory: setCategory, readErrors: readErrors, archivePhotoFile: archivePhotoFile, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
 };
