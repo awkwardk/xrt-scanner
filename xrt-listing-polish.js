@@ -73,6 +73,30 @@ function weightFromNotes(record) {
   return notesMeasure(record).has && photoReadingUntrusted(record);
 }
 
+
+// ───────────────────────── 1b. the item's own SKU is never a Model / MPN ─────────────────────────
+
+/** True when a Model / MPN value is just this item's own SKU (the sticker number on the item): "3256", "3256-B1", "SKU 3256", "#3256". Other numbers are never touched. */
+function isOwnSku(value, sku, customSku) {
+  var v = str(value).toLowerCase().replace(/^\s*(?:sku|stock\s*(?:no|number|#)|item\s*(?:no|number|#)|#)\s*[:#-]?\s*/, '').replace(/[\s#]+/g, '').trim();
+  if (!v) return false;
+  var base = str(sku).toLowerCase().replace(/\s+/g, '');
+  if (!base) return false;
+  if (v === base) return true;
+  if (customSku && v === str(customSku).toLowerCase().replace(/\s+/g, '')) return true;
+  var root = /^(\d+)(?:-[a-z0-9]+)?$/.exec(base);                    // "3256-B1" is the shelf form of SKU 3256
+  return !!root && (v === root[1] || (v.indexOf(root[1] + '-') === 0 && /^[a-z]\d*$/.test(v.slice(root[1].length + 1))));
+}
+/** Removes Model and MPN from an item_specifics object when the value is the item's own SKU. Returns the names removed. */
+function dropSkuIdentifiers(spec, sku, customSku) {
+  var removed = [];
+  if (!spec || typeof spec !== 'object' || !sku) return removed;
+  Object.keys(spec).forEach(function (k) {
+    if (/^(?:model|mpn)$/i.test(k.trim()) && isOwnSku(spec[k], sku, customSku)) { delete spec[k]; removed.push(k); }
+  });
+  return removed;
+}
+
 // ───────────────────────── 2. included accessories ─────────────────────────
 
 var ACCESSORY_TYPE_RE = /\b(switch(?:es)?|firewalls?|desktops?|workstations?|servers?|dock(?:s|ing)?(?:\s+stations?)?|port replicators?|scanners?|barcode|speakers?|soundbars?|sound\s*bars?|subwoofers?|laptops?|notebooks?|chromebooks?|macbooks?|netbooks?|printers?|monitors?|projectors?|thin clients?|label makers?|routers?|access points?|cameras?|tablets?)\b/i;
@@ -125,6 +149,51 @@ function notesSayNotIncluded(record, withListing) {
   var t = notesText(record);
   if (withListing) t += '. ' + str(record && record.listing && record.listing.condition_box) + '. ' + descText(record);
   return accessoriesNotIncludedIn(t);
+}
+/**
+ * Items that take a standard detachable power cord (IEC inlet) and not an external adapter: desktops, workstations, servers, powered speakers /
+ * subwoofers, or any item whose notes / description / photo reading name an IEC / C13 / C14 / AC inlet or a power cord. An item whose text names
+ * an adapter / brick / wall charger (and no cord inlet) is an adapter item and stays one.
+ */
+var NOT_CORD_AFTER = '(?!\\s+(?:racks?|cabinets?|rails?|shelf|shelves|trays?|sleds?|docks?|docking|dock\\b|laptops?|notebooks?|stands?|mounts?|replicators?|adapters?|chargers?|keyboards?|mice|mouse|monitors?|displays?|scanners?|printers?|phones?|cables?|cards?|ssds?|drives?|memory|ram|parts?|cases?|bags?|cover)\\b)';
+var CORD_TYPE_RE = new RegExp('(?<!\\b(?:for|fits|fit|with|compatible)\\s)(?<!\\b(?:for|with)\\s\\w+\\s)\\b(?:(?:desktops?|workstations?|servers?)' + NOT_CORD_AFTER + '|(?:powered|active|amplified|self[\\s-]?powered)\\s+(?:\\w+\\s+){0,2}(?:subwoofers?|speakers?|subs?|monitors?))\\b', 'i');
+// the item itself is a dock, laptop, scanner, printer, rack or passive speaker: a desktop / workstation / server word is only a modifier
+var NOT_CORD_ITEM_RE = /\b(?:docks?|docking|port\s+replicators?|laptops?|notebooks?|scanners?|printers?|kvm|passive)\b/i;
+var CORD_TEXT_RE = /\b(?:iec(?:[\s-]?60320)?|c13|c14|c7|c5|ac\s+inlet|power\s+inlet|detachable\s+power\s+cord|removable\s+power\s+cord|kettle\s+(?:cord|lead|plug))\b/i;
+var ADAPTER_TEXT_RE = /\b(?:ac\s+adapter|power\s+adapter|wall\s+(?:wart|adapter|charger)|power\s+brick|barrel\s+(?:jack|plug|connector)|dc\s+(?:jack|input|adapter)|external\s+(?:power\s+)?(?:supply|adapter))\b/i;
+function powerEvidenceText(record) {
+  record = record || {};
+  var l = record.listing || {}, spec = l.item_specifics || {}, v = record.visionData || {};
+  var desc = stripTags(str(l.description_html)).replace(/Power supply\s*\/\s*adapter\s*:?\s*not included/ig, ' ');
+  return [notesText(record), desc, v.item_name, v.notes, v.condition_notes, Array.isArray(v.features) ? v.features.join(' ') : v.features, spec.Features, spec.Type, spec['Product Type'], l.title].filter(Boolean).join(' . ');
+}
+function usesPowerCord(record) {
+  if (!accessoriesApply(record)) return false;
+  var l = (record && record.listing) || {}, spec = l.item_specifics || {};
+  var typeText = [l.title, spec.Type, spec['Product Type'], record.ebay_category_name, record.visionData && record.visionData.item_name].filter(Boolean).join(' ');
+  var ev = powerEvidenceText(record);
+  if (ADAPTER_TEXT_RE.test(ev) && !CORD_TEXT_RE.test(ev)) return false;
+  return (CORD_TYPE_RE.test(typeText) && !NOT_CORD_ITEM_RE.test(typeText)) || CORD_TEXT_RE.test(ev);
+}
+/** The label for the power line: "Power cord" for a cord item, "Power supply / adapter" for an adapter item. */
+function powerLabel(record) { return usesPowerCord(record) ? 'Power cord' : 'Power supply / adapter'; }
+/**
+ * A cord item never says "Power supply / adapter: not included". That line becomes "Power cord: not included" (or is removed when the cord is
+ * ticked as included, where applyAccessoryWording then lists the cord). Returns true when the description changed.
+ */
+function fixPowerCordWording(record) {
+  var l = record && record.listing;
+  if (!l || !str(l.description_html) || !usesPowerCord(record)) return false;
+  var st = accessoryState(record);
+  var html = str(l.description_html), before = html;
+  var cordHeld = !!(st && st.power === true);
+  html = html.replace(/<li>\s*Power supply\s*\/\s*adapter\s*:\s*not included\s*\.?\s*<\/li>/gi, cordHeld ? '' : '<li>Power cord: not included</li>');
+  html = html.replace(/\bPower supply\s*\/\s*adapter\s*:\s*not included\b/gi, cordHeld ? 'Power cord included' : 'Power cord: not included');
+  var seen = false;                                              // one "Power cord: not included" line at most
+  html = html.replace(/<li>\s*Power cord\s*:\s*not included\s*\.?\s*<\/li>/gi, function (m) { if (seen) return ''; seen = true; return m; });
+  if (html === before) return false;
+  l.description_html = html;
+  return true;
 }
 /**
  * The saved accessory answers: record.meta.accessories = { confirmed, power, cables, other } from the intake boxes (true = included).
@@ -199,11 +268,12 @@ function applyAccessoryWording(record) {
     if (st[a.key] === false) {
       if (statesNotIncluded(html, a.key)) return;
       if (re.test(inc)) return;                                  // What's Included already lists it: never add "not included" next to it
-      var line = a.label + ': not included';
+      var line = (a.key === 'power' ? powerLabel(record) : a.label) + ': not included';
       html = addLiToIncluded(html, line); added.push(line);
     } else if (st[a.key] === true) {
       if (re.test(inc)) return;
-      html = addLiToIncluded(html, a.label); added.push(a.label);
+      var yes = a.key === 'power' ? powerLabel(record) : a.label;
+      html = addLiToIncluded(html, yes); added.push(yes);
     }
   });
   if (st.other && inc.toLowerCase().indexOf(st.other.toLowerCase()) < 0 && stripTags(html).toLowerCase().indexOf(st.other.toLowerCase()) < 0) {
@@ -221,6 +291,29 @@ function powerPreference(record) {
 /** Does a sold title say the power supply was left out? */
 function titleSaysNoPower(title) { return NOT_POWER_RE.test(str(title)) || /\b(?:no\s+(?:ac|psu|power)|w\/o\s+(?:ac|psu|power)|unit only|body only|head only)\b/i.test(str(title)); }
 
+/** True when a What's Included line lists a cable / power item as included (a "... : not included" or "no ..." line does not count). */
+function listedAsIncluded(html, key) {
+  var re = key === 'power' ? MENTION_POWER_RE : MENTION_CABLES_RE;
+  var m = /<h3>\s*What(?:'|&#39;|&rsquo;|’)s Included\s*<\/h3>([\s\S]*?)(?=<h3>|$)/i.exec(str(html));
+  if (!m) return false;
+  var items = m[1].split(/<\/li>|<\/p>|<br\s*\/?>/i).map(stripTags).filter(Boolean);
+  return items.some(function (t) {
+    if (STATE_NOT_RE.test(t)) return false;
+    // a line naming only the power cord ("Power cord", "AC cable") is not a data / video / network cable
+    if (key === 'cables') t = t.replace(/\b(?:(?:ac|mains)\s+(?:power\s+)?|power\s+)(?:cords?|cables?|leads?)\b/gi, ' ');
+    return re.test(t);
+  });
+}
+var ATTACHED_WORD = '(?:attached|built[\\s-]?in|captive|hard[\\s-]?wired|integrated|fixed|non[\\s-]?detachable|permanently\\s+(?:attached|connected))';
+var CABLE_ATTACHED_RE = new RegExp('\\b' + ATTACHED_WORD + '\\s+(?:\\w+\\s+){0,2}(?:cables?|cords?|leads?)\\b|\\b(?:cables?|cords?|leads?)\\s+(?:is\\s+|are\\s+)?(?:\\w+\\s+){0,2}' + ATTACHED_WORD + '\\b|\\b(?:with|has|have)\\s+(?:an?\\s+)?(?:attached|built[\\s-]?in)\\s+(?:\\w+\\s+)?(?:cables?|cords?)', 'i');
+/** The notes, the description, the condition box or the photo reading say the cable is attached to the item. */
+function cableAttached(record) {
+  var l = (record && record.listing) || {}, v = (record && record.visionData) || {};
+  var t = [notesText(record), descText(record), l.condition_box, v.item_name, v.notes, v.condition_notes, Array.isArray(v.features) ? v.features.join(' ') : v.features].filter(Boolean).join(' . ');
+  // "no attached cable", "without a built-in cord" say the opposite
+  t = t.replace(/\b(?:no|without|not|missing|lacks?)\s+(?:\w+\s+){0,2}?(?:attached|built[\s-]?in|captive|hard[\s-]?wired|integrated)\b[^.]*/gi, ' ');
+  return CABLE_ATTACHED_RE.test(t);
+}
 /**
  * The first photo shows everything included, no exceptions. `seen` is what the photo reading found: { power, cables } as true / false / null (unknown).
  * A saved answer that disagrees with a clear reading is a mismatch. Returns { status, mismatches[] } with status ok | mismatch | unchecked.
@@ -236,12 +329,16 @@ function compareAccessories(record, seen) {
     var re = a.key === 'power' ? MENTION_POWER_RE : MENTION_CABLES_RE;
     if (st[a.key] === null) {
       // nobody answered: the photo shows none and the listing says nothing either way
-      if (sv === false && !re.test(inc) && !statesNotIncluded(html, a.key)) out.push('The first photo shows no ' + a.short + ', and the listing does not say whether one is included.');
+      if (sv === false && !re.test(inc) && !statesNotIncluded(html, a.key)) out.push('The first photo shows no ' + (a.key === 'power' && usesPowerCord(record) ? 'power cord' : a.short) + ', and the listing does not say whether one is included.');
       return;
     }
     if (st.from[a.key] === 'notes') return;                              // the notes already say it: no photo argument
-    if (st[a.key] === true && sv === false) out.push(a.label + ' is ticked as included, but the first photo does not show one.');
-    if (st[a.key] === false && sv === true) out.push(a.label + ' is unticked, but the first photo shows one.');
+    if (st[a.key] === true && sv === false) out.push((a.key === 'power' ? powerLabel(record) : a.label) + ' is ticked as included, but the first photo does not show one.');
+    if (st[a.key] === false && sv === true) {
+      // the cable in the photo is attached to the item, or What's Included already lists it: not a mismatch
+      if (a.key === 'cables' && (listedAsIncluded(html, 'cables') || cableAttached(record))) return;
+      out.push((a.key === 'power' ? powerLabel(record) : a.label) + ' is unticked, but the first photo shows one.');
+    }
   });
   return { status: out.length ? 'mismatch' : 'ok', mismatches: out };
 }
@@ -258,6 +355,53 @@ function parseAccessoryReading(data) {
   if (!data || typeof data !== 'object') return null;
   function tri(v) { return v === true ? true : v === false ? false : null; }
   return { power: tri(data.power), cables: tri(data.cables), other: str(data.other).slice(0, 160) };
+}
+
+// ───────────────────────── 3b. every description has a Condition section ─────────────────────────
+
+var SECTION_ORDER = ['Overview', "What's Included", 'Condition', 'Testing Notes', 'Specifications'];
+var CLOSING_RE = /<p>\s*Please see pictures for condition and what(?:'|&#39;|’)s included\.[^<]*<\/p>/i;
+function sentencesOfPlain(t) { return stripTags(t).split(/(?<=[.!?])\s+/).map(function (x) { return x.trim(); }).filter(Boolean); }
+/**
+ * The Condition text for a description that has none: the condition box (the eBay condition text), minus any sentence the description already says
+ * in Testing Notes. With nothing left, the plain condition line for the saved condition ("Used. See photos.").
+ */
+function conditionSectionText(record) {
+  var l = record.listing || {}, html = str(l.description_html);
+  var tn = /<h3>\s*Testing Notes\s*<\/h3>([\s\S]*?)(?=<h3>|$)/i.exec(html);
+  var inTesting = tn ? stripTags(tn[1]).toLowerCase() : '';
+  var keep = sentencesOfPlain(l.condition_box).filter(function (x) { return !(inTesting && inTesting.indexOf(x.toLowerCase().replace(/[.!?]+$/, '')) >= 0 && x.length > 12); });
+  var text = keep.join(' ').trim();
+  if (text && !SALESY_RE.test(text)) return text;
+  try {
+    var cond = require('./xrt-condition');
+    var id = parseInt(l.condition_id || record.condition_id || (record.meta && record.meta.condition_id), 10) || 0;
+    return cond.fallbackConditionSentence({ listing: { condition_id: id || l.condition_id }, meta: record.meta || {}, condition_override: record.condition_override || null }, 'See photos.');
+  } catch (e) { return 'See photos.'; }
+}
+/** A Condition heading in any form the writer uses: h1-h6, or a bold / plain paragraph ("<p><b>Condition</b></p>", "<strong>Condition:</strong>"). A spec line "<li><b>Condition:</b> Used</li>" is not a section. */
+function hasConditionSection(html) {
+  var h = str(html);
+  return /<h[1-6][^>]*>\s*(?:<[^>]+>\s*)*Condition\b/i.test(h)
+    || /<(?:p|div)[^>]*>\s*(?:<(?:b|strong|u|em|span)[^>]*>\s*)+Condition(?:\s+(?:details|notes|report))?\s*:?\s*(?:<\/(?:b|strong|u|em|span)>\s*)+\s*(?::\s*)?(?:<\/(?:p|div)>|<br|$)/i.test(h)
+    || /<(?:p|div)[^>]*>\s*Condition(?:\s+(?:details|notes|report))?\s*:?\s*<\/(?:p|div)>/i.test(h);
+}
+/** Adds <h3>Condition</h3> in its place (after What's Included, before Testing Notes / Specifications / the closing line) when the description has none. */
+function ensureConditionSection(record) {
+  var l = record && record.listing;
+  var html = str(l && l.description_html);
+  if (!html || hasConditionSection(html)) return false;
+  var text = conditionSectionText(record);
+  if (!text) return false;
+  var block = '<h3>Condition</h3>\n<p>' + escHtml(text) + '</p>\n';
+  var at = -1, re = /<h3>\s*([^<]+?)\s*<\/h3>/gi, m, afterIdx = SECTION_ORDER.indexOf('Condition');
+  while ((m = re.exec(html))) {
+    var k = SECTION_ORDER.indexOf(m[1].replace(/&#39;|&rsquo;|’/g, "'"));
+    if (k > afterIdx) { at = m.index; break; }
+  }
+  if (at < 0) { var c = CLOSING_RE.exec(html); at = c ? c.index : html.length; }
+  l.description_html = html.slice(0, at) + (at > 0 && !/\n$/.test(html.slice(0, at)) ? '\n' : '') + block + html.slice(at);
+  return true;
 }
 
 // ───────────────────────── 3. writer cleanup ─────────────────────────
@@ -548,7 +692,10 @@ function polishRecord(record, extraNotes) {
   stripPhotoStand(record, extraNotes);
   if (l.title) { var t = cleanTitle(l.title); if (t !== l.title) l.title = t; }
   cleanDescription(record);
+  ensureConditionSection(record);
+  fixPowerCordWording(record);
   applyAccessoryWording(record);
+  if (l.item_specifics) dropSkuIdentifiers(l.item_specifics, record.sku || (record.meta && record.meta.sku), l.custom_sku);
   return record;
 }
 
@@ -557,5 +704,5 @@ module.exports = {
   accessoriesApply: accessoriesApply, accessoryState: accessoryState, accessoryConflicts: accessoryConflicts, accessoriesNotIncludedIn: accessoriesNotIncludedIn, notesSayNotIncluded: notesSayNotIncluded, applyAccessoryWording: applyAccessoryWording,
   powerPreference: powerPreference, titleSaysNoPower: titleSaysNoPower, compareAccessories: compareAccessories, accessoryPrompt: accessoryPrompt,
   parseAccessoryReading: parseAccessoryReading, cleanTitle: cleanTitle, cleanDescription: cleanDescription, factualOverview: factualOverview,
-  polishRecord: polishRecord, stripPhotoStand: stripPhotoStand, cutStandFromHtml: cutStandFromHtml, cutStandFromUnit: cutStandFromUnit, noteMentionsStand: noteMentionsStand, PHOTO_STAND_RULE: PHOTO_STAND_RULE, cleanIncludesText: cleanIncludesText, ACC_KEYS: ACC_KEYS, SALESY_RE: SALESY_RE
+  polishRecord: polishRecord, stripPhotoStand: stripPhotoStand, cutStandFromHtml: cutStandFromHtml, cutStandFromUnit: cutStandFromUnit, noteMentionsStand: noteMentionsStand, PHOTO_STAND_RULE: PHOTO_STAND_RULE, cleanIncludesText: cleanIncludesText, isOwnSku: isOwnSku, dropSkuIdentifiers: dropSkuIdentifiers, usesPowerCord: usesPowerCord, fixPowerCordWording: fixPowerCordWording, cableAttached: cableAttached, ensureConditionSection: ensureConditionSection, ACC_KEYS: ACC_KEYS, SALESY_RE: SALESY_RE
 };

@@ -18,6 +18,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
 const cond = require('./xrt-condition');
+const testLevel = require('./xrt-test-level');
 const ops = require('./xrt-seller-ops');
 const access = require('./xrt-access');
 const page = require('./xrt-listings2-page');
@@ -502,14 +503,15 @@ function fillSpecificsFromFacts(record) {
   var specLines = {};
   desc.replace(/<li>\s*([^:<]{2,40}):\s*([^<]+?)\s*<\/li>/gi, function (_m, k, v) { specLines[k.trim().toLowerCase()] = v.replace(/\.$/, '').trim(); return ''; });
   var ident = (record.meta && record.meta.identified_item) || {};
-  var identMap = { brand: ident.brand, model: ident.model, mpn: ident.mpn || ident.part_number, type: ident.type };
+  var ownSku = function (v) { return polish.isOwnSku(v, record.sku, listing.custom_sku); };
+  var identMap = { brand: ident.brand, model: ownSku(ident.model) ? '' : ident.model, mpn: ownSku(ident.mpn || ident.part_number) ? '' : (ident.mpn || ident.part_number), type: ident.type };
   var title = ' ' + String(listing.title || '').toLowerCase() + ' ';
   aspectList(record).forEach(function (a) {
     if (!(a.required || a.recommended) || hasValue(spec, a.name)) return;
     var key = a.name.toLowerCase();
     var val = '', from = '';
     var real = function (v) { return v && !PLACEHOLDER_RE.test(String(v).trim()); };
-    if (real(specLines[key])) { val = specLines[key]; from = 'description'; }
+    if (real(specLines[key]) && !((key === 'model' || key === 'mpn') && ownSku(specLines[key]))) { val = specLines[key]; from = 'description'; }
     else if (real(identMap[key])) { val = String(identMap[key]).trim(); from = 'identified item'; }
     else if (a.values && a.values.length) {
       var inTitle = a.values.filter(function (v) { return v && new RegExp('(^|[^a-z0-9])' + String(v).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(title); });
@@ -519,7 +521,7 @@ function fillSpecificsFromFacts(record) {
     if (!val && key === 'mpn') {
       var modelKey = Object.keys(spec).filter(function (k) { return k.toLowerCase() === 'model'; })[0];
       var modelVal = (modelKey && hasValue(spec, modelKey) ? String(spec[modelKey]) : '') || String(ident.model || '');
-      if (real(modelVal)) { val = modelVal.trim(); from = 'model number'; }
+      if (real(modelVal) && !ownSku(modelVal)) { val = modelVal.trim(); from = 'model number'; }
     }
     if (!val || PLACEHOLDER_RE.test(val)) return;
     if (a.values && a.values.length) {
@@ -832,6 +834,8 @@ function attentionReasons(record, ctx) {
   var payloadSpecs = specificsForPayload(record);
   var longSpecs = Object.keys(payloadSpecs).filter(function (k) { return k.length > 65 || specValueParts(payloadSpecs[k]).some(function (v) { return v.length > 65; }); });
   if (longSpecs.length) add('spec_long', 'These specifics are over 65 characters, which eBay refuses: ' + longSpecs.join(', ') + '.', true);
+  // eBay refuses a listing that lacks a required specific, and the publish gate stops with "Missing required specifics". Say so on the card now, in plain words.
+  if (!record.ebay_item_id && sr.missingRequired.length) reasons.unshift({ code: 'spec_required_missing', blocking: false, button: null, text: 'eBay requires ' + sr.missingRequired.join(', ') + ' for this category and it is empty, so this cannot be listed yet. Fill it in, or enter Does Not Apply where eBay accepts it. It is never filled in for you.'}); // first, so the card's first three lines always show it
   if (sr.missing.length) add('spec_missing', "Couldn't find: " + sr.missing.join(', ') + '.', false);
   if (sr.unconfirmed.length) add('spec_unconfirmed', 'Unconfirmed: ' + sr.unconfirmed.join(', ') + '.', false);
 
@@ -866,6 +870,20 @@ var STATUS_LABEL = {
 
 // ───────────────────────── the review record (spec 4.13) ─────────────────────────
 
+/** The test level shown beside the condition buttons: stored key (or '' for an old record), its label, the one-line hint, and the unusual-pair check. */
+function testLevelInfo(record, condId) {
+  var stored = testLevel.hasStoredLevel(record);
+  var key = testLevel.levelOf(record);
+  var mm = stored ? testLevel.mismatchOf(condId, key) : null;
+  var m = (record && record.meta) || {};
+  return {
+    key: stored ? key : '', label: stored ? testLevel.LEVEL_LABELS[key] : '', stored: stored,
+    old_equivalent: stored ? '' : testLevel.LEVEL_LABELS[key],
+    hint: testLevel.hintLine(cond.recordHintText(record)),
+    mismatch: mm ? { code: mm.code, cond: mm.cond, suggest_as_is: !!mm.suggestAsIs, why: testLevel.whyPrompt(condId), has_reason: !!(m.mismatch_reason || testLevel.flawFromNotes(cond.sellerNotesBlob(record))) } : null,
+    levels: testLevel.LEVELS.map(function (k) { return { key: k, label: testLevel.LEVEL_LABELS[k] }; })
+  };
+}
 function conditionLabel(id) {
   var hit = CONDITIONS.filter(function (c) { return c.id === Number(id); })[0];
   return hit ? hit.label : String(cond.conditionChoiceLabel(id) || '').replace(/\s*\(\d+\)\s*$/, '');
@@ -945,6 +963,7 @@ function reviewRecord(record, ctx) {
       source_text: accept.source === 'item' ? (accept.pct + '% of price, set for this item') : (accept.pct + '% of price, from Settings')
     },
     condition: { id: condId, label: conditionLabel(condId), text: listing.condition_box || '', chosen: !cond.conditionNeedsChoice(record) },
+    test_level: testLevelInfo(record, condId),
     description_html: listing.description_html || '',
     included: inc.included, not_included: inc.notIncluded,
     specifics: sr.items, specifics_missing: sr.missing, specifics_missing_required: sr.missingRequired,
@@ -1360,7 +1379,7 @@ function tidyDraft(record, ctx) {
   if (listing.price_override && num(listing.price_override.price) > 0) return null;        // a price Kendall typed: the draft is his
   var changes = [];
   var before = { title: listing.title, desc: listing.description_html, hold: flagKey(listing.price_hold), kendall: flagKey(listing.price_needs_kendall) };
-  var textRec = { sku: record.sku, meta: record.meta, listing: JSON.parse(JSON.stringify({ title: listing.title, description_html: listing.description_html, item_specifics: listing.item_specifics, is_lot: listing.is_lot, lot_quantity: listing.lot_quantity, condition_box: listing.condition_box })),
+  var textRec = { sku: record.sku, meta: record.meta, listing: JSON.parse(JSON.stringify({ title: listing.title, description_html: listing.description_html, item_specifics: listing.item_specifics, is_lot: listing.is_lot, lot_quantity: listing.lot_quantity, condition_box: listing.condition_box, condition_id: listing.condition_id, custom_sku: listing.custom_sku })),
     ebay_category_name: record.ebay_category_name, visionData: record.visionData };
   textRec.listing.description_html = editedByPerson(record, 'description_html') ? '' : listing.description_html;
   if (textRec.listing.description_html || !editedByPerson(record, 'title')) {
@@ -1369,6 +1388,21 @@ function tidyDraft(record, ctx) {
     if (titleOk && textRec.listing.title !== listing.title) { listing.title = textRec.listing.title; changes.push('title'); }
     if (textRec.listing.description_html && textRec.listing.description_html !== listing.description_html) { listing.description_html = textRec.listing.description_html; changes.push('description'); }
     if (textRec.listing.dropped_sections) listing.dropped_sections = textRec.listing.dropped_sections; else delete listing.dropped_sections;
+    // the item's own SKU (the sticker number) is never its Model or MPN
+    if (listing.item_specifics) {
+      var skuGone = polish.dropSkuIdentifiers(listing.item_specifics, record.sku, listing.custom_sku);
+      if (skuGone.length) changes.push('item specifics');
+    }
+  }
+  // The stored first-photo check is what the card shows. An unconfirmed check with a stored photo reading is recomputed with today's rules, so a
+  // mismatch that no longer holds (cable attached or listed) goes away and a real one stays. Confirmed checks and the accessory answers are never touched.
+  var chk = listing.accessory_check;
+  if (chk && !chk.confirmed && chk.status !== 'confirmed' && chk.seen && typeof chk.seen === 'object' && polish.accessoriesApply(record)) {
+    var cmp = polish.compareAccessories(record, chk.seen);
+    if (cmp.status !== 'unchecked' && (cmp.status !== chk.status || JSON.stringify(cmp.mismatches) !== JSON.stringify(chk.mismatches || []))) {
+      chk.status = cmp.status; chk.mismatches = cmp.mismatches;
+      changes.push('accessory check');
+    }
   }
   var kendallPriced = listing.price_override && num(listing.price_override.price) > 0;
   var basis = String(listing.price_basis || '');
@@ -1395,7 +1429,7 @@ function stripAccessoryLines(html, prior) {
   return h;
 }
 
-var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics', 'accessories'];
+var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'test_level', 'test_reason', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics', 'accessories'];
 var ADMIN_ONLY_FIELDS = ['price', 'accept_pct', 'actual_package', 'clear_box', 'clear_actual_package'];
 
 function who(role) { return role === 'admin' ? 'Kendall' : role === 'system' ? 'System' : 'Reese'; }
@@ -1456,6 +1490,26 @@ function applyEdit(record, field, value, role, ctx) {
         var retitled = cond.titleForCondition(listing.title, cid, 80);
         if (retitled !== listing.title) { var oldT = listing.title; listing.title = retitled; logEdit(record, 'title', oldT, retitled, role); }
       }
+      break;
+    }
+    case 'test_level': {
+      var lv = testLevel.normalizeLevel(value);
+      if (!lv) return { ok: false, status: 400, error: 'Pick a test level: Not tested, Power only, Main function works, or No power.' };
+      from = testLevel.levelOf(record);
+      record.meta.test_level = lv;
+      record.meta.powerTest = lv === 'no_power' ? 'Fail' : (lv === 'not_tested' ? 'N/A' : 'Pass');
+      record.meta.parts_spoken = !!(lv === 'no_power' || String(record.meta.grade || '').toUpperCase() === 'D');
+      delete record.meta.mismatch_reason;
+      logEdit(record, 'test_level', testLevel.LEVEL_LABELS[from] || from, testLevel.LEVEL_LABELS[lv], role);
+      break;
+    }
+    case 'test_reason': {
+      var why = String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (why.length < 3) return { ok: false, status: 400, error: 'Type a short reason.' };
+      record.meta.mismatch_reason = why;
+      // the answer goes into the notes, like anything else Reese says
+      if (String(record.meta.notes || '').indexOf(why) < 0) record.meta.notes = [record.meta.notes, why].filter(Boolean).join('. ');
+      logEdit(record, 'test_reason', '', why, role);
       break;
     }
     case 'price': {
@@ -2279,6 +2333,22 @@ function handleRequest(req, res, ctx) {
             if (result.ok && result.warnings) warns = warns.concat(result.warnings);
           }
           if (!result.ok) { send(res, result.status || 400, { success: false, error: result.error }); return; }
+          // Test level + condition: an unusual pair needs Reese's reason. The condition text then follows the pair (fixed sentences),
+          // unless the same save typed the condition text by hand.
+          var condMoved = (cond.savedConditionId(record) || num(record.listing && record.listing.condition_id) || 0) !== (cond.savedConditionId(working) || num(working.listing.condition_id) || 0);
+          if (keys.indexOf('test_level') >= 0 || keys.indexOf('test_reason') >= 0 || condMoved) {
+            var lvChanged = testLevel.hasStoredLevel(working);
+            if (lvChanged) {
+              var cidNow2 = cond.savedConditionId(working) || num(working.listing.condition_id) || 3000;
+              var mm = testLevel.mismatchOf(cidNow2, testLevel.levelOf(working));
+              var haveWhy = !!(working.meta.mismatch_reason || testLevel.flawFromNotes(cond.sellerNotesBlob(working)));
+              if (mm && !haveWhy) {
+                send(res, 409, { success: false, needs_reason: true, why: testLevel.whyPrompt(cidNow2), mismatch: mm.code, suggest_as_is: !!mm.suggestAsIs, error: testLevel.whyPrompt(cidNow2) + ' Type a short reason, then save again.' });
+                return;
+              }
+              if (keys.indexOf('condition_box') < 0) cond.finalizeTestLevel(working, '', { replace: true });
+            }
+          }
           writeRecord(dataDir, working);
           toArchive.forEach(function (stem) { try { archivePhotoFile(dataDir, working.sku, stem); } catch (e4) { /* the record is saved; the file stays where it is */ } });
           send(res, 200, { success: true, warnings: warns, review: reviewRecord(working, ctxNow) });

@@ -777,7 +777,8 @@ test('round 4 / 3. the "Take off this page" partial result has its original word
   assert.ok(src.includes("were taken off. The rest changed while you were looking.</div>"));
   const hide = src.slice(src.indexOf('function hideListed'), src.indexOf('// Tidy unlisted drafts'));
   assert.ok(!/Tidy|busy/i.test(hide));
-  const orig = require('child_process').execSync('git show e77adff:xrt-listings2-page.js', { cwd: path.join(__dirname, '..'), maxBuffer: 1 << 26 }).toString();
+  // Fixture = the one line of xrt-listings2-page.js at e77adff that holds 'were taken off.' (no git history needed; CI checkout is shallow).
+  const orig = fs.readFileSync(path.join(__dirname, 'fixtures', 'listings2-page-e77adff-take-off-line.txt'), 'utf8');
   const line = function (t) { return (t.split('\n').filter(function (l) { return l.includes('were taken off.'); })[0] || ''); };
   assert.equal(line(src), line(orig), 'the line is identical to main');
 });
