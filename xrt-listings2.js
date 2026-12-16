@@ -503,14 +503,15 @@ function fillSpecificsFromFacts(record) {
   var specLines = {};
   desc.replace(/<li>\s*([^:<]{2,40}):\s*([^<]+?)\s*<\/li>/gi, function (_m, k, v) { specLines[k.trim().toLowerCase()] = v.replace(/\.$/, '').trim(); return ''; });
   var ident = (record.meta && record.meta.identified_item) || {};
-  var identMap = { brand: ident.brand, model: ident.model, mpn: ident.mpn || ident.part_number, type: ident.type };
+  var ownSku = function (v) { return polish.isOwnSku(v, record.sku, listing.custom_sku); };
+  var identMap = { brand: ident.brand, model: ownSku(ident.model) ? '' : ident.model, mpn: ownSku(ident.mpn || ident.part_number) ? '' : (ident.mpn || ident.part_number), type: ident.type };
   var title = ' ' + String(listing.title || '').toLowerCase() + ' ';
   aspectList(record).forEach(function (a) {
     if (!(a.required || a.recommended) || hasValue(spec, a.name)) return;
     var key = a.name.toLowerCase();
     var val = '', from = '';
     var real = function (v) { return v && !PLACEHOLDER_RE.test(String(v).trim()); };
-    if (real(specLines[key])) { val = specLines[key]; from = 'description'; }
+    if (real(specLines[key]) && !((key === 'model' || key === 'mpn') && ownSku(specLines[key]))) { val = specLines[key]; from = 'description'; }
     else if (real(identMap[key])) { val = String(identMap[key]).trim(); from = 'identified item'; }
     else if (a.values && a.values.length) {
       var inTitle = a.values.filter(function (v) { return v && new RegExp('(^|[^a-z0-9])' + String(v).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(title); });
@@ -520,7 +521,7 @@ function fillSpecificsFromFacts(record) {
     if (!val && key === 'mpn') {
       var modelKey = Object.keys(spec).filter(function (k) { return k.toLowerCase() === 'model'; })[0];
       var modelVal = (modelKey && hasValue(spec, modelKey) ? String(spec[modelKey]) : '') || String(ident.model || '');
-      if (real(modelVal)) { val = modelVal.trim(); from = 'model number'; }
+      if (real(modelVal) && !ownSku(modelVal)) { val = modelVal.trim(); from = 'model number'; }
     }
     if (!val || PLACEHOLDER_RE.test(val)) return;
     if (a.values && a.values.length) {
@@ -1376,7 +1377,7 @@ function tidyDraft(record, ctx) {
   if (listing.price_override && num(listing.price_override.price) > 0) return null;        // a price Kendall typed: the draft is his
   var changes = [];
   var before = { title: listing.title, desc: listing.description_html, hold: flagKey(listing.price_hold), kendall: flagKey(listing.price_needs_kendall) };
-  var textRec = { sku: record.sku, meta: record.meta, listing: JSON.parse(JSON.stringify({ title: listing.title, description_html: listing.description_html, item_specifics: listing.item_specifics, is_lot: listing.is_lot, lot_quantity: listing.lot_quantity, condition_box: listing.condition_box })),
+  var textRec = { sku: record.sku, meta: record.meta, listing: JSON.parse(JSON.stringify({ title: listing.title, description_html: listing.description_html, item_specifics: listing.item_specifics, is_lot: listing.is_lot, lot_quantity: listing.lot_quantity, condition_box: listing.condition_box, condition_id: listing.condition_id, custom_sku: listing.custom_sku })),
     ebay_category_name: record.ebay_category_name, visionData: record.visionData };
   textRec.listing.description_html = editedByPerson(record, 'description_html') ? '' : listing.description_html;
   if (textRec.listing.description_html || !editedByPerson(record, 'title')) {
@@ -1385,6 +1386,11 @@ function tidyDraft(record, ctx) {
     if (titleOk && textRec.listing.title !== listing.title) { listing.title = textRec.listing.title; changes.push('title'); }
     if (textRec.listing.description_html && textRec.listing.description_html !== listing.description_html) { listing.description_html = textRec.listing.description_html; changes.push('description'); }
     if (textRec.listing.dropped_sections) listing.dropped_sections = textRec.listing.dropped_sections; else delete listing.dropped_sections;
+    // the item's own SKU (the sticker number) is never its Model or MPN
+    if (listing.item_specifics) {
+      var skuGone = polish.dropSkuIdentifiers(listing.item_specifics, record.sku, listing.custom_sku);
+      if (skuGone.length) changes.push('item specifics');
+    }
   }
   var kendallPriced = listing.price_override && num(listing.price_override.price) > 0;
   var basis = String(listing.price_basis || '');

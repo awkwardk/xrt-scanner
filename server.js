@@ -5604,7 +5604,7 @@ function buildVoiceListingRecord(sku, parsedVoice, shelf, photoCount, extra){
 
   var specifics = {};
   if(p.brand) specifics.Brand = p.brand;
-  if(p.model){ specifics.Model = p.model; specifics.MPN = p.model; }
+  if(p.model && !require('./xrt-listing-polish').isOwnSku(p.model, sku)){ specifics.Model = p.model; specifics.MPN = p.model; }   // the SKU sticker number is not a model
   if(p.product_type) specifics.Type = p.product_type;
   if(p.features && p.features.length) specifics.Features = p.features.slice();
 
@@ -5941,7 +5941,8 @@ function assembleVoiceRecordFromAI(sku, shelf, saved, transcript, pvHints, winfo
 
   var specifics = (aiData.item_specifics && typeof aiData.item_specifics === 'object' && !Array.isArray(aiData.item_specifics)) ? aiData.item_specifics : {};
   if(!specifics.Brand && (v.brand || pvHints.brand)) specifics.Brand = v.brand || pvHints.brand;
-  if(!specifics.Model && (v.model || pvHints.model)){ specifics.Model = v.model || pvHints.model; if(!specifics.MPN) specifics.MPN = specifics.Model; }
+  require('./xrt-listing-polish').dropSkuIdentifiers(specifics, sku, String(sku) + (shelf ? '-' + shelf : ''));   // a Model/MPN the writer copied from the SKU sticker
+  if(!specifics.Model && (v.model || pvHints.model) && !require('./xrt-listing-polish').isOwnSku(v.model || pvHints.model, sku)){ specifics.Model = v.model || pvHints.model; if(!specifics.MPN) specifics.MPN = specifics.Model; }
   applyLotSpecific(specifics, isLot, lotQty);
   // Established rule: serial numbers are never surfaced in item_specifics.
   Object.keys(specifics).forEach(function(k){ if(/^serial(\s|_)?(number|no\.?|#)?$/i.test(String(k).trim()) || /^s\/?n$/i.test(String(k).trim())) delete specifics[k]; });
@@ -11480,8 +11481,11 @@ function processItem(item, callback) {
       Object.keys(listing.item_specifics).forEach(function(k){ if(/^serial(\s|_)?(number|no\.?|#)?$/i.test(String(k).trim()) || /^s\/?n$/i.test(String(k).trim())){ delete listing.item_specifics[k]; } });
       // Seed Brand/Model/MPN from vision data when the model left them blank
       if(!listing.item_specifics.Brand && visionData.brand) listing.item_specifics.Brand = visionData.brand;
-      if(!listing.item_specifics.Model && visionData.model) listing.item_specifics.Model = visionData.model;
-      if(!listing.item_specifics.MPN && visionData.model) listing.item_specifics.MPN = visionData.model;
+      var _skuPolish = require('./xrt-listing-polish');
+      _skuPolish.dropSkuIdentifiers(listing.item_specifics, sku, customSku);   // never the item's own SKU (the sticker number) as Model / MPN
+      var _visionModel = (visionData.model && !_skuPolish.isOwnSku(visionData.model, sku, customSku)) ? visionData.model : '';
+      if(!listing.item_specifics.Model && _visionModel) listing.item_specifics.Model = _visionModel;
+      if(!listing.item_specifics.MPN && _visionModel) listing.item_specifics.MPN = _visionModel;
       if(!listing.item_specifics.MPN && listing.item_specifics.Model && !/does not apply/i.test(String(listing.item_specifics.Model))) listing.item_specifics.MPN = listing.item_specifics.Model;   // no separate MPN: the model number
       listing.parts_repair = isPartsRepair || !!listing.parts_repair;
       if(isPartsRepair && partsRepairPrice > 0){
