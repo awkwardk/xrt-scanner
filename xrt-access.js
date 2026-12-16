@@ -154,7 +154,7 @@ function checklistOk(body){
   var c = body.photo_checklist || {};
   // No powered-on photo exists for Not tested or No power, so the box is not required then.
   var lvl = require('./xrt-test-level').normalizeLevel(body.test_level);
-  var skipPower = body.powerTest === 'N/A' || body.powerTest === 'NA' || lvl === 'not_tested' || lvl === 'no_power';
+  var skipPower = body.powerTest === 'N/A' || body.powerTest === 'NA' || lvl === 'not_tested' || lvl === 'no_power' || lvl === 'non_electrical';
   var missing = PHOTO_CHECKS.filter(function(k){
     if(k === 'powered' && skipPower) return false;
     return !c[k];

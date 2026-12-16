@@ -89,6 +89,19 @@ var CSS = [
   '.bar.on{display:block}',
   '.bar button{width:100%}',
   '.bar button+button{margin-top:6px}',
+  '.listrow{flex:1 0 100%;display:flex;gap:8px}',
+  '.listrow button[data-act="list"]{flex:1 1 0}',
+  '.listrow button[data-act="schedtoggle"]{flex:0 0 auto;min-width:96px}',
+  '.barrow{display:flex;gap:6px}',
+  '.barrow button{flex:1 1 0;min-width:0;margin-top:0!important;padding:0 6px}',
+  '.schedwrap{display:none;margin-bottom:6px}',
+  '.schedwrap label{display:block;font-size:13px;margin-bottom:2px}',
+  '.schedwrap input,.schedrow input{width:100%;min-width:0;min-height:44px;border:1px solid #b8bec6;border-radius:8px;padding:6px 8px;box-sizing:border-box}',
+  '.schedrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:0 12px 10px}',
+  '.schedrow label{flex:1 0 100%;font-size:13px}',
+  '.schedrow input{flex:1 1 150px}',
+  '.schedrow button{flex:0 0 auto;min-width:96px}',
+  '.schednote{font-size:13px;line-height:1.3;color:#4a148c;padding:0 12px 8px}',
   '#selall{min-height:44px;border-radius:22px;padding:0 14px;margin-top:6px}',
   '#selall.on{background:#1d2125;color:#fff;border-color:#1d2125}',
   '.sel.hide{left:auto;right:4px}',
@@ -140,10 +153,40 @@ var CSS = [
 
 var CLIENT = String(function () {
   var ROLE = window.__ROLE__;
-  var state = { items: [], counts: {}, settings: {}, filter: 'all', open: {}, selected: {}, hideSel: {}, busy: {}, bulk: null, viewer: null };
+  var state = { items: [], counts: {}, settings: {}, filter: 'all', open: {}, selected: {}, hideSel: {}, busy: {}, bulk: null, viewer: null, schedAt: {} };
   var $ = function (s, r) { return (r || document).querySelector(s); };
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function money(n) { return '$' + Number(n || 0).toFixed(2); }
+  // ───── scheduling (Pacific pickers; the server gets and checks a UTC time) ─────
+  var PT = 'America/Los_Angeles', SCHED_MAX_DAYS = 21;
+  function ptParts(ms) {
+    var f = new Intl.DateTimeFormat('en-US', { timeZone: PT, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    var o = {}; f.formatToParts(new Date(ms)).forEach(function (p) { o[p.type] = p.value; });
+    if (o.hour === '24') o.hour = '00';
+    return o;
+  }
+  function ptInputValue(ms) { var o = ptParts(ms); return o.year + '-' + o.month + '-' + o.day + 'T' + o.hour + ':' + o.minute; }
+  function ptOffset(ms) { var o = ptParts(ms); return Date.UTC(+o.year, +o.month - 1, +o.day, +o.hour, +o.minute, +o.second) - Math.floor(ms / 1000) * 1000; }
+  // a picker value ("2026-12-20T09:00", read as Pacific wall time) to a UTC ISO string
+  function pacificToIso(v) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(v || '')); if (!m) return null;
+    var wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]), g = wall;
+    for (var i = 0; i < 3; i++) g = wall - ptOffset(g);
+    return new Date(g).toISOString();
+  }
+  function fmtPacific(iso) {
+    try { return new Date(iso).toLocaleString('en-US', { timeZone: PT, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }); } catch (e) { return String(iso); }
+  }
+  function schedBounds() { var n = Date.now(); return { min: ptInputValue(n), max: ptInputValue(n + SCHED_MAX_DAYS * 86400000) }; }
+  // the same rules the server applies; the server still decides
+  function checkSched(v) {
+    if (!v) return { error: 'Pick a date and time first (Pacific).' };
+    var iso = pacificToIso(v), ms = iso ? Date.parse(iso) : NaN;
+    if (isNaN(ms)) return { error: 'That is not a valid date and time.' };
+    if (ms <= Date.now() + 60000) return { error: 'That time is in the past. Pick a time in the future.' };
+    if (ms > Date.now() + SCHED_MAX_DAYS * 86400000) return { error: 'eBay only lets a listing be scheduled up to ' + SCHED_MAX_DAYS + ' days ahead.' };
+    return { iso: iso };
+  }
   function api(method, url, body) {
     return fetch(url, { method: method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' })
       .then(function (r) { return r.json().then(function (j) { j.__status = r.status; return j; }); });
@@ -169,11 +212,11 @@ var CLIENT = String(function () {
   if (liveoffBtn) liveoffBtn.onclick = function () { api('POST', '/api/listings2/settings', { live_send: false }).then(function () { load(); }); };
 
   function chips() {
-    var c = state.counts, defs = [['all', 'All'], ['needs_attention', 'Needs attention'], ['ready_for_kendall', 'Ready for Kendall'], ['ready', 'Ready'], ['listed', 'Listed'], ['live_issues', 'Live issues']];
+    var c = state.counts, defs = [['all', 'All'], ['needs_attention', 'Needs attention'], ['ready_for_kendall', 'Ready for Kendall'], ['ready', 'Ready'], ['listed', 'Listed'], ['scheduled', 'Scheduled'], ['live_issues', 'Live issues']];
     $('#chips').innerHTML = defs.map(function (d) {
       return '<button class="chip' + (state.filter === d[0] ? ' on' : '') + '" data-filter="' + d[0] + '">' + d[1] + ' ' + (c[d[0]] || 0) + '</button>';
     }).join('');
-    $('#count').textContent = 'Listings (' + (c.all || 0) + ')';
+    $('#count').textContent = 'Listings (' + (c.all || 0) + ')' + (c.scheduled ? ' - ' + c.scheduled + ' scheduled' : '');
   }
 
   function lotButtons(it, x) {
@@ -219,6 +262,10 @@ var CLIENT = String(function () {
     var t = it.status_label;
     if (it.status === 'needs_attention') t += ' (' + it.attention.length + ')';
     if (it.status === 'listed' && it.listed) t = 'Listed. <a href="' + esc(it.listed.url) + '" target="_blank" rel="noopener">eBay item ' + esc(it.listed.item_id) + '</a>';
+    if (it.status === 'listed' && it.listed && it.scheduled_for) {
+      var past = Date.parse(it.scheduled_for) <= Date.now();
+      t = (past ? 'Scheduled start was ' : 'Scheduled for ') + esc(fmtPacific(it.scheduled_for)) + '. <a href="' + esc(it.listed.url) + '" target="_blank" rel="noopener">eBay item ' + esc(it.listed.item_id) + '</a>';
+    }
     if (it.status === 'ready_for_kendall' && it.approval && it.approval.sent_by) t += ' (' + esc(it.approval.sent_by) + ')';
     var line = '<div class="status ' + it.status + '">' + (it.status === 'listed' ? t : esc(t).replace(/&amp;/g, '&')) + '</div>';
     // Approve (mark Ready) and Regenerate sit beside the status, so the card does not grow a row. Never on a listed card.
@@ -227,9 +274,22 @@ var CLIENT = String(function () {
       if (ROLE === 'admin' && it.status === 'needs_attention' && it.can_approve) btns += '<button class="approvebtn" data-act="approve_ready" data-sku="' + it.sku + '" aria-label="Approve and mark Ready">Approve</button>';
       if (it.can_regenerate) btns += '<button data-act="regen" data-sku="' + it.sku + '">Regenerate</button>';
     }
+    if (it.status === 'listed' && it.scheduled_for) line += '<div class="schednote" id="schednote_' + it.sku + '">To reschedule or cancel this listing, use your scheduled items in My eBay. This page does not change a scheduled listing.</div>';
     return btns ? '<div class="statusrow ' + it.status + '">' + line + btns + '</div>' : line;
   }
 
+  // Schedule on eBay: a Schedule button on an unlisted card that can be listed. It opens a Pacific picker (kept closed so the card stays short).
+  function schedBtn(it, blocked) {
+    if (blocked || it.protected) return '';                       // a card that cannot be listed cannot be scheduled
+    return '<button data-act="schedtoggle" data-sku="' + it.sku + '" aria-expanded="' + (state.open[it.sku + ':sched'] ? 'true' : 'false') + '">Schedule</button>';
+  }
+  function schedRow(it) {
+    if (!state.open[it.sku + ':sched'] || it.protected || it.status === 'listed') return '';
+    var b = schedBounds();
+    return '<div class="schedrow"><label for="schedat_' + it.sku + '">Start on eBay at (Pacific time)</label>'
+      + '<input type="datetime-local" id="schedat_' + it.sku + '" data-schedat="' + it.sku + '" min="' + b.min + '" max="' + b.max + '" value="' + esc(state.schedAt[it.sku] || '') + '">'
+      + '<button class="main" data-act="schedule" data-sku="' + it.sku + '">Schedule on eBay</button></div>';
+  }
   function buttonsHtml(it) {
     var s = it.status, a = '';
     var l2 = state.settings;
@@ -242,9 +302,9 @@ var CLIENT = String(function () {
       var blocks = (it.attention || []).some(function (r) { return r.blocking; });
       if (ROLE === 'admin') {
         if (s === 'ready_for_kendall') a += '<button data-act="approve" data-sku="' + it.sku + '">Approve</button><button data-act="sendback" data-sku="' + it.sku + '">Send back</button>';
-        a = '<button class="main" data-act="list" data-sku="' + it.sku + '"' + (blocks ? ' disabled' : '') + '>List on eBay</button>' + a;
+        a = '<div class="listrow"><button class="main" data-act="list" data-sku="' + it.sku + '"' + (blocks ? ' disabled' : '') + '>List on eBay</button>' + schedBtn(it, blocks) + '</div>' + a;
       } else if (l2.reese_can_list && s === 'ready') {
-        a = '<button class="main" data-act="list" data-sku="' + it.sku + '">List on eBay</button>' + a;
+        a = '<div class="listrow"><button class="main" data-act="list" data-sku="' + it.sku + '">List on eBay</button>' + schedBtn(it, false) + '</div>' + a;
       } else if (s === 'ready_for_kendall') {
         a = '<button class="main" data-act="list" data-sku="' + it.sku + '" disabled>Waiting for Kendall\'s approval</button>' + a;
       } else {
@@ -252,7 +312,7 @@ var CLIENT = String(function () {
       }
     }
     a += '<button data-act="details" data-sku="' + it.sku + '">Details</button><button data-act="photos" data-sku="' + it.sku + '">Photos</button><button data-act="dots" data-sku="' + it.sku + '" aria-label="More">...</button>';
-    return '<div class="actions">' + a + '</div>';
+    return '<div class="actions">' + a + '</div>' + schedRow(it);
   }
 
   function detailsHtml(it) {
@@ -351,15 +411,18 @@ var CLIENT = String(function () {
   function render() {
     chips();
     var f = state.filter;
-    var list = state.items.filter(function (i) { return f === 'all' || (f === 'live_issues' ? (i.status === 'listed' && i.live_issues && i.live_issues.length > 0) : i.status === f); });
+    var list = state.items.filter(function (i) { return f === 'all' || (f === 'live_issues' ? (i.status === 'listed' && i.live_issues && i.live_issues.length > 0) : f === 'scheduled' ? !!i.scheduled_for : i.status === f); });
     $('#list').innerHTML = list.length ? list.map(card).join('') : '<div class="empty">Nothing here.</div>';
     var n = selectedSkus().length;
     var nh = Object.keys(state.hideSel).filter(function (k) { return state.hideSel[k]; }).length;
     $('#bar').classList.toggle('on', n > 0 || nh > 0 || !!state.bulk);
     var bb = $('#barbtn');
     bb.style.display = (n > 0 || state.bulk) ? '' : 'none';
-    bb.textContent = state.bulk ? 'Listing ' + state.bulk.done + ' of ' + state.bulk.total + '...' : 'List selected (' + n + ')';
+    bb.textContent = state.bulk ? (state.bulk.verb === 'Schedule' ? 'Scheduling ' : 'Listing ') + state.bulk.done + ' of ' + state.bulk.total + '...' : 'List selected (' + n + ')';
     bb.disabled = !!state.bulk;
+    var sb = $('#schedbtn'), sw2 = $('#schedwrap');
+    if (sb) { sb.style.display = n > 0 && !state.bulk ? '' : 'none'; sb.textContent = 'Schedule selected (' + n + ')'; sb.disabled = !!state.bulk; }
+    if (sw2) { sw2.style.display = n > 0 && !state.bulk ? 'block' : 'none'; var bd = schedBounds(), si = $('#schedat'); si.min = bd.min; si.max = bd.max; }
     var hb = $('#hidebtn'); hb.style.display = nh > 0 && !state.bulk ? '' : 'none'; hb.textContent = 'Take selected off this page (' + nh + ')';
     var sa = $('#selall'); var rdy = readyEligible();
     if (sa) { var allOn = rdy.length > 0 && rdy.every(function (it) { return state.selected[it.sku]; }); sa.classList.toggle('on', allOn); sa.textContent = allOn ? 'Clear selection' : 'Select all Ready (' + rdy.length + ')'; sa.disabled = !!state.bulk || (!allOn && rdy.length === 0); sa.style.display = canBulkList() ? '' : 'none'; }
@@ -719,8 +782,9 @@ var CLIENT = String(function () {
     });
   }
 
-  function listOne(sku) {
-    return api('POST', '/api/listings2/' + sku + '/publish', {});
+  function listOne(sku, scheduleIso) {
+    // List now sends exactly what it always sent. Only a scheduled publish carries scheduleTime and confirmed.
+    return api('POST', '/api/listings2/' + sku + '/publish', scheduleIso ? { scheduleTime: scheduleIso, confirmed: true } : {});
   }
   function confirmSheet(title, text, yes, cb) {
     sheet('<h3>' + esc(title) + '</h3><p>' + esc(text) + '</p><div class="btns"><button id="cancel">Cancel</button><button class="main" id="ok">' + esc(yes) + '</button></div>');
@@ -860,6 +924,28 @@ var CLIENT = String(function () {
         });
       });
     }
+    else if (act === 'schedtoggle') { state.open[sku + ':sched'] = !state.open[sku + ':sched']; render(); }
+    else if (act === 'schedule') {
+      var its = find(sku), pk = document.getElementById('schedat_' + sku);
+      if (state.busy[sku] || !its) return;
+      var chs = checkSched(pk ? pk.value : state.schedAt[sku]);
+      if (chs.error) { sheet('<h3>Schedule on eBay</h3><div class="err">' + esc(chs.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; return; }
+      confirmSheet('Schedule on eBay', 'Schedule SKU ' + sku + ' on eBay for ' + fmtPacific(chs.iso) + '?', 'Schedule', function () {
+        if (state.busy[sku]) return;
+        state.busy[sku] = true;
+        document.querySelectorAll('[data-act="schedule"][data-sku="' + sku + '"],[data-act="list"][data-sku="' + sku + '"]').forEach(function (b) { b.disabled = true; if (b.dataset.act === 'schedule') b.textContent = 'Scheduling...'; });
+        listOne(sku, chs.iso).then(function (d) {
+          delete state.busy[sku];
+          if (!d.success) { sheet('<h3>eBay did not schedule it</h3><div class="err">' + esc(d.ebay_reason || d.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
+          else delete state.schedAt[sku];
+          return load();
+        }).catch(function () {
+          delete state.busy[sku];
+          sheet('<h3>No answer</h3><div class="err">The app did not get an answer, so it cannot say whether the listing was scheduled on eBay. Check the Scheduled filter before trying again.</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet;
+          load();
+        });
+      });
+    }
     else if (act === 'dots') {
       sheet('<h3>SKU ' + esc(sku) + '</h3><div class="btns"><button id="hide">Take off this page</button></div><div class="btns"><button id="cancel">Close</button></div>');
       $('#cancel').onclick = closeSheet;
@@ -872,28 +958,40 @@ var CLIENT = String(function () {
       api('POST', '/api/listings2/' + sku + '/edit', { fields: { photo_order: order } }).then(function (d) { if (!d.success) alert(d.error); load(); });
     }
   });
+  function runBulk(skus, scheduleIso) {
+    if (state.bulk) return;
+    var verb = scheduleIso ? 'Schedule' : 'List';
+    var out = [];
+    state.bulk = { done: 0, total: skus.length, verb: verb };
+    skus.forEach(function (s) { state.busy[s] = true; });      // a card's own List button ignores taps while the run is going
+    render();
+    var step = function (i) {
+      if (i >= skus.length) return Promise.resolve();
+      state.bulk.done = i + 1; render();                                   // "Listing 3 of 17..."
+      return listOne(skus[i], scheduleIso).then(function (d) { if (!d.success) out.push('SKU ' + skus[i] + ': ' + (d.ebay_reason || d.error)); }).catch(function () { out.push('SKU ' + skus[i] + ': no answer from the app, check the Listed filter before trying again'); }).then(function () { return step(i + 1); });
+    };
+    step(0).then(function () {
+      state.bulk = null; state.selected = {}; state.busy = {};
+      if (out.length) { sheet('<h3>Some were not ' + (scheduleIso ? 'scheduled' : 'listed') + '</h3><div class="err">' + out.map(esc).join('<br>') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
+      return load();
+    }).catch(function () { state.bulk = null; state.busy = {}; render(); });
+  }
   $('#barbtn').onclick = function () {
     if (state.bulk) return;
     var skus = selectedSkus();
     if (!skus.length) return;
-    confirmSheet('List selected', 'List ' + skus.length + ' item' + (skus.length === 1 ? '' : 's') + ' on eBay?', 'List selected', function () {
-      if (state.bulk) return;
-      var out = [];
-      state.bulk = { done: 0, total: skus.length };
-      skus.forEach(function (s) { state.busy[s] = true; });      // a card's own List button ignores taps while the run is going
-      render();
-      var step = function (i) {
-        if (i >= skus.length) return Promise.resolve();
-        state.bulk.done = i + 1; render();                                   // "Listing 3 of 17..."
-        return listOne(skus[i]).then(function (d) { if (!d.success) out.push('SKU ' + skus[i] + ': ' + (d.ebay_reason || d.error)); }).catch(function () { out.push('SKU ' + skus[i] + ': no answer from the app, check the Listed filter before trying again'); }).then(function () { return step(i + 1); });
-      };
-      step(0).then(function () {
-        state.bulk = null; state.selected = {}; state.busy = {};
-        if (out.length) { sheet('<h3>Some were not listed</h3><div class="err">' + out.map(esc).join('<br>') + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; }
-        return load();
-      }).catch(function () { state.bulk = null; state.busy = {}; render(); });
-    });
+    confirmSheet('List selected', 'List ' + skus.length + ' item' + (skus.length === 1 ? '' : 's') + ' on eBay?', 'List selected', function () { runBulk(skus, null); });
   };
+  $('#schedbtn').onclick = function () {
+    if (state.bulk) return;
+    var skus = selectedSkus();
+    if (!skus.length) return;
+    var chk = checkSched($('#schedat').value);
+    if (chk.error) { sheet('<h3>Schedule selected</h3><div class="err">' + esc(chk.error) + '</div><div class="btns"><button id="cancel">Close</button></div>'); $('#cancel').onclick = closeSheet; return; }
+    confirmSheet('Schedule selected', 'This will schedule ' + skus.length + ' listing' + (skus.length === 1 ? '' : 's') + ' on eBay for ' + fmtPacific(chk.iso) + '.', 'Schedule ' + skus.length, function () { runBulk(skus, chk.iso); });
+  };
+  document.addEventListener('input', function (ev) { var i = ev.target; if (i && i.dataset && i.dataset.schedat) state.schedAt[i.dataset.schedat] = i.value; });
+  document.addEventListener('change', function (ev) { var i = ev.target; if (i && i.dataset && i.dataset.schedat) state.schedAt[i.dataset.schedat] = i.value; });
   // Take LISTED cards off the page (local only: photos and records stay). The server counts the real list first.
   function hideListed(body) {
     api('POST', '/api/listings2/hide', Object.assign({ preview: true }, body)).then(function (d) {
@@ -966,7 +1064,7 @@ function renderPage(opts) {
     + '<div class="top"><div class="toprow"><b id="count">Listings</b><div class="menu"><button id="tools" type="button">Tools</button><div class="menubox" id="toolsbox">' + tools(role) + '</div></div></div>'
     + '<div class="chips" id="chips"></div><button id="selall" type="button" style="display:none">Select all Ready</button></div>'
     + '<div class="wrap"><div id="list"><div class="empty">Loading...</div></div></div>'
-    + '<div class="bar" id="bar"><button class="main" id="barbtn" type="button">List selected (0)</button><button id="hidebtn" type="button" style="display:none">Take selected off this page (0)</button></div>'
+    + '<div class="bar" id="bar"><div class="schedwrap" id="schedwrap"><label for="schedat">Schedule start (Pacific time)</label><input type="datetime-local" id="schedat"></div><div class="barrow"><button class="main" id="barbtn" type="button">List selected (0)</button><button id="schedbtn" type="button" style="display:none">Schedule selected (0)</button></div><button id="hidebtn" type="button" style="display:none">Take selected off this page (0)</button></div>'
     + '<div class="viewer" id="viewer" role="dialog" aria-label="Photo viewer"></div>'
     + '<div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>'
     + '<script>' + require('./xrt-test-level').clientScript() + '</script>'
