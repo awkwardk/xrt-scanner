@@ -5721,6 +5721,7 @@ function voiceIdentifyFromPhotos(transcript, photoB64Array, callback){
       'the label is authoritative, the transcript is not, whenever the two disagree on spelling or numbering.',
       '',
       'Also note what accessories/items are visible (What is Included) and any visible cosmetic condition.',
+      polish.PHOTO_STAND_RULE,
       '',
       'DIMENSIONS: If the seller spoke the item\'s physical size (e.g. "item is 14x10x6", "dimensions 8 by 5 by 2",',
       '"roughly 10 inches by 6 by 4"), extract them in INCHES as item_length (the longer of the two horizontal',
@@ -5795,7 +5796,7 @@ function generateVoiceListingAI(sku, transcript, shelf, pvHints, weightLine, vis
       'Brand (from label, if read): ' + (v.brand || pvHints.brand || 'not confirmed'),
       'Model (from label, if read): ' + (v.model || pvHints.model || 'not confirmed'),
       'Category: ' + (v.category || pvHints.product_type || 'not specified'),
-      'Included items visible in photos: ' + (listings2.normalizeListItem(v.includes) || joinIncludes(pvHints.includes) || 'see photos'),
+      'Included items visible in photos: ' + (polish.cleanIncludesText(listings2.normalizeListItem(v.includes) || joinIncludes(pvHints.includes), transcript) || 'see photos'),
       'Condition notes from photos: ' + (v.condition_notes || 'see photos'),
       'Detected from speech (confirm or correct): grade=' + (pvHints.grade || 'not stated') + ', power test=' + (pvHints.power_test || 'not stated') + ', eBay quantity=' + (pvHints.quantity || 1) + ', lot=' + (pvHints.is_lot && pvHints.lot_quantity > 1 ? ('Lot of ' + pvHints.lot_quantity + ' (one purchase, do not set eBay quantity to the lot size)') : 'not a lot'),
       'Shelf location: ' + (shelf || 'not recorded'),
@@ -7011,7 +7012,7 @@ const server = http.createServer(function(req, res) {
         '2. Use the exact text you read to identify the brand and model.',
         '3. Use visual context only to fill in category and details that are not visible as text.',
         'Character accuracy is critical — never substitute similar-looking characters (1 vs 7, 1 vs I, 0 vs O, A vs M, etc).',
-        'Ignore any wooden board, swivel stand, turntable or lazy Susan under the item: it is a photo stand, not part of the item or its accessories.',
+        polish.PHOTO_STAND_RULE,
         'Return ONLY this JSON, no markdown:',
         '{',
         '  "item_name": "full descriptive name with brand and model",',
@@ -9337,6 +9338,7 @@ function generateRefreshItem(item, userNotes, callback){
         dimensions_width: (prev.dimensions_width != null) ? prev.dimensions_width : (orig.dimensions_width || 0),
         dimensions_height: (prev.dimensions_height != null) ? prev.dimensions_height : (orig.dimensions_height || 0)
       };
+      try { var _rfSku = orig.sku || orig.custom_sku || ''; if(!l2Protected(_rfSku)) polish.stripPhotoStand({ sku: _rfSku, meta: {}, listing: it.improved }, userNotes); } catch(standErr){}   // photo stand is never part of the item
       // REVIEW GATE: generation no longer self-approves. Newly generated items
       // land back in the existing Pending tab with needs_review set, so the
       // 60s auto-poster (which only picks up status==='approved') can never
@@ -10147,6 +10149,8 @@ function buildListingSystemPrompt(){
   return [
     'You are an expert eBay reseller with 20+ years of experience selling electronics, business equipment, industrial gear, networking equipment, lab instruments, consumer electronics, and vintage items. You know what buyers want to see, how to price competitively, and how to write honest descriptions that build trust and close sales.',
     '',
+    polish.PHOTO_STAND_RULE,
+    '',
     'PHOTO ANALYSIS — THIS IS YOUR PRIMARY INPUT:',
     '',
     'Look at every photo provided the way you would if you were physically holding this item. You are looking for:',
@@ -10162,7 +10166,7 @@ function buildListingSystemPrompt(){
     '- MPN: when no separate manufacturer part number is printed or found, use the model number as the MPN.',
     '',
     'WHAT IS INCLUDED:',
-    '- A wooden board, swivel stand, turntable or lazy Susan under the items is the photo stand only. It is NEVER included hardware: do not mention it, count it, or list it as included.',
+    '- A wooden board, swivel stand, turntable or lazy Susan under the items is the photo stand only. It is NEVER included hardware and the item is never "mounted on" it: do not mention it, count it, list it, or list its mounting bolts or nuts as included.',
     '- Look at the first photo which shows the item with everything that is being sold laid out together',
     '- List ONLY what you can physically see in that photo',
     '- Do not assume what should be included based on what normally comes in a box',
@@ -10323,7 +10327,7 @@ function regenerateListing(sku, userNotes, callback){
   var itemName = idItem.item_name || listing.title || ('SKU ' + sku);
   var conditionLine = conditionPolicy.conditionPromptLine(record);
   var catName = record.ebay_category_name || idItem.ebay_category_name || (record.ebay_category_id ? ('ID ' + record.ebay_category_id) : '');
-  var includes = idItem.includes || vis.includes || 'See photos';
+  var includes = (typeof polish !== 'undefined' ? polish.cleanIncludesText : function(t){ return t; })(idItem.includes || vis.includes, [meta.notes, meta.test_notes, meta.voice_transcript, typeof userNotes === 'string' ? userNotes : ''].join('\n')) || 'See photos';
   var condNotes = idItem.condition_notes || vis.condition_notes || 'See photos';
   var sellerNotes = cleanDictation([meta.test_notes, meta.notes].filter(Boolean).join(' | ')) || 'None';
   userNotes = userNotes ? cleanDictation(String(userNotes).trim()) : '';
@@ -10339,6 +10343,7 @@ function regenerateListing(sku, userNotes, callback){
     '- Plain text and standard HTML only'
   ];
   if(userNotes){ sysLines.push('Also address this feedback from the seller: ' + userNotes); }
+  sysLines.push('', polish.PHOTO_STAND_RULE);              // last word: feedback or earlier text never overrides it
   var systemPrompt = sysLines.join('\n');
 
   var regenQty = (meta.quantity && meta.quantity > 1) ? meta.quantity : 1;
@@ -10400,7 +10405,7 @@ function regenerateListing(sku, userNotes, callback){
     var regenNotes = [meta.notes, meta.test_notes, meta.voice_transcript, userNotes].filter(Boolean).join('\n');
     if(record.listing.description_html) record.listing.description_html = finishBuyerCopy(record.listing.description_html, regenNotes, { conditionId: record.listing.condition_id });
     if(record.listing.condition_box) record.listing.condition_box = finishBuyerCopy(record.listing.condition_box, regenNotes, { closer: false, conditionId: record.listing.condition_id });
-    polishWriterOutput(record);
+    polishWriterOutput(record, userNotes);
     applySoldComps(record, function(){
       try { settleNewAiPrice(record, 'regenerate'); } catch(e){ console.log('[PRICE] SKU ' + sku + ' regen settle error: ' + e.message); }
       try { fs.writeFileSync(lp, JSON.stringify(record, null, 2)); } catch(e){ callback({success:false, error:'Write failed'}); return; }
@@ -10489,7 +10494,7 @@ function buildDualUserMessage(record, userNotes){
   var itemName = idItem.item_name || listing.title || ('SKU ' + record.sku);
   var conditionLine = conditionPolicy.conditionPromptLine(record);
   var catName = record.ebay_category_name || idItem.ebay_category_name || (record.ebay_category_id ? ('ID ' + record.ebay_category_id) : '');
-  var includes = idItem.includes || vis.includes || 'See photos';
+  var includes = (typeof polish !== 'undefined' ? polish.cleanIncludesText : function(t){ return t; })(idItem.includes || vis.includes, [meta.notes, meta.test_notes, meta.voice_transcript, typeof userNotes === 'string' ? userNotes : ''].join('\n')) || 'See photos';
   var condNotes = idItem.condition_notes || vis.condition_notes || 'See photos';
   var sellerNotes = [meta.test_notes, meta.notes].filter(Boolean).join(' | ') || 'None';
   var qty = (meta.quantity && meta.quantity > 1) ? meta.quantity : ((record.quantity && record.quantity > 1) ? record.quantity : 1);
@@ -11286,7 +11291,7 @@ function processItem(item, callback) {
     ];
 
     // FIX 5: force the model to enumerate every visible accessory/cable/adapter/included item
-    promptLines.push('Carefully examine ALL photos to identify every accessory, cable, adapter, power supply, remote, manual, or included item visible. List ALL included accessories explicitly in both the title (if space allows) and the description. If a power supply or adapter is visible in any photo, it MUST be mentioned as included. Do not miss accessories — buyers make purchase decisions based on what is included.');
+    promptLines.push('Carefully examine ALL photos to identify every accessory, cable, adapter, power supply, remote, manual, or included item visible. List ALL included accessories explicitly in both the title (if space allows) and the description. If a power supply or adapter is visible in any photo, it MUST be mentioned as included. Do not miss accessories — buyers make purchase decisions based on what is included. The wooden swivel board, turntable or lazy Susan under the item is the photo stand: it is never an accessory, never "included", and the item is never "mounted on" it.');
 
     // Packaging words and an explicit processor grade decide the condition the copy must match.
     var batchDecision = conditionPolicy.resolveCondition({
@@ -11575,7 +11580,7 @@ function processItem(item, callback) {
     }
     callGeminiVisionParts([
       { b64: photo1B64 },
-      { text: 'You are an expert electronics appraiser creating eBay listings for an e-waste resale business. Examine this image and identify the item with precision. Return ONLY a JSON object, no markdown, with: item_name (full descriptive name with brand and model), brand, model, serial_number (if visible), category (eBay category path), claude_grade (your own assessment: A=like new, B=normal used, C=heavy wear, D=parts/untested), condition_notes (honest description of what you observe).' }
+      { text: 'You are an expert electronics appraiser creating eBay listings for an e-waste resale business. Examine this image and identify the item with precision. Return ONLY a JSON object, no markdown, with: item_name (full descriptive name with brand and model), brand, model, serial_number (if visible), category (eBay category path), claude_grade (your own assessment: A=like new, B=normal used, C=heavy wear, D=parts/untested), condition_notes (honest description of what you observe). ' + polish.PHOTO_STAND_RULE }
     ], 1024, function(err1, resp1) {
       var visionData = {};
       if(!err1 && resp1){
@@ -11881,6 +11886,7 @@ function sanitizeListingData(record){
     // 7000 always says For Parts, 1500 always says New Open Box (kept when the title is trimmed to 80 at a word boundary)
     if(parseInt(listing.condition_id, 10) === 7000 || parseInt(listing.condition_id, 10) === 1500) listing.title = require('./xrt-condition').titleForCondition(listing.title, listing.condition_id, 80);
   }
+  try { if(!l2Protected(record.sku || (record.meta && record.meta.sku))) polish.stripPhotoStand(record); } catch(standErr){ console.log('[POLISH] photo stand skipped: ' + standErr.message); }
   if(listing.condition_box) listing.condition_box = finishBuyerCopy(stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.condition_box))), buyerNotes, { closer: false, conditionId: listing.condition_id });
   if(listing.description_html) listing.description_html = finishBuyerCopy(stripStickers(stripIllegalXmlChars(stripExternalLinks(listing.description_html))), buyerNotes, { conditionId: listing.condition_id });
   if(listing.item_specifics && typeof listing.item_specifics === 'object'){
@@ -12775,11 +12781,11 @@ function adoptNotesWeight(record){
   if(!(parseFloat(record.entered_weight_lbs) > 0 || parseFloat(record.entered_weight_oz) > 0)){ record.entered_weight_lbs = nm.lbs; record.entered_weight_oz = nm.oz; }
   return true;
 }
-function polishWriterOutput(record){
+function polishWriterOutput(record, extraNotes){
   try {
     if(!record || !record.listing) return;
     if(l2Protected(record.sku || (record.meta && record.meta.sku))) return;
-    polish.polishRecord(record);
+    polish.polishRecord(record, extraNotes);
     adoptNotesWeight(record);
   } catch(e){ console.log('[POLISH] skipped: ' + e.message); }
 }
