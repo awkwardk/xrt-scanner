@@ -568,7 +568,8 @@ function titleHeadReal(title) {
 // the subject of one sentence, or any entry of a short list, is the real item ("The statue is mounted ...", "Each speaker is bolted ...", "lamp, wooden base")
 function unitSubjectReal(plain) {
   var t = str(plain).replace(/^\s*(?:includes?|included|including|plus)\s*:?\s*/i, '');
-  var subj = t.split(/\b(?:is|are|was|were|has|have|had|holds?|sits?|rests?|stands?|features?|includes?|comes?|mounted|attached|bolted|screwed|fastened|secured|which|that|with|on)\b/i)[0].replace(/^\s*(?:the|this|that|these|those|each|both|all|every|our|its|an?)\s+/i, '');
+  var subj = t.split(/\b(?:is|are|was|were|has|have|had|holds?|sits?|rests?|stands?(?=\s+(?:on|upon|atop|upright|alone|next|in|at|about|\d)\b)|features?|includes?|comes?|mounted|attached|bolted|screwed|fastened|secured|which|that|with|on)\b/i)[0].replace(/^\s*(?:the|this|that|these|those|each|both|all|every|our|its|an?)\s+/i, '');
+  if (/^[^,;]+,\s*(?:which|that|mounted|attached|bolted)\b/i.test(t)) subj = subj.split(',')[0];   // "The lamp, which is mounted ...": the subject is before the comma
   if (subj.trim() && !/[,;]/.test(subj) && REAL_HEAD_RE.test(headWord(subj))) return true;
   if (/\b(?:is|are|was|were|has|have|had|holds?|mounted|attached|bolted|screwed)\b/i.test(t)) return false;
   return t.split(/\s*[,;]\s*|\s+and\s+/i).some(function (e) { return REAL_HEAD_RE.test(headWord(e)); });
@@ -678,7 +679,18 @@ function cutClause(body, clauseSrc, hw) {
   while (guard++ < 4) {
     if (paren.test(s)) { s = s.replace(paren, ' '); continue; }
     if (wrapped.test(s)) {                                                            // "The holder, mounted on its wooden base, holds 12 vials" -> no commas; "Light scuffs, mounted on a board, tested" -> one comma
-      s = s.replace(wrapped, function (mm, off) { return VERB_START_RE.test(s.slice(off + mm.length).trim()) ? ' ' : ', '; });
+      s = s.replace(wrapped, function (mm, off) {
+        var nxt = s.slice(off + mm.length).trim(), before = s.slice(0, off);
+        if (/^and\s+(?:it|they|this|that)\b/i.test(nxt)) return ', ';                      // a new clause keeps its comma
+        var lastW0 = (stripTags(before).trim().split(/\s+/).pop() || '');
+        if (/^(?:with|for|in|on|at|of)\b/i.test(nxt)) return (wordCount(before) <= 1 || /(?:ed|ing)$/i.test(lastW0)) ? ', ' : ' ';   // "Tested, with a USB cable" / "Glass vial holder with 12 slots"
+        if (/^(?:and|or)\b/i.test(nxt)) return ' ';                      // the comma only separated the cut clause: ", and a power cord" -> " and a power cord"
+        if (VERB_START_RE.test(nxt)) {                                                         // "The holder, mounted ..., holds" -> no comma; "Tested, mounted ..., powers on" -> "Tested, powers on"
+          var lastW = (stripTags(before).trim().split(/\s+/).pop() || '');
+          return (wordCount(before) <= 1 || /(?:ed|ing|clean|good|great|fine)$/i.test(lastW)) ? ', ' : ' ';
+        }
+        return ', ';
+      });
       continue;
     }
     m = general.exec(s);
@@ -693,10 +705,23 @@ function cutClause(body, clauseSrc, hw) {
     var relative = /^\s*,?\s*(?:which|that)\b/i.test(m[0]);
     var commaVerb = F0.match(/^,\s*([\s\S]+)$/);
     var andClause = F0.match(/^,?\s*and\s+((?:it|they|this|that|the|these|those|its)\b[\s\S]*)$/i);
-    if (relative) res = P + (F0 ? ' ' + F0 : '');                                      // "The holder which is mounted on a wooden base holds 12 vials"
+    var rest = F0.replace(/^,\s*/, '');
+    if (relative && F0) {                                                              // the whole ", which / that is mounted ..." clause goes
+      var rAnd = F0.match(/^(?:and\s+|;\s*)([\s\S]+)$/i), rCommaAnd = F0.match(/^,\s*and\s+([\s\S]+)$/i);
+      if (rAnd && VERB_START_RE.test(rAnd[1])) res = P + ' ' + rAnd[1];                // "..., which is mounted on a wooden base and has 12 slots, is clean" -> "The holder has 12 slots, is clean"
+      else if (rAnd && /^[a-z]+ed\b/i.test(rAnd[1])) res = P + ' ' + (be === 'sits' || be === 'rests' || !be ? 'is' : be) + ' ' + rAnd[1];   // "... and tested, works" -> "The unit is tested, works"
+      else if (rCommaAnd && /^(?:it|they|this|that)\b/i.test(rCommaAnd[1])) res = Pverb ? P + ', and ' + rCommaAnd[1] : cap(rCommaAnd[1]);
+      else if (rCommaAnd) res = P + ' and ' + rCommaAnd[1];                            // "The unit, which is mounted ..., and the remote are included" -> "The unit and the remote are included"
+      else if (/^(?:with|for|in|on|at|of)\b/i.test(rest)) res = P + ' ' + rest;         // "Glass vial holder, which is mounted ..., with 12 slots"
+      else if (/^[a-z]+ed\b/i.test(F0) && !/^,/.test(F0)) res = P + ' ' + (be === 'sits' || be === 'rests' || !be ? 'is' : be) + ' ' + F0;   // "which is bolted to a wooden base tested"
+      else if (VERB_START_RE.test(rest)) res = P + ' ' + rest;                          // "holds 12 vials", ", holds 12 vials", ", is clean": no stray comma before the verb
+      else res = P + (/^,/.test(F0) ? ', ' : ' ') + rest;                              // "Vial holder, which is mounted ..., 12 slots"
+    }
+    else if (relative) res = (be && !Pverb) ? null : P;
     else if (!F0) res = (be && !Pverb) ? null : P;
     else if (clauseAfter && !Pverb) res = cap(clauseAfter[1]);                 // the subject was only "The holder": the second clause is the sentence
     else if (clauseAfter) res = P + (/^[,;]/.test(F0) ? F0.charAt(0) : ',') + ' ' + clauseAfter[1];
+    else if (andClause && !be && !Pverb && /^(?:the|its|these|those)\b/i.test(andClause[1])) res = P + ' and ' + andClause[1];   // "The holder mounted on a wooden base and the remote are included"
     else if (andClause) res = Pverb ? P + ' and ' + andClause[1] : cap(andClause[1]);          // "... mounted on a wooden base and it has 12 slots" -> "It has 12 slots"
     else if (commaVerb && VERB_START_RE.test(commaVerb[1])) res = P + ' ' + commaVerb[1];     // "Item mounted on a wooden board for the photo, includes power cord" -> "Item includes power cord"
     else if (andVerb && VERB_START_RE.test(andVerb[1])) res = P + ' ' + andVerb[1];       // "is mounted ... and has 12 slots" -> "has 12 slots"

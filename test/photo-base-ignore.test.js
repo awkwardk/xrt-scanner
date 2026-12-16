@@ -512,3 +512,55 @@ test('R4: normal listings with no wooden base come back byte for byte; money, bo
   const after = JSON.parse(JSON.stringify(r)); delete after.listing.description_html;
   assert.deepEqual(after, keep);
 });
+
+// ───────────── round 5: relative clauses, ", and" after a cut, missing comma, speaker stands (23fbe1f results kept) ─────────────
+test('R5-1. a whole ", which / that is mounted ..." clause is cut and its own verb stays', function () {
+  [['The holder, which is mounted on a wooden base and has 12 slots, is clean.', 'The holder has 12 slots, is clean.'],
+    ['The unit, which is mounted on a wooden board and tested, works.', 'The unit is tested, works.'],
+    ['The rack which is mounted on a wooden board and holds 24 slots is clean.', 'The rack holds 24 slots is clean.'],
+    ['Glass vial holder, which is mounted on a wooden board, with 12 slots.', 'Glass vial holder with 12 slots.'],
+    ['The holder which is mounted on a wooden base, holds 12 vials.', 'The holder holds 12 vials.'],
+    ['The holder, which is mounted on a wooden base, is clean.', 'The holder is clean.'],
+    ['The holder that is mounted on a wooden base is clean.', 'The holder is clean.'],
+    ['The unit, which is mounted on a wooden base and powers on, is clean.', 'The unit powers on, is clean.'],
+    ['The holder, which is mounted on a wooden base; tested.', 'The holder is tested.'],
+    ['The holder, which is mounted on a wooden base and has 12 slots.', 'The holder has 12 slots.']].forEach(function (c) {
+    const out = cut(p(c[0]));
+    assert.equal(out, p(c[1]), c[0]);
+    assert.ok(!/\band has\b|\band tested\b|\band holds\b|wooden/i.test(out), out);
+  });
+  assert.equal(cut(p('The holder that is mounted on a wooden base.')), '', 'nothing clean is left: the sentence goes');
+  assert.equal(cut(p('The unit, which sits on a wooden board, has 12 slots.')), p('The unit, which sits on a wooden board, has 12 slots.'));
+});
+
+test('R5-2. no comma is left before "and" when it only separated the cut clause', function () {
+  [['Includes the unit, which is mounted on a wooden board, and a power cord.', 'Includes the unit and a power cord.'],
+    ['The unit, which is mounted on a wooden board, and the remote are included.', 'The unit and the remote are included.'],
+    ['The holder, mounted on a wooden base, and the cable are included.', 'The holder and the cable are included.'],
+    ['Includes the holder, which is mounted on a wooden base, and the remote.', 'Includes the holder and the remote.'],
+    ['Clean, mounted on a wooden board, and works.', 'Clean and works.']].forEach(function (c) { assert.equal(cut(p(c[0])), p(c[1]), c[0]); });
+  assert.equal(cut(p('The holder, which is mounted on a wooden base, and it has 12 slots.')), p('The holder, and it has 12 slots.'), 'a new clause keeps its comma');
+});
+
+test('R5-3. a comma stays after a one-word or finished-adjective lead before the verb', function () {
+  assert.equal(cut(p('Tested, mounted on a wooden board, powers on.')), p('Tested, powers on.'));
+  assert.equal(cut(p('Light scuffs, mounted on a wooden board, tested.')), p('Light scuffs, tested.'));
+  assert.equal(cut(p('Tested, and mounted on a wooden board, with a USB cable.')), p('Tested, with a USB cable.'));
+  assert.equal(cut(p('The holder, mounted on its wooden base, holds 12 vials.')), p('The holder holds 12 vials.'));
+});
+
+test('R5-4. speaker stands / monitor stands are not the speaker: their wooden base is the photo stand', function () {
+  const s = p('Speaker stands mounted on a wooden base.');
+  ['Speaker Stand Pair', 'Monitor Stand', 'Phone Stand'].forEach(function (t) { assert.equal(viaRecord(t, 'works', s), '', t); });
+  assert.equal(cut(p('Each speaker stand is bolted to a wooden base.')), '');
+  // real speakers / lamps keep theirs
+  assert.match(viaRecord('Speaker Pair', 'works', s), /wooden base/);
+  assert.match(viaRecord('Brass Table Lamp', 'works', p('The lamp, which is mounted on a wooden base, works.')), /which is mounted on a wooden base/);
+  assert.match(viaRecord('Mantel Clock', 'works', p('The statue stands on a wooden base.')), /wooden base/);
+});
+
+test('R5-5. found in the bug hunt: "mounted ... and the remote are included" keeps the subject; "which is bolted to ... tested" keeps its verb', function () {
+  assert.equal(cut(p('The holder mounted on a wooden base and the remote are included.')), p('The holder and the remote are included.'));
+  assert.equal(cut(p('The unit which is bolted to a wooden base tested.')), p('The unit is tested.'));
+  assert.equal(cut(p('The holder is mounted on a wooden base and the power cord is included.')), p('The power cord is included.'));
+});
