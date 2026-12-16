@@ -535,76 +535,113 @@ var PHOTO_STAND_RULE = [
   'PHOTO STAND — NEVER PART OF THE ITEM: every photo is taken with the item on a wooden swivel board, turntable or lazy Susan. It is a photo prop and is never sold with the item.',
   'Never describe the item as mounted on, attached to, sitting on, bolted to, displayed on, or including a wooden base, board, platform, stand, plinth, turntable, swivel stand or lazy Susan.',
   'Never list it, its mounting bolts or its nuts as included, in the title, the overview, What\'s Included, Condition, Specifications, item specifics or the condition box. Describe the item as if the board were not in the photo.',
+  'A wooden base, stand or plinth that is clearly part of the item itself (a lamp, clock, sculpture or speaker) is not the photo stand and may be described.',
   'The only exception: the seller notes explicitly say that base or board is part of what is sold (for example "comes with wooden display base"). Then follow the notes.'
 ].join('\n');
 
-var WOOD_ADJ = '(?:wood(?:en)?|plywood|mdf|particle\\s?board)';
-var STAND_NOUN = '(?:base|board|platform|stand|plinth|pedestal|turntable|plate|disc|disk)';
-var STAND_MID = '(?:(?:display|mounting|mount|swivel|rotating|revolving|round|circular|square|rectangular|flat|photo|photography|support|base)\\s+)*';
-// the stand phrases that are never an item part on their own
-var STAND_SOLID = '(?:\\b' + WOOD_ADJ + '\\s+' + STAND_MID + STAND_NOUN + 's?\\b(?!\\s+(?:game|games|puzzle|colou?r|colou?red|finish|tone|stain|grain|look|pattern|trim|texture))' +
-  '|\\blazy[\\s-]?susans?\\b' +
-  '|\\bswivel(?:ing)?\\s+(?:board|turntable)s?\\b)';        // a swivel base / stand alone can be a real part (monitor arm, lamp): only cut after "mounted on" / "sits on"
-
-var MOUNT_VERB = '(?:mounted|attached|affixed|secured|fastened|bolted|screwed|clamped|installed|set|placed|mounts?|sits?|sitting|sat|rests?|resting|displayed|seated|standing|perched|positioned|built)';
-var MOUNT_PREP = '(?:on|onto|to|atop|upon|in)';
-// "mounted on a (custom) wooden board": the whole clause
-var MOUNT_LEAD = '\\s*,?\\s*(?:(?:and|which|that|is|are|being|was|were)\\s+)*' + MOUNT_VERB + '\\s+' + MOUNT_PREP + '\\s+';
-var MOUNT_CLAUSE = MOUNT_LEAD + '(?:an?\\s+|the\\s+|its\\s+|our\\s+)?(?:(?:custom|small|large|sturdy|solid|simple|flat|square|round|rotating)\\s+){0,2}';
-var STAND_TURNTABLE = '(?:(?:an?|the)\\s+)(?:\\w+\\s+)?(?:turntable|swivel(?:ing)?\\s+(?:base|stand|platform|plate))\\b';          // bare "turntable" only counts after a mount verb, since a record player is a real item
-
-var SOLID_RE = new RegExp(STAND_SOLID, 'i');
-// the mounting bolts / nuts written right after the board are the stand's hardware, not the item's
+// What is cut is clear photo-prop wording only; when unsure the text stays:
+//  1. mounted / bolted / screwed / attached ONTO a wooden base, board, platform, plate or turntable (the 3264 / 3228 leak), with its mounting bolts
+//  2. lazy Susan, "wooden swivel base/stand/board", swivel board / turntable, "photo stand/turntable/board" wherever they appear
+//  3. a bare "wooden base / board / platform" ("wooden base platform", 3196) that is an entry of an Included list, a specifics value, or an item in an
+//     "includes ..." / accessory list. "with a wooden base" (lamp, clock), "display base", "plinth", "pedestal", "base station", a wooden turntable plate stay.
+var WOOD = '(?:wood(?:en)?|plywood|mdf)';
+var WOOD_BROAD = '(?:wood(?:en)?|plywood|mdf|particle\\s?board|oak|walnut|pine|maple|cherry|birch|mahogany|bamboo|teak|ash|beech)';
+var NOT_BASE_TAIL = '(?!\\s+(?:station|stations|game|games|puzzle|colou?r|colou?red|finish|tone|stain|grain|look|pattern|trim|texture)\\b)';
+var ART = '(?:(?:an?|the|its|their|our)\\s+)?';
+var ADJ = '(?:(?:custom|small|large|sturdy|solid|simple|flat|square|round|rotating)\\s+){0,2}';
+var MID = '(?:(?:swivel|mounting|photo|photography|rotating|revolving|round|circular|square|rectangular|flat|base)\\s+)*';
+// a wooden base / board / platform / plate / turntable the item could be bolted to
+var TARGET_W = ADJ + '\\b' + WOOD + '\\s+' + MID + '(?:base|board|platform|turntable|plate|disc|disk)s?\\b' + NOT_BASE_TAIL;
+var PHOTO_T = '(?:\\blazy[\\s-]?susans?\\b|\\b' + WOOD + '\\s+swivel(?:ing)?\\s+(?:base|stand|board|platform|plate|turntable)s?\\b|\\bswivel(?:ing)?\\s+(?:board|turntable)s?\\b|\\bphoto(?:graphy)?\\s+(?:stand|turntable|board|platform|base)s?\\b)';
+var BARE = ART + WOOD + '\\s+' + MID + '(?:platform|board|base)s?\\b' + NOT_BASE_TAIL;
+var BARE_PLAIN = '\\b' + WOOD + '\\s+' + MID + '(?:platform|board|base)s?\\b' + NOT_BASE_TAIL;
+var MOUNT_V = '(?:mounted|attached|affixed|secured|fastened|bolted|screwed|clamped|installed|mounts?)';
+var PROP_V = '(?:mounted|attached|affixed|secured|fastened|bolted|screwed|clamped|installed|mounts?|sits?|sitting|sat|rests?|resting|placed|set|displayed|standing|seated|perched|positioned)';
+var PREP = '(?:on|onto|to|atop|upon)';
+var LEAD = '(?:(?:and|which|that|is|are|being|was|were)\\s+)*';
 var HARDWARE_TAIL = '(?:\\s+(?:and\\s+)?(?:mounting\\s+)?(?:bolts?|nuts?|screws?|hardware)(?:\\s+(?:with|and)\\s+(?:\\w+\\s+)?(?:nuts?|washers?|bolts?|screws?))?)?';
-var MOUNT_SOLID_RE = new RegExp(MOUNT_CLAUSE + STAND_SOLID, 'ig');
-var MOUNT_SOLID_HW_RE = new RegExp(MOUNT_CLAUSE + STAND_SOLID + HARDWARE_TAIL, 'ig');
-var MOUNT_TURNTABLE_RE = new RegExp(MOUNT_LEAD + STAND_TURNTABLE, 'ig');
-var MOUNT_TURNTABLE_HW_RE = new RegExp(MOUNT_LEAD + STAND_TURNTABLE + HARDWARE_TAIL, 'ig');
-var MOUNT_TT_TEST = new RegExp('\\b' + MOUNT_VERB + '\\s+' + MOUNT_PREP + '\\s+' + STAND_TURNTABLE, 'i');
-var JOIN_SOLID_RE = new RegExp('\\s*,?\\s*(?:(?:and|plus|with|including|includes?|on|has|have|featuring|comes\\s+with|come\\s+with)\\s+)+(?:(?:an?|the|its)\\s+)?' + STAND_SOLID, 'ig');
+var BARE_TT = '(?:(?:an?|the)\\s+)(?:\\w+\\s+)?(?:turntable|swivel(?:ing)?\\s+(?:base|stand|platform|plate))\\b';   // a real turntable / swivel base exists: only after a mount verb
+var NOT_RELATIVE = '(?!\\s*,?\\s*(?:which|that|where|who)\\b)';       // "attached to a wooden base which holds the vials": cutting would orphan the rest, so it stays
+var CLAUSE_BODY = LEAD + MOUNT_V + '\\s+' + PREP + '\\s+' + ART + '(?:' + TARGET_W + '|' + PHOTO_T + ')' + NOT_RELATIVE;
+var CLAUSE_TT = LEAD + MOUNT_V + '\\s+' + PREP + '\\s+' + BARE_TT + NOT_RELATIVE;
+var HW_ON = '(?:mounting\\s+)?(?:bolts?|nuts?|screws?|hardware)(?:\\s+(?:with|and)\\s+(?:\\w+\\s+)?(?:nuts?|washers?|bolts?|screws?))?\\s+(?:on|to|into|through)\\s+' + ART + TARGET_W;   // "Mounting bolts with nuts on a wooden board": the stand's own hardware
+var PHOTO_CLAUSE = '(?:' + LEAD + PROP_V + '\\s+' + PREP + '\\s+|\\b(?:with|and|includes?|including|plus|on)\\s+)?' + ART + PHOTO_T;
+
+function rx(src, flags) { return new RegExp(src, flags || 'ig'); }
+var ANY_RE = rx('(?:' + HW_ON + ')|(?:' + CLAUSE_BODY + ')|(?:' + PHOTO_CLAUSE + ')|' + BARE_PLAIN, 'i');
+var TT_RE = rx('\\b' + MOUNT_V + '\\s+' + PREP + '\\s+' + BARE_TT, 'i');
+var BARE_ENTRY_RE = rx('^\\s*(?:(?:includes?|included|including|plus|and)\\s*:?)?\\s*' + BARE + '\\s*$', 'i');
+var ACC_WORD_RE = /\b(?:cords?|cables?|wires?|remotes?|adapters?|adaptors?|chargers?|manuals?|batter(?:y|ies)|power\s+supply|bolts?|nuts?|screws?|cases?|bags?|stylus|cartridge|feet)\b/i;
 var OTHER_VERB_RE = /\b(?:is|are|was|were|has|have|had|holds?|features?|includes?|contains?|comes?|works?|measures?|offers?|provides?|supports?|powers?|tested|shows?|displays?|runs?|turns?|connects?|fits?|stores?|accepts?)\b/i;
-var NEGATED_RE = /\b(?:no|not|without|isn'?t|aren'?t|doesn'?t|never|only|just|ignore|photo|photos|picture|pictures)\b/i;
+var NEGATED_RE = /\b(?:no|not|without|isn'?t|aren'?t|doesn'?t|never|ignore|ignoring|excluding|except|excluded)\b|\bfor\s+(?:the\s+)?(?:photos?|pictures?)\b|\bphoto\s+(?:stand|prop|board|turntable)\b/i;
 
 function noteMentionsStand(notes) {
   var n = str(notes);
   if (!n) return false;
-  var re = new RegExp(STAND_SOLID + '|\\b' + MOUNT_VERB + '\\s+' + MOUNT_PREP + '\\s+' + STAND_TURNTABLE + '|\\b(?:wood(?:en)?|swivel|display)\\s+(?:base|board|platform|stand)\\b', 'ig');
+  var re = rx('\\b' + WOOD_BROAD + '\\s+' + '(?:(?:display|swivel|mounting|photo|rotating|round|circular|square|rectangular|flat|base)\\s+)*' + '(?:base|board|platform|stand|plinth|pedestal|turntable|plate)s?\\b' + NOT_BASE_TAIL +
+    '|\\blazy[\\s-]?susans?\\b|\\b(?:display|swivel)\\s+(?:base|board|platform|stand)s?\\b|\\b' + MOUNT_V + '\\s+' + PREP + '\\s+' + BARE_TT);
   var m;
   while ((m = re.exec(n))) {
     var win = n.slice(Math.max(0, m.index - 40), m.index + m[0].length + 25);
-    if (!NEGATED_RE.test(win)) return true;                // a note that says the base is NOT part of it is not a reason to keep it
+    if (!NEGATED_RE.test(win)) return true;                // "the board is not included" / "just the photo stand" is not a reason to keep it; "only the wooden base included" is
   }
   return false;
 }
 function wordCount(t) { return (stripTags(t).match(/[A-Za-z0-9][A-Za-z0-9'\-]*/g) || []).length; }
 function tidyAfterCut(t) {
-  var out = str(t).replace(/\s+([,.;:!?])/g, '$1').replace(/([,;:])\s*([.!?])/g, '$2');
+  var out = str(t).replace(/\s+([,.;:!?])/g, '$1').replace(/([,;:])\s*([.!?])/g, '$2').replace(/,\s*,+/g, ',').replace(/,\s*(and|or)\s*,/gi, ' $1').replace(/\b(and|or)\s*,/gi, '$1');
   for (var i = 0; i < 3; i++) {                         // a dangling word can sit behind a comma and the comma behind a word
     out = out.replace(/^[\s,;:\-–]+/, '').replace(/[\s,;:\-–]+$/, '')
-      .replace(/\s+(?:with|on|onto|and|plus|to|for|the|a|an|its|each|both|all|every|including|includes?|has|have|comes?)\s*$/i, '');
+      .replace(/\s+(?:with|on|onto|and|or|plus|to|for|the|a|an|its|each|both|all|every|including|includes?|has|have|comes?)\s*$/i, '');
   }
-  return out.replace(/\s{2,}/g, ' ').trim();
+  return out.replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim();
+}
+// "Includes power cord, wooden base, remote" / "Power cord and wooden base": the stand item goes, the others stay
+function cutBareFromList(text) {
+  var t = text;
+  var A = rx('\\s*,\\s*(?:and\\s+|or\\s+)?' + BARE + '(?=\\s*(?:,|;|\\band\\b|$))');                 // ", wooden base" / ", and wooden base"
+  var A2 = rx('\\s+and\\s+' + BARE + '(?=\\s*$|\\s*[,;])');                                        // "cord and wooden base"
+  var B = rx('\\b(includes?|including|plus)\\s+' + BARE + '\\s*(?:,\\s*(?:and\\s+)?|\\s+and\\s+)');  // "Includes wooden base and cord" -> "Includes cord"
+  var C = rx('\\b(includes?|including|plus)\\s+' + BARE + '\\s*$');                                  // "Includes wooden base" -> fragment
+  t = t.replace(B, '$1 ').replace(C, '$1');
+  if (/\b(?:includes?|including|plus)\b/i.test(text) || (/,/.test(text) && ACC_WORD_RE.test(text))) t = t.replace(A, '').replace(A2, '');
+  if (t !== text) t = t.replace(/^([^,]*\w),\s+(and|or)\s+/i, '$1 $2 ');           // two items left: no comma before "and"
+  return t;
 }
 /** One unit of copy (a sentence, a list entry or a specific value). Returns '' when the unit is only about the stand, else the unit without the stand. */
 function cutStandFromUnit(unit, opts) {
   opts = opts || {};
   var u = str(unit);
-  var hasTurn = !opts.titleHasTurntable && MOUNT_TT_TEST.test(u);
-  if (!SOLID_RE.test(u) && !hasTurn) return u;
+  var hasTT = !opts.titleHasTurntable && TT_RE.test(u);
+  if (!ANY_RE.test(u) && !hasTT) return u;
+  var plain = stripTags(u).trim().replace(/[.!?]+$/, '');
+  // a whole entry that is only a bare wooden base: cut under an Included list, with an "Included:" label, or when it says platform / board; a plain "Wooden base" elsewhere stays
+  if (opts.entry && BARE_ENTRY_RE.test(plain) && (opts.included !== false || /^\s*(?:includes?|included|including|plus)\b/i.test(plain) || /\b(?:platform|board)s?\b/i.test(plain))) return '';
   var punct = (u.match(/([.!?])\s*$/) || [])[1] || '';
   var body = u.replace(/[.!?]\s*$/, '');
-  var cut = body.replace(opts.keepHardware ? MOUNT_SOLID_RE : MOUNT_SOLID_HW_RE, ' ');
-  if (hasTurn) cut = cut.replace(opts.keepHardware ? MOUNT_TURNTABLE_RE : MOUNT_TURNTABLE_HW_RE, ' ');
-  cut = cut.replace(JOIN_SOLID_RE, ' ');
-  // the cut clause was the sentence's own verb ("The holder is mounted on a wooden base"): without another verb what is left is a fragment, so the sentence goes
-  var cutClauses = (body.match(MOUNT_SOLID_RE) || []).concat(hasTurn ? (body.match(MOUNT_TURNTABLE_RE) || []) : []);
-  var ownVerb = !opts.entry && cutClauses.some(function (c) { return !/^\s*,?\s*(?:which|that)\b/i.test(c) && /\b(?:is|are|was|were|being|sits?|sitting|sat|rests?|resting|stands?|standing|mounts?)\b/i.test(c.split(/\s+(?:on|onto|to|atop|upon|in)\s+/i)[0]); });
-  if (ownVerb && !OTHER_VERB_RE.test(cut)) return '';
-  if (SOLID_RE.test(cut)) cut = cut.replace(new RegExp(STAND_SOLID, 'ig'), ' ');      // a bare mention: "Wooden base platform"
+  var hw = opts.keepHardware ? '' : HARDWARE_TAIL;
+  var clauses = [rx('\\s*,?\\s*' + HW_ON), rx(',\\s*' + CLAUSE_BODY + hw + '\\s*,'), rx('\\s*,?\\s*' + CLAUSE_BODY + hw)];
+  if (hasTT) clauses.push(rx(',\\s*' + CLAUSE_TT + hw + '\\s*,'), rx('\\s*,?\\s*' + CLAUSE_TT + hw));
+  var cutClauses = [];
+  var cut = body;
+  clauses.forEach(function (re, i) { cut = cut.replace(re, function (m) { cutClauses.push(m); return /,\s*$/.test(m) && /^\s*,/.test(m) ? ' ' : ' '; }); });
+  cut = cut.replace(rx('\\s*,?\\s*' + PHOTO_CLAUSE + hw), function (m) { cutClauses.push(m); return ' '; });
+  // a bare wooden base / board / platform: whole entries and list items only
+  if (opts.entry) {
+    var items = cut.split(/\s*(?:,|;)\s*/);
+    if (items.length > 1 && ACC_WORD_RE.test(stripTags(cut))) {                    // "Power cord, wooden base, remote": the other items are accessories. "Lamp, wooden base, shade" stays
+      cut = items.filter(function (x) { return !BARE_ENTRY_RE.test(stripTags(x).trim().replace(/[.!?]+$/, '')); }).join(', ');
+    }
+  }
+  if (new RegExp(BARE_PLAIN, 'i').test(cut)) cut = cutBareFromList(cut);
   cut = tidyAfterCut(cut);
-  var min = opts.entry ? 1 : 4;
-  if (wordCount(cut) < min || (opts.entry && /:\s*(?:<\/[a-z]+>\s*)*$/i.test(cut)) || /^(?:includes?|including|comes?|come|has|have|features?|featuring|plus|with)\b/i.test(cut)) return '';
-  if (opts.entry && /^(?:mounting\s+)?(?:bolts?|nuts?|screws?|hardware)\b/i.test(cut) && SOLID_RE.test(u)) return '';
+  if (cut && /^[A-Z]/.test(body.replace(/^<[^>]*>/, '').trim()) && /^[a-z]/.test(cut)) cut = cut.replace(/^[a-z]/, function (c) { return c.toUpperCase(); });
+  // the cut clause was the sentence's own verb ("The holder is mounted on a wooden base"): without another verb what is left is a fragment, so the sentence goes
+  var ownVerb = !opts.entry && cutClauses.some(function (c) { return !/^\s*,?\s*(?:which|that)\b/i.test(c) && /\b(?:is|are|was|were|being|sits?|sitting|sat|rests?|resting|stands?|standing|mounts?)\b/i.test(c.split(new RegExp('\\s+' + PREP + '\\s+', 'i'))[0]); });
+  if (ownVerb && !OTHER_VERB_RE.test(cut)) return '';
+  if (cut === tidyAfterCut(body)) return u;
+  var min = opts.entry ? 1 : 3;
+  if (wordCount(cut) < min || (opts.entry && /:\s*(?:<\/[a-z]+>\s*)*$/i.test(cut)) || /^(?:includes?|including|comes?|come|has|have|features?|featuring|plus|with)\b/i.test(cut) && wordCount(cut) < 2) return '';
   return cut + (opts.entry ? '' : punct);
 }
 function cutStandFromText(text, opts) {
@@ -615,9 +652,13 @@ function cutStandFromText(text, opts) {
 }
 function cutStandFromHtml(html, opts) {
   var s = str(html);
-  if (!s || !(SOLID_RE.test(s) || MOUNT_TT_TEST.test(s))) return s;
+  if (!s || !(ANY_RE.test(s) || TT_RE.test(s))) return s;
   var parts = s.split(/(<(?:p|li|td)\b[^>]*>[\s\S]*?<\/(?:p|li|td)>)/i);
+  var heading = null;                                                          // the last <h3> before this part: only an Included list makes a plain "Wooden base" entry a claim
   return parts.map(function (part, i) {
+    var hs = part.match(/<h3[^>]*>([\s\S]*?)<\/h3>/gi);
+    if (hs) heading = stripTags(hs[hs.length - 1]);
+    opts = Object.assign({}, opts, { included: heading === null || /includ|in the box|contents|accessor|bundle/i.test(heading) });
     if (i % 2 === 1) {                                                         // a paragraph, list entry or cell
       var m = part.match(/^(<(p|li|td)\b[^>]*>)([\s\S]*?)(<\/\2>)$/i);
       if (!m) return part;
@@ -632,14 +673,18 @@ function cutStandFromHtml(html, opts) {
 function cleanIncludesText(text, notes) {
   var t = str(text);
   if (!t || noteMentionsStand(notes)) return t;
-  if (!(SOLID_RE.test(t) || MOUNT_TT_TEST.test(t))) return t;
+  if (!(ANY_RE.test(t) || TT_RE.test(t))) return t;
   return t.split(/\s*[;,]\s*|\s+and\s+(?=(?:an?\s+)?(?:wood|swivel|lazy))/i).map(function (x) { return cutStandFromUnit(x, { entry: true }); }).filter(function (x) { return str(x).trim(); }).join(', ');
 }
+// only clear leak wording leaves a title: "... Mounted on Wooden Board", lazy Susan, photo stand. "Lamp With Wooden Base" and "Sculpture on Wooden Base" stay
 function stripStandFromTitle(title) {
   var t = str(title);
-  var re = new RegExp('\\s*(?:,|-|–)?\\s*(?:(?:on|w\\/|with|and)\\s+)+(?:(?:an?|the)\\s+)?' + STAND_SOLID, 'ig');
-  var out = t.replace(re, ' ').replace(/\s{2,}/g, ' ').trim();
+  var out = t.replace(rx('\\s*(?:,|-|–)?\\s*' + CLAUSE_BODY), ' ').replace(rx('\\s*(?:,|-|–)?\\s*' + PHOTO_CLAUSE), ' ').replace(/\s{2,}/g, ' ').trim();
   return out || t;
+}
+// a title that itself names a wooden base / stand ("Brass Lamp With Wooden Base", "Wooden Stand For Speakers") means it is part of the item
+function titleNamesStand(title) {
+  return /\b(?:wood(?:en)?|plywood|mdf)\s+(?:\w+\s+)?(?:base|stand|plinth|pedestal|board|platform|turntable)\b/i.test(stripStandFromTitle(title)) || /\blazy[\s-]?susan\b/i.test(str(title));
 }
 /**
  * Takes the photo stand out of a saved record: description, condition box, title, item specifics and the saved Included list.
@@ -652,8 +697,8 @@ function stripPhotoStand(record, extraNotes) {
   var l = record.listing, m = record.meta || {};
   var notes = [notesText(record), m.accessories && m.accessories.other, extraNotes].filter(Boolean).join('\n');
   if (noteMentionsStand(notes)) return changed;
-  // a title that names a stand as the item ("Wooden Stand For Speakers") keeps it; one that only says "... on Wooden Base" is the leak
-  if (SOLID_RE.test(stripStandFromTitle(l.title))) return changed;
+  // a title that names a wooden base / stand as part of the item keeps everything; one that only says "... Mounted on Wooden Board" is the leak
+  if (titleNamesStand(l.title)) return changed;
   var opts = { titleHasTurntable: /\b(?:turntable|swivel)\b/i.test(str(l.title) + ' ' + str(record.ebay_category_name)), keepHardware: /\b(?:bolts?|nuts?|screws?|hardware)\b/i.test(notes) };
   ['description_html', 'condition_box'].forEach(function (k) {
     if (!l[k]) return;

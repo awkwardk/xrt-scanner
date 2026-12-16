@@ -9388,7 +9388,14 @@ function generateRefreshItem(item, userNotes, callback){
         dimensions_width: (prev.dimensions_width != null) ? prev.dimensions_width : (orig.dimensions_width || 0),
         dimensions_height: (prev.dimensions_height != null) ? prev.dimensions_height : (orig.dimensions_height || 0)
       };
-      try { var _rfSku = orig.sku || orig.custom_sku || ''; if(!l2Protected(_rfSku)) polish.stripPhotoStand({ sku: _rfSku, meta: {}, listing: it.improved }, userNotes); } catch(standErr){}   // photo stand is never part of the item
+      try {
+        var _rfSku = orig.sku || orig.custom_sku || '';
+        if(!l2Protected(_rfSku)){
+          var _rfMeta = {};                                               // the saved intake notes, when this item has a local record: they decide whether a base is sold
+          try { var _rfFile = path.join(DATA_DIR, 'items', String(_rfSku).split('-')[0], 'listing.json'); if(_rfSku && fs.existsSync(_rfFile)) _rfMeta = (JSON.parse(fs.readFileSync(_rfFile, 'utf8')).meta) || {}; } catch(_rfErr){}
+          polish.stripPhotoStand({ sku: _rfSku, meta: _rfMeta, listing: it.improved }, userNotes);
+        }
+      } catch(standErr){}   // photo stand is never part of the item
       // REVIEW GATE: generation no longer self-approves. Newly generated items
       // land back in the existing Pending tab with needs_review set, so the
       // 60s auto-poster (which only picks up status==='approved') can never

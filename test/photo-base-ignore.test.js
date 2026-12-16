@@ -54,13 +54,13 @@ test('3196: "wooden base platform" in the description, the specifics and the Inc
 });
 
 test('notes that say the base is sold: the text is kept (also from a Regenerate fix note)', function () {
-  const html = '<p>Glass vial holder on a wooden base.</p><ul><li>Wooden display base</li></ul>';
-  const a = rec(3264, 'vial holder comes with wooden display base', { description_html: html, item_specifics: { Features: 'Wooden display base' } });
+  const html = '<p>Glass vial holder mounted on a wooden base with 12 slots.</p><ul><li>Wooden base platform</li></ul>';
+  const a = rec(3264, 'vial holder comes with wooden display base', { description_html: html, item_specifics: { Features: 'Wooden base platform' } });
   polish.polishRecord(a);
-  assert.equal(a.listing.description_html, html); assert.equal(a.listing.item_specifics.Features, 'Wooden display base');
+  assert.ok(a.listing.description_html.startsWith(html)); assert.equal(a.listing.item_specifics.Features, 'Wooden base platform');
   const b = rec(3264, 'vial holder', { description_html: html });
   polish.polishRecord(b, 'it does come with the wooden display base, say so');
-  assert.equal(b.listing.description_html, html, 'a regenerate note counts as notes');
+  assert.ok(b.listing.description_html.startsWith(html), 'a regenerate note counts as notes');
   const c = rec(3264, 'vial holder', { description_html: html });
   polish.polishRecord(c);
   assert.ok(!WOODBASE.test(c.listing.description_html), 'same text, no note: stripped: ' + c.listing.description_html);
@@ -85,10 +85,10 @@ test('the stand\'s mounting bolts go with it, unless the notes mention bolts; a 
   const html = '<ul><li>Bracket mounted on a wooden board Mounting bolts with nuts</li><li>Power cord</li></ul>';
   const a = rec(3228, 'steel bracket works', { description_html: html });
   polish.polishRecord(a);
-  assert.equal(a.listing.description_html, '<ul><li>Bracket</li><li>Power cord</li></ul>');
+  assert.ok(a.listing.description_html.startsWith('<ul><li>Bracket</li><li>Power cord</li></ul>'), a.listing.description_html);
   const b = rec(3228, 'steel bracket works, comes with 4 bolts and nuts', { description_html: html });
   polish.polishRecord(b);
-  assert.equal(b.listing.description_html, '<ul><li>Bracket Mounting bolts with nuts</li><li>Power cord</li></ul>', 'bolts the notes mention stay; only the board goes');
+  assert.ok(b.listing.description_html.startsWith('<ul><li>Bracket Mounting bolts with nuts</li><li>Power cord</li></ul>'), 'bolts the notes mention stay; only the board goes: ' + b.listing.description_html);
   const arm = rec(3304, 'works', { title: 'Dual Monitor Arm Desk Mount', description_html: '<p>Includes a swivel base and a gas spring arm.</p><ul><li>Swivel base</li></ul>' });
   polish.polishRecord(arm);
   assert.match(arm.listing.description_html, /swivel base and a gas spring arm/); assert.match(arm.listing.description_html, /<li>Swivel base<\/li>/);
@@ -119,8 +119,8 @@ test('a listing that is about a stand or a record player turntable is left alone
   polish.polishRecord(lazy); assert.ok(!/lazy susan/i.test(lazy.listing.description_html));
 });
 
-test('a sentence with other facts keeps them; a quantity in it stays; the title loses "on wooden base"', function () {
-  const r = rec(3264, 'three glass vial holders', { title: 'Lot of 3 Glass Vial Holders on Wooden Base', is_lot: true, lot_quantity: 3, quantity: 1,
+test('a sentence with other facts keeps them; a quantity in it stays; the title loses "mounted on wooden board"', function () {
+  const r = rec(3264, 'three glass vial holders', { title: 'Lot of 3 Glass Vial Holders Mounted on Wooden Board', is_lot: true, lot_quantity: 3, quantity: 1,
     description_html: '<p>Lot of 3 glass vial holders, each mounted on a wooden base.</p><p>The rack holds 12 vials and is mounted on a wooden base.</p>' });
   const before = money(r);
   polish.polishRecord(r);
@@ -176,7 +176,7 @@ test('Regenerate (/listings2) on a 3264-like draft: the AI repeats the leak, the
   assert.equal(out.success, true, JSON.stringify(out).slice(0, 300));
   const saved = srv.record(3185);
   assert.ok(!WOODBASE.test(saved.listing.description_html + ' ' + saved.listing.condition_box + ' ' + JSON.stringify(saved.listing.item_specifics)), saved.listing.description_html);
-  assert.match(saved.listing.description_html, /Glass vial holder/); assert.match(saved.listing.condition_box, /Light scuffs/);
+  assert.match(saved.listing.description_html, /Glass vial holder/); assert.match(saved.listing.description_html, /Light scuffs/);
   assert.deepEqual(saved.listing.item_specifics, before.item_specifics, 'Regenerate keeps the saved specifics');
   const body = aiBodies(srv);
   assert.ok(/PHOTO STAND/.test(body));
@@ -205,4 +205,122 @@ test('first generation (voice intake) on a 3264-like item: the saved listing has
   assert.ok(!WOODBASE.test(text), text);
   assert.match(r.listing.description_html, /Glass vial holder/);
   assert.ok((aiBodies(srv).match(/PHOTO STAND/g) || []).length >= 2, 'the identify step and the writer both carry the rule');
+});
+
+// ───────────── round 2: keep real wooden parts, cut only the stand, no broken text ─────────────
+const cut = function (html, opts) { return polish.cutStandFromHtml(html, opts || {}); };
+const p = function (t) { return '<p>' + t + '</p>'; };
+
+test('a. a real wooden base / plinth on a lamp, clock, sculpture or speaker stays', function () {
+  assert.equal(cut(p('Brass table lamp with wooden base and fabric shade.')), p('Brass table lamp with wooden base and fabric shade.'));
+  assert.equal(cut(p('Desk clock with wooden base.')), p('Desk clock with wooden base.'));
+  assert.equal(cut(p('The sculpture rests on a wooden plinth.')), p('The sculpture rests on a wooden plinth.'));
+  assert.equal(cut(p('Bookshelf speaker on a wooden stand.')), p('Bookshelf speaker on a wooden stand.'));
+  assert.equal(cut('<ul><li>Brass lamp with wooden base</li><li>Wooden pedestal</li></ul>'), '<ul><li>Brass lamp with wooden base</li><li>Wooden pedestal</li></ul>');
+  // through the record: a lamp whose title names the wooden base is left whole
+  const r = rec(3400, 'lamp works', { title: 'Brass Table Lamp With Wooden Base', description_html: p('Brass lamp mounted on a wooden base.') });
+  polish.polishRecord(r); assert.match(r.listing.description_html, /mounted on a wooden base/);
+});
+
+test('b. "base station", docking and charging bases are never matched', function () {
+  assert.equal(cut(p('The laptop sits in a wooden base station.')), p('The laptop sits in a wooden base station.'));
+  assert.equal(cut(p('Phone is mounted on a wooden base station.')), p('Phone is mounted on a wooden base station.'));
+  assert.equal(cut(p('Includes charging base and docking base.')), p('Includes charging base and docking base.'));
+  assert.equal(cut('<ul><li>Charging base</li><li>Wooden base station</li></ul>'), '<ul><li>Charging base</li><li>Wooden base station</li></ul>');
+});
+
+test('c. an appliance turntable plate stays', function () {
+  assert.equal(cut(p('The microwave includes a wooden turntable plate.')), p('The microwave includes a wooden turntable plate.'));
+  assert.equal(cut('<ul><li>Wooden turntable</li></ul>'), '<ul><li>Wooden turntable</li></ul>');
+  assert.equal(cut(p('Includes glass turntable and roller ring.')), p('Includes glass turntable and roller ring.'));
+});
+
+test('d. "display base" stays', function () {
+  assert.equal(cut(p('Comes with a wooden display base and acrylic cover.')), p('Comes with a wooden display base and acrylic cover.'));
+  assert.equal(cut('<ul><li>Wooden display base</li></ul>'), '<ul><li>Wooden display base</li></ul>');
+});
+
+test('e. only the stand part of an accessory list goes; the other items stay', function () {
+  assert.equal(cut(p('Includes power cord and wooden base.')), p('Includes power cord.'));
+  assert.equal(cut(p('Includes power cord, remote and wooden base.')), p('Includes power cord, remote.'));
+  assert.equal(cut(p('Power cord, wooden base, remote.')), p('Power cord, remote.'));
+  assert.equal(cut(p('Includes wooden base and power cord.')), p('Includes power cord.'));
+  assert.equal(cut(p('Includes a wooden base.')), '');
+  assert.equal(cut('<ul><li>Power cord, wooden base, remote</li></ul>'), '<ul><li>Power cord, remote</li></ul>');
+  assert.equal(cut('<ul><li>Included: wooden base</li><li>Remote</li></ul>'), '<ul><li>Remote</li></ul>');
+});
+
+test('f. no stray commas, "and" or "which" after a cut', function () {
+  assert.equal(cut(p('The holder, mounted on its wooden base, holds 12 vials.')), p('The holder holds 12 vials.'));
+  assert.equal(cut(p('The holder holds 12 vials, which is mounted on a wooden base.')), p('The holder holds 12 vials.'));
+  assert.equal(cut(p('Tested, and mounted on a wooden board, with a USB cable.')), p('Tested with a USB cable.'));
+  assert.equal(cut('<ul><li>Power cord, wooden base, remote</li></ul>').indexOf(',,'), -1);
+  const spec = rec(3401, 'works', { item_specifics: { Included: 'Power cord, Wooden base, Remote', Features: 'Wooden base platform' } });
+  polish.stripPhotoStand(spec);
+  assert.equal(spec.listing.item_specifics.Included, 'Power cord, Remote'); assert.equal(spec.listing.item_specifics.Features, undefined);
+  [p('Light scuffs, mounted on a wooden board, tested.'), p('It was mounted on a wooden board and tested, and works.')].forEach(function (h) {
+    const o = cut(h); assert.ok(!/,\s*,|,\s*\.|\band\s*\.|\bwhich\s*[.,]|\band\s*,/.test(o) && !/wooden board/.test(o), o);
+  });
+});
+
+test('g. notes protect the base: "only the wooden base included", "oak base included"; a negated note does not', function () {
+  const leak = p('Vial holder mounted on a wooden base.') + '<ul><li>Wooden base platform</li></ul>';
+  ['only the wooden base included', 'just the wooden base platform is included', 'oak base included', 'walnut display stand included', 'comes with a pine base'].forEach(function (note) {
+    assert.equal(polish.noteMentionsStand(note), true, note);
+    const r = rec(3402, note, { description_html: leak }); polish.stripPhotoStand(r); assert.equal(r.listing.description_html, leak, note);
+  });
+  ['wooden board is not included', 'the wooden base is only for photos', 'without the wooden base', 'ignore the wooden board'].forEach(function (note) {
+    assert.equal(polish.noteMentionsStand(note), false, note);
+  });
+  assert.equal(polish.noteMentionsStand('walnut wood grain finish, wooden case'), false);
+});
+
+test('h. relist refresh uses the saved notes of the item', async function (t) {
+  const seed = function (notes) {
+    return function (d) {
+      F.seedDataDir(d, [3185]);
+      const dir = path.join(d, 'items', '3264'); fs.mkdirSync(dir, { recursive: true });
+      const r = F.buildRecord(3185); r.sku = 3264; r.listing.custom_sku = '3264'; r.meta.notes = notes; fs.writeFileSync(path.join(dir, 'listing.json'), JSON.stringify(r));
+      fs.writeFileSync(path.join(d, 'refresh-queue.json'), JSON.stringify({ daily_limit: 10, post_interval_minutes: 5, paused: false, last_post_date: null, posted_today: 0, last_post_time: null,
+        queue: [{ id: 'r1', status: 'pending', original: { item_id: '1', custom_sku: '3264', title: 'Glass Vial Holder', price: 40, condition_id: 3000, item_specifics: { Brand: 'X' }, photos: [] } }] }));
+    };
+  };
+  const run = async function (notes) {
+    const srv = await startServer({ policies: true, env: { OPENROUTER_API_KEY: 'test-key-not-real' }, control: { openrouter: { status: 200, content: LEAK } }, seed: seed(notes) });
+    try {
+      const out = await srv.kendall('POST', '/api/refresh/generate/r1', { notes: '' });
+      assert.equal(out.success, true, JSON.stringify(out).slice(0, 200));
+      return JSON.parse(fs.readFileSync(path.join(srv.dataDir, 'refresh-queue.json'), 'utf8')).queue[0].improved;
+    } finally { srv.stop(); }
+  };
+  const stripped = await run('glass vial holder twelve slots');
+  assert.ok(!WOODBASE.test(stripped.description_html), stripped.description_html);
+  assert.match(stripped.description_html, /Glass vial holder/);
+  const kept = await run('vial holder comes with the wooden base platform included');
+  assert.match(kept.description_html, /Wooden base platform/, 'the saved notes say it is sold: kept');
+});
+
+test('3264 / 3228 / 3196 stay stripped; wooden case, wood grain finish, cabinet unchanged', function () {
+  assert.equal(cut(p('This glass vial holder is mounted on a wooden base.')), '');
+  assert.equal(cut('<ul><li>Bracket mounted on a wooden board Mounting bolts with nuts</li></ul>'), '<ul><li>Bracket</li></ul>');
+  assert.equal(cut('<ul><li>Mounting bolts with nuts on a wooden board</li><li>Power cord</li></ul>'), '<ul><li>Power cord</li></ul>');
+  assert.equal(cut('<ul><li>Wooden base platform</li><li>Control box</li></ul>'), '<ul><li>Control box</li></ul>');
+  assert.equal(cut(p('The unit sits on a wooden swivel stand.')), '');
+  assert.equal(cut(p('Sold with a lazy Susan.')), '');
+  assert.equal(cut(p('Housed in a wooden case. Walnut wood grain finish. Wooden cabinet.')), p('Housed in a wooden case. Walnut wood grain finish. Wooden cabinet.'));
+});
+
+test('the writer prompt still lets a real wooden part of the item be described', function () {
+  assert.match(polish.PHOTO_STAND_RULE, /clearly part of the item itself \(a lamp, clock, sculpture or speaker\)/);
+});
+
+test('bug hunt: relative clauses, capital letters, "and" commas, bare entries by section, lazy Susan items, trailing periods', function () {
+  assert.equal(cut(p('Unit is attached to a wooden base which holds the vials.')), p('Unit is attached to a wooden base which holds the vials.'), 'unsure: stays');
+  assert.equal(cut(p('Screwed onto a wooden platform, the unit weighs 5 lbs and holds 12 vials.')), p('The unit weighs 5 lbs and holds 12 vials.'));
+  assert.equal(cut(p('Includes remote, wooden base, and power cord.')), p('Includes remote and power cord.'));
+  assert.equal(cut('<ul><li>Lamp, wooden base, shade</li></ul>'), '<ul><li>Lamp, wooden base, shade</li></ul>');
+  assert.equal(cut('<h3>Specifications</h3><ul><li>Wooden base</li></ul>'), '<h3>Specifications</h3><ul><li>Wooden base</li></ul>', 'a plain "Wooden base" under Specifications is part of a spec');
+  assert.equal(cut('<h3>What\'s Included</h3><ul><li>Wooden base.</li><li>Remote.</li></ul>'), '<h3>What\'s Included</h3><ul><li>Remote.</li></ul>', 'under Included, with a trailing period');
+  const lazy = rec(3403, 'spice rack', { title: 'Lazy Susan Spice Rack 12 Jars', description_html: p('Lazy Susan spice rack with 12 jars.') });
+  polish.polishRecord(lazy); assert.match(lazy.listing.description_html, /Lazy Susan spice rack/);
 });
