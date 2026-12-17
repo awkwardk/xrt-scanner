@@ -99,6 +99,35 @@ function listingState(r, now) {
 function listedAtOf(r, now) { return listingState(r, now == null ? Date.now() : now).at; }
 function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
 
+// ───────────────────────── plain words, report text, chart data ─────────────────────────
+
+// The same message as profit.WHO_NOTE, said plainly. The JSON still carries profit.WHO_NOTE as whoNote.
+var WHO_NOTE_PLAIN = 'The app does not record who processed or listed an item, so every count here is everyone working, not Reese alone. To count Reese by himself, the app would have to save the name of whoever is signed in each time an item is processed or listed. Items from before that would still have no name.';
+
+function reportText(r, ctx) {
+  var d = function (n) { return Math.round(n * 10) / 10; };
+  var lines = ['XRT daily report: ' + r.dayName + ' ' + r.date + ' (Pacific)'];
+  var pd = r.processed - r.avg7Processed;
+  lines.push('Processed (everyone): ' + r.processed + ' (7-day average ' + r.avg7Processed + ', ' + (pd > 0 ? d(pd) + ' above' : (pd < 0 ? d(-pd) + ' below' : 'same as')) + ' the average)');
+  var short = r.listTarget - r.listed;
+  lines.push('Listed: ' + r.listed + ' (target ' + r.listTarget + ' a day, ' + (short > 0 ? short + ' short' : (short < 0 ? (-short) + ' over' : 'on target')) + '; 7-day average ' + r.avg7Listed + ')');
+  lines.push(ctx.soldComplete ? 'Sold: ' + r.soldUnits + ' ' + (r.soldUnits === 1 ? 'unit' : 'units') + ' on ' + r.soldLines + ' order ' + (r.soldLines === 1 ? 'line' : 'lines') : 'Sold: sold history not complete');
+  lines.push(r.hours == null ? 'Hours: not entered' : 'Hours: ' + r.hours + (r.perHour == null ? ' (no items-per-hour with 0 hours)' : ', ' + r.perHour + ' items per hour'));
+  lines.push('Still waiting from that day: ' + r.stillWaiting);
+  lines.push('Stuck now: ' + ctx.stuckCount + (ctx.stuckCount === 1 ? ' item' : ' items') + ' processed and not listed' + (ctx.oldest == null ? '' : ', oldest ' + ctx.oldest + (ctx.oldest === 1 ? ' day' : ' days')));
+  var pj = ctx.projection;
+  lines.push('Pace this week: ' + pj.listedSoFar + ' listed so far, on track for about ' + Math.round(pj.projectedEnd) + ' by Sunday. For ' + pj.steady.target + ' that is ' + pj.steady.status + (pj.steady.status === 'met' ? '' : ' (need ' + pj.steady.perDayNeeded + ' a day)') + '; for ' + pj.backlog.target + ' it is ' + pj.backlog.status + (pj.backlog.status === 'met' ? '' : ' (need ' + pj.backlog.perDayNeeded + ' a day)') + '.');
+  lines.push('Counts are everyone: the app does not record who processed an item.');
+  return lines.join('\n');
+}
+// Chart data comes from the same rows as the tables, so a chart and its table can never disagree.
+function chartOf(rows, labelKey, soldComplete, withTarget) {
+  var out = { labels: rows.map(function (r) { return r[labelKey]; }), processed: rows.map(function (r) { return r.processed; }), listed: rows.map(function (r) { return r.listed; }),
+    sold: soldComplete ? rows.map(function (r) { return r.soldUnits; }) : null };
+  if (withTarget) out.target = DAILY_TARGET;
+  return out;
+}
+
 // ───────────────────────── the numbers ─────────────────────────
 
 function compute(opts) {
@@ -129,6 +158,9 @@ function compute(opts) {
   var stuck = [];
   var kendall = [];
   var undated = 0;
+  var floorRows = [];       // not listed, not hidden: what the planner and the bottleneck rule look at (status and Kendall flag kept here, not in the stuck rows)
+  var listDays = [];        // days from processed to listed, for items listed in the last 30 days (hidden ones too: they still count in totals)
+  var thirtyAgo = ymdAdd(today, -29);
 
   all.forEach(function (r) {
     var processedDay = pacificYmd(processedAtOf(r));
@@ -138,6 +170,7 @@ function compute(opts) {
     // Hidden items still count in the daily and weekly totals.
     bump(processedDay, 'processed');
     bump(listedDay, 'listed');
+    if (ls.live && listedDay && processedDay && listedDay >= thirtyAgo && listedDay <= today) listDays.push(Math.max(0, ymdDiff(processedDay, listedDay)));
     if (isHidden(r)) { funnel.hidden++; return; }
     var l = r.listing || {};
     var title = String(l.title || '');
@@ -160,7 +193,9 @@ function compute(opts) {
       scheduled: ls.scheduled, scheduledFor: ls.scheduled ? (pacificYmd(ls.scheduledFor) || '') : '' });
     // "Kendall to set price": same rule as listings2 (price_kendall): the note is set and Kendall has not typed a price.
     var kendallPriced = !!(l.price_override && num(l.price_override.price) > 0);
-    if (!kendallPriced && l.price_needs_kendall) kendall.push({ sku: String(r.sku), title: title });
+    var kendallHeld = !kendallPriced && !!l.price_needs_kendall;
+    if (kendallHeld) kendall.push({ sku: String(r.sku), title: title });
+    floorRows.push({ sku: String(r.sku), title: title, days: processedDay ? Math.max(0, ymdDiff(processedDay, today)) : null, processedDay: processedDay || '', status: status, kendall: kendallHeld, scheduled: ls.scheduled });
   });
   stuck.sort(function (a, b) {
     if (a.daysWaiting == null && b.daysWaiting == null) return String(a.sku) < String(b.sku) ? -1 : 1;
@@ -169,6 +204,12 @@ function compute(opts) {
     return b.daysWaiting - a.daysWaiting || (String(a.sku) < String(b.sku) ? -1 : 1);
   });
   kendall.sort(function (a, b) { return String(a.sku) < String(b.sku) ? -1 : 1; });
+  floorRows.sort(function (a, b) {
+    if (a.days == null && b.days == null) return String(a.sku) < String(b.sku) ? -1 : 1;
+    if (a.days == null) return 1;
+    if (b.days == null) return -1;
+    return b.days - a.days || (String(a.sku) < String(b.sku) ? -1 : 1);
+  });
 
   // 2. sold history: units (sum of qty) and order lines
   var sh = readJson(path.join(dataDir, 'sold-history.json'));
@@ -200,7 +241,8 @@ function compute(opts) {
   });
   var weekRows = weeks.map(function (m) {
     var list = []; for (var k = 0; k < 7; k++) list.push(ymdAdd(m, k));
-    return { weekStart: m, current: m === thisMonday, processed: sumDays(list, 'processed'), listed: sumDays(list, 'listed'),
+    var wp = sumDays(list, 'processed'), wl = sumDays(list, 'listed');
+    return { weekStart: m, current: m === thisMonday, processed: wp, listed: wl, backlogChange: wp - wl,
       soldUnits: sold(sumDays(list, 'soldUnits')), soldLines: sold(sumDays(list, 'soldLines')) };
   });
 
@@ -215,7 +257,7 @@ function compute(opts) {
 
   // Reese per day: processed per day over hours. Counts are everyone because the app does not save who processed an item.
   var reese = {
-    scope: 'everyone', whoNote: profit.WHO_NOTE,
+    scope: 'everyone', whoNote: profit.WHO_NOTE, whoNotePlain: WHO_NOTE_PLAIN,
     days: days.map(function (d) {
       var p = cell(d, 'processed');
       var h = hours[d] == null ? null : hours[d];
@@ -242,6 +284,100 @@ function compute(opts) {
     processed: trend('processed'), listed: trend('listed'), sold: trend('soldUnits', true)
   };
 
+  // ───── extras: projection, planner, bottleneck, age buckets, median, daily reports ─────
+  function r1(n) { return Math.round(n * 10) / 10; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  var listedToday = cell(today, 'listed');
+  var daysPassed = ymdDiff(thisMonday, today);               // whole days of this week before today: 0 on Monday, 6 on Sunday
+  var daysLeft = 7 - daysPassed;                             // days left including today: 7 on Monday, 1 on Sunday
+  var listedBefore = listedThisWeek - listedToday;
+  var pace = daysPassed > 0 ? listedBefore / daysPassed : null;      // null on Monday: no full day yet, so no pace (no division by zero)
+  var paceUsed = pace == null ? DAILY_TARGET : pace;
+  var projected = listedBefore + Math.max(listedToday, paceUsed) + paceUsed * (daysLeft - 1);   // today is expected to reach at least the pace
+  function targetRow(t) {
+    var left = Math.max(0, t - listedThisWeek);
+    var status = listedThisWeek >= t ? 'met' : (projected >= t ? 'on pace' : 'behind');
+    return { target: t, left: left, perDayNeeded: r1(Math.ceil(left / daysLeft * 10) / 10), status: status };
+  }
+  var projection = {
+    weekStart: thisMonday, daysPassed: daysPassed, daysLeft: daysLeft, listedSoFar: listedThisWeek, listedToday: listedToday,
+    pace: pace == null ? null : r1(pace), paceBasis: pace == null ? 'target' : 'actual', paceUsed: r1(paceUsed),
+    projectedEnd: r1(projected),
+    note: pace == null ? 'No full day has passed this week, so the projection uses the daily target of ' + DAILY_TARGET + '.' : 'Pace is listed in the full days so far this week divided by those days. Today is expected to reach at least that pace.',
+    steady: targetRow(WEEK_QUOTA_STEADY), backlog: targetRow(WEEK_QUOTA_BACKLOG)
+  };
+
+  var hoursDays = reese.days.filter(function (x) { return x.hours != null && x.hours > 0; });
+  var hSum = hoursDays.reduce(function (a, x) { return a + x.hours; }, 0), hProcessed = hoursDays.reduce(function (a, x) { return a + x.processed; }, 0);
+  var waiting = floorRows.filter(function (x) { return !x.scheduled; });     // a listing already scheduled needs nothing from anyone
+  function top(list, n) { return list.slice(0, n).map(function (x) { return { sku: x.sku, title: x.title, daysWaiting: x.days }; }); }
+  var byStatus = function (st) { return waiting.filter(function (x) { return x.status === st; }); };
+  var oldestOf = function (list) { var m = null; list.forEach(function (x) { if (x.days != null && (m == null || x.days > m)) m = x.days; }); return m; };
+  var gAttn = byStatus(listings2.STATUS.ATTENTION), gRfk = byStatus(listings2.STATUS.RFK), gReady = byStatus(listings2.STATUS.READY), gKendall = waiting.filter(function (x) { return x.kendall; });
+  var planner = {
+    daysLeft: daysLeft, dailyTarget: DAILY_TARGET, listedSoFar: listedThisWeek,
+    need70PerDay: projection.steady.perDayNeeded, need100PerDay: projection.backlog.perDayNeeded,
+    itemsPerHour: hSum > 0 ? Math.round(hProcessed / hSum * 100) / 100 : null, hoursDays: hoursDays.length, hoursTotal: Math.round(hSum * 100) / 100,
+    hoursNote: hSum > 0 ? 'Items per hour is processed (everyone) over the hours entered, on the ' + plural(hoursDays.length, 'day', 'days') + ' with hours in the last 14 days.' : 'No hours entered in the last 14 days, so there is no items-per-hour yet. The daily targets are used instead.',
+    note: 'An item can show in more than one group. Items already scheduled to list are left out.',
+    counts: { needsAttention: gAttn.length, readyForKendall: gRfk.length, ready: gReady.length, kendallPrice: gKendall.length, waiting: waiting.length },
+    groups: [
+      { key: 'oldest', label: 'Oldest stuck first', count: waiting.length, top: top(waiting, 5) },
+      { key: 'kendallPrice', label: 'Kendall to set price', count: gKendall.length, top: top(gKendall, 5) },
+      { key: 'ready', label: 'Ready to list', count: gReady.length, top: top(gReady, 5) },
+      { key: 'readyForKendall', label: 'Ready for Kendall', count: gRfk.length, top: top(gRfk, 5) }
+    ]
+  };
+
+  // bottleneck: the first rule that fits, in this order
+  var behind70 = projection.steady.status === 'behind';
+  var bottleneck;
+  var rule = 'Rules, first match wins: (1) nothing is waiting to list; (2) items are Ready to list but listing is behind pace for ' + WEEK_QUOTA_STEADY + '; (3) the biggest of Kendall to set price, Ready for Kendall and Needs attention (a tie goes in that order); (4) otherwise items Ready to list.';
+  if (!waiting.length) {
+    bottleneck = behind70
+      ? { kind: 'process_more', anchor: 'sec-quota', text: 'Nothing is waiting to list, so processing is the slowdown: ' + listedThisWeek + ' listed this week, need ' + projection.steady.left + ' more for ' + WEEK_QUOTA_STEADY + '.' }
+      : { kind: 'clear', anchor: 'sec-quota', text: 'Nothing is waiting to list, and listing is not behind pace for ' + WEEK_QUOTA_STEADY + '.' };
+  } else if (gReady.length && behind70) {
+    bottleneck = { kind: 'listing_behind', anchor: 'sec-stuck', text: 'Listing is behind pace: ' + listedThisWeek + ' listed this week, need ' + projection.steady.left + ' more for ' + WEEK_QUOTA_STEADY + ' (' + projection.steady.perDayNeeded + ' a day for the ' + plural(daysLeft, 'day', 'days') + ' left). ' + plural(gReady.length, 'item is', 'items are') + ' Ready to list.' };
+  } else {
+    var cands = [['kendallPrice', gKendall, 'sec-held'], ['readyForKendall', gRfk, 'sec-stuck'], ['needsAttention', gAttn, 'sec-stuck']].sort(function (a, b) { return b[1].length - a[1].length; });   // sort is stable: a tie keeps this order
+    var best = cands[0], bo = oldestOf(best[1]), age = bo == null ? '' : ', oldest ' + plural(bo, 'day', 'days');
+    if (!best[1].length) {
+      bottleneck = { kind: 'ready', anchor: 'sec-stuck', text: plural(gReady.length, 'item is', 'items are') + ' Ready to list' + (oldestOf(gReady) == null ? '' : ', oldest ' + plural(oldestOf(gReady), 'day', 'days')) + '. Nothing else is holding them.' };
+    } else if (best[0] === 'kendallPrice') {
+      bottleneck = { kind: 'kendall_price', anchor: best[2], text: plural(best[1].length, 'item waits', 'items wait') + ' for Kendall to set price' + age + '.' };
+    } else if (best[0] === 'readyForKendall') {
+      bottleneck = { kind: 'ready_for_kendall', anchor: best[2], text: plural(best[1].length, 'item is', 'items are') + ' Ready for Kendall to approve' + age + '.' };
+    } else {
+      bottleneck = { kind: 'needs_attention', anchor: best[2], text: 'The biggest group waiting is Needs attention (' + best[1].length + ')' + age + '.' };
+    }
+  }
+  bottleneck.rule = rule;
+
+  var ageBuckets = [['0-2 days', 0, 2], ['3-7 days', 3, 7], ['8-14 days', 8, 14], ['15+ days', 15, Infinity]].map(function (b) {
+    return { label: b[0], count: stuck.filter(function (x) { return x.daysWaiting != null && x.daysWaiting >= b[1] && x.daysWaiting <= b[2]; }).length };
+  });
+  ageBuckets.push({ label: 'No date', count: stuck.filter(function (x) { return x.daysWaiting == null; }).length });
+  listDays.sort(function (a, b) { return a - b; });
+  var median = null;
+  if (listDays.length) { var mid = Math.floor(listDays.length / 2); median = listDays.length % 2 ? listDays[mid] : r1((listDays[mid - 1] + listDays[mid]) / 2); }
+
+  // one report per shown day, with the plain text Kendall can copy
+  var waitingByDay = {};
+  stuck.forEach(function (x) { if (x.processedDay) waitingByDay[x.processedDay] = (waitingByDay[x.processedDay] || 0) + 1; });
+  var reports = days.map(function (d, idx) {
+    var before7 = []; for (var q = 7; q >= 1; q--) before7.push(ymdAdd(d, -q));
+    var row = dayRows[idx], hr = reese.days[idx];
+    var rep = {
+      date: d, dayName: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10))).getUTCDay()],
+      processed: row.processed, listed: row.listed, soldUnits: row.soldUnits, soldLines: row.soldLines, hours: hr.hours, perHour: hr.perHour,
+      stillWaiting: waitingByDay[d] || 0,
+      avg7Processed: r1(sumDays(before7, 'processed') / 7), avg7Listed: r1(sumDays(before7, 'listed') / 7), listTarget: DAILY_TARGET
+    };
+    rep.text = reportText(rep, { stuckCount: stuck.length, oldest: stuck.length ? stuck[0].daysWaiting : null, soldComplete: soldComplete, projection: projection });
+    return rep;
+  });
+
   var result = {
     generatedAt: new Date(now).toISOString(),
     today: today, timezone: 'America/Los_Angeles', weekStartsOn: 'Monday',
@@ -255,7 +391,11 @@ function compute(opts) {
       note: 'Hidden items are counted only in Hidden here. Listed and the three status counts leave them out. Sold is units in the sold history.' }),
     stuck: { count: stuck.length, shown: Math.min(stuck.length, STUCK_CAP), items: stuck.slice(0, STUCK_CAP) },
     kendallPrice: { count: kendall.length, shown: Math.min(kendall.length, STUCK_CAP), items: kendall.slice(0, STUCK_CAP) },
-    reese: reese, trends: trends
+    reese: reese, trends: trends,
+    projection: projection, planner: planner, bottleneck: bottleneck, ageBuckets: ageBuckets,
+    medianDaysToList: { median: median, count: listDays.length, note: 'Days from the day processed to the day listed, for items listed in the last 30 days (hidden ones included).' },
+    reports: reports,
+    charts: { daily: chartOf(dayRows, 'date', soldComplete, true), weekly: chartOf(weekRows, 'weekStart', soldComplete, false) }
   };
   return { result: result, from: prevFlip, until: nextFlip };
 }
@@ -300,61 +440,12 @@ function build(opts) {
 }
 function clearCache() { cache = {}; }
 
-// ───────────────────────── the page ─────────────────────────
-
-var CLIENT = [
-  'var D=null;',
-  'function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}',
-  'function cellv(v){return v==null?"\\u2014":v;}',
-  'function table(head,rows,nowrapCols){var nw=nowrapCols||[0],w=el("div","wrap"),t=el("table"),h=el("tr");head.forEach(function(x,i){h.appendChild(el("th",nw.indexOf(i)>=0?"nw":null,x));});t.appendChild(h);',
-  'rows.forEach(function(r){var tr=el("tr");r.forEach(function(x,i){var td=el("td",nw.indexOf(i)>=0?"nw":null);if(x&&x.nodeType)td.appendChild(x);else td.textContent=String(cellv(x));tr.appendChild(td);});t.appendChild(tr);});w.appendChild(t);return w;}',
-  'function titled(title,scheduledFor){var d=el("div");d.appendChild(document.createTextNode(title));if(scheduledFor!=null){d.appendChild(document.createTextNode(" "));d.appendChild(el("span","sched","(scheduled"+(scheduledFor?" for "+scheduledFor:"")+")"));}return d;}',
-  'function dated(date,small){var d=el("div");d.appendChild(el("span","nw",date));if(small)d.appendChild(el("div","note",small));return d;}',
-  'function sec(title,note){var s=el("div","card");s.appendChild(el("h3",null,title));if(note)s.appendChild(el("p","note",note));return s;}',
-  'function render(){var v=document.getElementById("view");v.textContent="";',
-  ' if(!D.sold.complete){var b=el("div","warn",D.sold.note.charAt(0).toUpperCase()+D.sold.note.slice(1)+". Sold numbers are left blank until the backfill is done.");b.id="soldNote";v.appendChild(b);}',
-  ' v.appendChild(el("p","note",D.note+" Today is "+D.today+" (Pacific). Weeks start Monday."));',
-  ' if(D.sold.undatedNote){var u=el("div","note",D.sold.undatedNote);u.id="soldUndated";v.appendChild(u);}',
-  ' var s1=sec("Daily, last 14 days","Units sold = sum of quantity. Lines = order lines.");',
-  ' s1.appendChild(table(["Day","Processed","Listed","Sold (units)","Sold (lines)"],D.daily.slice().reverse().map(function(r){return [r.date,r.processed,r.listed,r.soldUnits,r.soldLines];})));v.appendChild(s1);',
-  ' var s1b=sec("Weekly, last 8 weeks","Weeks start Monday. The first row is this week so far.");',
-  ' s1b.appendChild(table(["Week of","Processed","Listed","Sold (units)","Sold (lines)"],D.weekly.slice().reverse().map(function(r){return [dated(r.weekStart,r.current?"this week":""),r.processed,r.listed,r.soldUnits,r.soldLines];})));v.appendChild(s1b);',
-  ' var q=D.quota,s2=sec("Listed this week vs quota","Week of "+q.weekStart+". Listed so far: "+q.listed+". A listing scheduled for later is not counted until its time has passed.");',
-  ' s2.appendChild(table(["Quota","Target","Left","Met?"],[["Backlog quota",q.backlog.target,q.backlog.left,q.backlog.met?"yes":"no"],["Steady ("+q.steady.perDay+" a day)",q.steady.target,q.steady.left,q.steady.met?"yes":"no"]],[]));v.appendChild(s2);',
-  ' var f=D.funnel,s3=sec("Funnel now",f.note);',
-  ' s3.appendChild(table(["Stage","Count"],[["Processed, not listed",f.processedNotListed],["Of those, scheduled for later",f.scheduled],["Needs attention",f.needsAttention],["Ready for Kendall",f.readyForKendall],["Ready",f.ready],["Listed",f.listed],["Sold (units in history)",f.sold],["Hidden",f.hidden]],[]));v.appendChild(s3);',
-  ' var s4=sec("Stuck: processed, not listed ("+D.stuck.count+")","Oldest first. Days waiting counts from the day it was processed.");',
-  ' if(!D.stuck.items.length)s4.appendChild(el("p","empty","Nothing is waiting."));',
-  ' else{s4.appendChild(table(["SKU","Title","Days waiting"],D.stuck.items.map(function(r){return [r.sku,r.scheduled?titled(r.title,r.scheduledFor):r.title,r.daysWaiting];})));if(D.stuck.count>D.stuck.shown)s4.appendChild(el("p","note","Showing the oldest "+D.stuck.shown+" of "+D.stuck.count+"."));}',
-  ' v.appendChild(s4);',
-  ' var s4b=sec("Held: Kendall to set price ("+D.kendallPrice.count+")","Not listed, and no price typed yet.");',
-  ' if(!D.kendallPrice.items.length)s4b.appendChild(el("p","empty","Nothing is waiting for a price."));',
-  ' else{s4b.appendChild(table(["SKU","Title"],D.kendallPrice.items.map(function(r){return [r.sku,r.title];})));if(D.kendallPrice.count>D.kendallPrice.shown)s4b.appendChild(el("p","note","Showing "+D.kendallPrice.shown+" of "+D.kendallPrice.count+"."));}',
-  ' v.appendChild(s4b);',
-  ' var s5=sec("Reese per day (counts are everyone)",D.reese.whoNote);',
-  ' s5.appendChild(table(["Day","Processed (everyone)","Hours","Items per hour"],D.reese.days.slice().reverse().map(function(r){return [r.date,r.processed,r.hours,r.perHour];})));v.appendChild(s5);',
-  ' var T=D.trends,s6=sec("Trends",T.note);',
-  ' var tr=[["Processed",T.processed],["Listed",T.listed],["Sold (units)",T.sold]];',
-  ' s6.appendChild(table(["","This week","Last week, same days","Trend","7-day average"],tr.map(function(x){return [x[0],x[1].thisWeek,x[1].lastWeekSameDays,x[1].direction,x[1].avg7];})));',
-  ' s6.appendChild(el("p","note","Last week, whole: processed "+cellv(T.processed.lastWeekFull)+", listed "+cellv(T.listed.lastWeekFull)+", sold "+cellv(T.sold.lastWeekFull)+"."));',
-  ' s6.appendChild(el("p","note","Average a day in the 7 days before those: processed "+cellv(T.processed.avgPrev7)+", listed "+cellv(T.listed.avgPrev7)+", sold "+cellv(T.sold.avgPrev7)+"."));v.appendChild(s6);',
-  '}',
-  'fetch("/api/throughput",{credentials:"same-origin"}).then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();}).then(function(d){D=d;render();}).catch(function(e){var v=document.getElementById("view");v.textContent="";v.appendChild(el("p","empty","Could not load the numbers ("+e.message+"). Reload the page."));});'
-].join('\n');
-
-function pageHtml(role) {
-  var ops = require('./xrt-seller-ops');
-  return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Throughput</title>'
-    + '<style>body{font-family:Arial,sans-serif;margin:0;background:#f4f4f4;color:#222}.page{max-width:1000px;margin:0 auto;padding:16px}'
-    + '.wrap{overflow-x:auto;background:#fff;border-radius:8px;margin:8px 0}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:8px;border-bottom:1px solid #ddd;text-align:left}th{background:#eceff1}'
-    + '.card{background:#fff;border-radius:8px;padding:10px 12px;margin:12px 0}.card h3{margin:0 0 6px}.card .wrap{margin:8px 0 0}.note{color:#666;font-size:13px;margin:4px 0}.nw{white-space:nowrap}.sched{color:#6a1b9a;font-weight:bold;font-size:13px}.empty{color:#555;padding:6px 0}'
-    + '.warn{background:#fff3cd;border:1px solid #ffe08a;border-radius:8px;padding:10px 12px;font-weight:bold;margin:8px 0}</style></head><body><div class="page">'
-    + '<p style="margin:0 0 10px;"><a href="/listings2">Back to listings</a></p>' + ops.toolsNav(role || 'admin')
-    + '<h1>Throughput</h1><div id="view"><p class="empty">Loading...</p></div><script>' + CLIENT + '</script></div></body></html>';
-}
+// the page and the browser script live in xrt-throughput-page.js (also read only)
+var page = require('./xrt-throughput-page');
+var CLIENT = page.CLIENT, pageHtml = page.pageHtml;
 
 module.exports = {
-  build: build, compute: compute, clearCache: clearCache, signature: signature, pageHtml: pageHtml, CLIENT: CLIENT,
+  build: build, compute: compute, reportText: reportText, page: page, clearCache: clearCache, signature: signature, pageHtml: pageHtml, CLIENT: CLIENT,
   listingState: listingState, dayOf: pacificYmd,
   weekStart: weekStart, ymdAdd: ymdAdd, ymdDiff: ymdDiff, pacificYmd: pacificYmd,
   processedAtOf: processedAtOf, listedAtOf: listedAtOf,

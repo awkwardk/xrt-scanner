@@ -456,7 +456,7 @@ test('fix 5: two data folders do not share a cached answer', function () {
 test('fix 6: the page keeps dates on one line (nowrap) and narrow tables scroll inside their own box', function () {
   const html = T.pageHtml('admin');
   assert.ok(/\.nw\{white-space:nowrap\}/.test(html) && /\.wrap\{overflow-x:auto/.test(html));
-  assert.ok(T.CLIENT.indexOf('nw.indexOf(i)>=0?"nw"') > 0, 'the first column of every table is a nowrap cell');
+  assert.ok(T.CLIENT.indexOf("nw.indexOf(i) >= 0 ? 'nw'") > 0, 'the first column of every table is a nowrap cell');
 });
 
 test('bug hunt: staff and logged-out visitors never get the numbers on any path variant or method (slash, case, encoding, dot segments, query, HEAD, POST)', async function (t) {
@@ -491,4 +491,203 @@ test('bug hunt: summer time (UTC-7) edges, for processed, listed and sold', func
   fs.writeFileSync(path.join(d, 'sold-history.json'), JSON.stringify({ sales: { S: { key: 'S', sku: 'Q', qty: 1, sold_at: '2026-07-17T06:59:59Z' } }, backfill: { status: 'done' } }));
   const day = byDate(T.build({ dataDir: d, now: Date.parse('2026-07-17T20:00:00Z'), cache: false }).daily);
   assert.equal(day['2026-07-16'].processed, 1); assert.equal(day['2026-07-17'].processed, 1); assert.equal(day['2026-07-17'].listed, 1); assert.equal(day['2026-07-16'].listed, 0); assert.equal(day['2026-07-16'].soldUnits, 1);
+});
+
+// ───────────────────────── extras round ─────────────────────────
+const PG = require('../xrt-throughput-page');
+const MON = Date.parse('2026-12-14T20:00:00Z'), THU = NOW, SUN = Date.parse('2026-12-20T20:00:00Z');
+const base3186 = function () { return JSON.parse(JSON.stringify(readRecFromFixture())); };
+// a folder holding exactly these records: [sku, function(record)]
+function dirWith(list, o) {
+  const d = tmp();
+  list.forEach(function (e) { const r = require('./listings2-fixtures').buildRecord(e[0]); r.sku = String(e[2] || e[0]); r.meta.timestamp = '2026-12-16T20:00:00Z'; e[1](r); writeRec(d, r.sku, r); });
+  // n clones listed on Monday 12-14, to move the week's listed count
+  for (let i = 0; i < ((o && o.listedMonday) || 0); i++) { const r = base3186(); r.sku = String(7000 + i); r.meta.timestamp = '2026-12-13T20:00:00Z'; r.ebay_item_id = '9' + i; r.listed_at = '2026-12-14T20:00:00Z'; writeRec(d, r.sku, r); }
+  return d;
+}
+const none = function () { };
+const finiteDeep = function (o, where) { Object.keys(o || {}).forEach(function (k) { const v = o[k]; if (typeof v === 'number') assert.ok(isFinite(v), where + '.' + k + ' is ' + v); else if (v && typeof v === 'object') finiteDeep(v, where + '.' + k); }); };
+
+test('planner: days left in the week (today included), items per hour from days with hours, no hours means no guess', function () {
+  const mon = build(fixed(), MON).planner, thu = build(fixed()).planner, sun = build(fixed(), SUN).planner;
+  assert.deepEqual([mon.daysLeft, thu.daysLeft, sun.daysLeft], [7, 4, 1]);
+  assert.equal(thu.itemsPerHour, 0.4, 'processed 2 on 12-16 (6 h) and 2 on 12-17 (4 h): 4 over 10 hours; the 0-hour day is left out'); assert.equal(thu.hoursDays, 2); assert.equal(thu.hoursTotal, 10);
+  assert.equal(thu.need70PerDay, 16.8, '67 still to list over 4 days = 16.75, rounded up to a tenth'); assert.equal(thu.need100PerDay, 24.3);
+  assert.equal(sun.need70PerDay, 67); assert.equal(mon.need70PerDay, 9.9, '69 over 7 days, rounded up to a tenth');
+  const noHours = build(tmp()).planner; assert.equal(noHours.itemsPerHour, null); assert.equal(noHours.hoursDays, 0); assert.ok(/No hours entered/.test(noHours.hoursNote));
+  // suggestion math (the same function the page runs)
+  let g = PG.planSuggestion(thu, '4'); assert.deepEqual([g.hours, g.process, g.list70, g.list100], [4, 2, 17, 25]); assert.ok(/Process about 2 items/.test(g.lines[0]) && /List about 17/.test(g.lines[1]));
+  g = PG.planSuggestion(thu, 8); assert.equal(g.process, 3);
+  g = PG.planSuggestion(noHours, 6); assert.equal(g.process, null); assert.ok(/no items-per-hour yet and no estimate/.test(g.lines[0]) && /list 10 today/.test(g.lines[0]), 'daily target, no guess');
+  ['', 'abc', '0', '-3', null, undefined].forEach(function (x) { const z = PG.planSuggestion(thu, x); assert.equal(z.hours, 0); assert.equal(z.process, null); assert.ok(/Pick the hours/.test(z.lines[0])); });
+  assert.equal(PG.planSuggestion(thu, 99).hours, 16, 'capped at 16 hours');
+  const met = build(dirWith([[3186, none]], { listedMonday: 70 })).planner; g = PG.planSuggestion(met, 4); assert.equal(met.need70PerDay, 0); assert.ok(/already at 70 listed/.test(g.lines.join(' ')));
+});
+
+test('planner groups: oldest stuck, Kendall to set price, Ready, Ready for Kendall, with counts and top SKUs by days waiting; scheduled, hidden and protected are left out', function () {
+  const r = build(withScheduled()).planner, grp = {}; r.groups.forEach(function (x) { grp[x.key] = x; });
+  assert.deepEqual(r.groups.map(function (x) { return x.key; }), ['oldest', 'kendallPrice', 'ready', 'readyForKendall']);
+  assert.deepEqual(grp.oldest.top.map(function (x) { return x.sku + ':' + x.daysWaiting; }), ['3183:7', '3189:6', '3188:5', '3185:1', '3181:0'], 'top 5, oldest first, the scheduled 3191 is not in it');
+  assert.equal(grp.oldest.count, 6); assert.deepEqual(grp.kendallPrice.top.map(function (x) { return x.sku; }), ['3188']);
+  assert.deepEqual(grp.ready.top.map(function (x) { return x.sku; }), ['3186']); assert.deepEqual(grp.readyForKendall.top.map(function (x) { return x.sku; }), ['3185']);
+  assert.deepEqual(r.counts, { needsAttention: 4, readyForKendall: 1, ready: 1, kendallPrice: 1, waiting: 6 });
+  const all = JSON.stringify(r.groups); ['3184', '3182', '3099', '3100', '3191'].forEach(function (s) { assert.ok(all.indexOf('"' + s + '"') < 0, s + ' is not a planner item'); });
+});
+
+test('pace to target: Monday (no full day), midweek and Sunday, never a divide by zero, and the status words', function () {
+  const mon = build(fixed(), MON).projection;
+  assert.deepEqual([mon.daysPassed, mon.daysLeft, mon.listedSoFar, mon.listedToday, mon.pace, mon.paceBasis, mon.paceUsed], [0, 7, 1, 1, null, 'target', 10]);
+  assert.equal(mon.projectedEnd, 70, 'the daily target is used when no full day has passed'); assert.equal(mon.steady.status, 'on pace'); assert.equal(mon.backlog.status, 'behind'); assert.ok(/No full day has passed/.test(mon.note));
+  const thu = build(fixed()).projection;
+  assert.deepEqual([thu.daysPassed, thu.daysLeft, thu.listedSoFar, thu.pace, thu.paceBasis, thu.projectedEnd], [3, 4, 3, 1, 'actual', 7]);
+  assert.deepEqual([thu.steady.left, thu.steady.perDayNeeded, thu.steady.status, thu.backlog.left, thu.backlog.perDayNeeded, thu.backlog.status], [67, 16.8, 'behind', 97, 24.3, 'behind']);
+  const sun = build(fixed(), SUN).projection;
+  assert.deepEqual([sun.daysPassed, sun.daysLeft, sun.pace, sun.projectedEnd, sun.steady.perDayNeeded], [6, 1, 0.5, 3.5, 67]);
+  // met, and on pace by actual pace
+  assert.equal(build(dirWith([[3186, none]], { listedMonday: 70 })).projection.steady.status, 'met');
+  assert.equal(build(dirWith([[3186, none]], { listedMonday: 70 })).projection.steady.perDayNeeded, 0);
+  const brisk = build(dirWith([[3186, none]], { listedMonday: 30 }), Date.parse('2026-12-15T20:00:00Z')).projection;     // Tue: 30 in 1 full day -> 30 a day
+  assert.equal(brisk.pace, 30); assert.equal(brisk.steady.status, 'on pace'); assert.equal(brisk.backlog.status, 'on pace');
+  // empty data on every weekday: all finite, no NaN or Infinity anywhere in the answer
+  for (let k = 0; k < 7; k++) { const r = build(tmp(), Date.parse('2026-12-14T20:00:00Z') + k * 86400000); finiteDeep(r, 'day' + k); }
+  finiteDeep(build(fixed(), MON), 'mon'); finiteDeep(build(fixed(), SUN), 'sun');
+});
+
+test('daily report: the numbers for a chosen day, the comparison, and the copy text', function () {
+  const r = build(fixed()), rep = byDate(r.reports, 'date')['2026-12-16'];
+  assert.equal(r.reports.length, 14); assert.equal(r.reports[13].date, TODAY);
+  assert.deepEqual([rep.dayName, rep.processed, rep.listed, rep.soldUnits, rep.soldLines, rep.hours, rep.perHour, rep.stillWaiting, rep.avg7Processed, rep.avg7Listed, rep.listTarget], ['Wed', 2, 1, 4, 3, 6, 0.33, 1, 0.9, 0.3, 10]);
+  assert.equal(rep.text, [
+    'XRT daily report: Wed 2026-12-16 (Pacific)',
+    'Processed (everyone): 2 (7-day average 0.9, 1.1 above the average)',
+    'Listed: 1 (target 10 a day, 9 short; 7-day average 0.3)',
+    'Sold: 4 units on 3 order lines',
+    'Hours: 6, 0.33 items per hour',
+    'Still waiting from that day: 1',
+    'Stuck now: 6 items processed and not listed, oldest 7 days',
+    'Pace this week: 3 listed so far, on track for about 7 by Sunday. For 70 that is behind (need 16.8 a day); for 100 it is behind (need 24.3 a day).',
+    'Counts are everyone: the app does not record who processed an item.'].join('\n'));
+  const none14 = byDate(r.reports, 'date')['2026-12-14'];
+  assert.equal(none14.hours, null); assert.equal(none14.perHour, null); assert.ok(/Hours: not entered/.test(none14.text));
+  assert.ok(/0 hours/.test(byDate(r.reports, 'date')['2026-12-15'].text), 'a 0-hour day does not divide'); assert.ok(/Hours: 0 \(no items-per-hour with 0 hours\)/.test(byDate(r.reports, 'date')['2026-12-15'].text));
+  const inc = build(fixed({ backfill: { status: 'running' } })); assert.ok(/Sold: sold history not complete/.test(inc.reports[12].text)); assert.equal(inc.reports[12].soldUnits, null);
+  assert.ok(!/buyer|username/i.test(JSON.stringify(r.reports)));
+  // today and a day with nothing: text still reads
+  assert.ok(/Processed \(everyone\): 0 \(7-day average/.test(build(tmp()).reports[0].text));
+});
+
+test('charts: the chart data is the table data, and the SVG draws exactly those numbers (target line on the daily listed chart)', function () {
+  const r = build(fixed());
+  assert.deepEqual(r.charts.daily.labels, r.daily.map(function (x) { return x.date; })); assert.deepEqual(r.charts.daily.processed, r.daily.map(function (x) { return x.processed; }));
+  assert.deepEqual(r.charts.daily.listed, r.daily.map(function (x) { return x.listed; })); assert.deepEqual(r.charts.daily.sold, r.daily.map(function (x) { return x.soldUnits; })); assert.equal(r.charts.daily.target, 10);
+  assert.deepEqual(r.charts.weekly.labels, r.weekly.map(function (x) { return x.weekStart; })); assert.deepEqual(r.charts.weekly.listed, r.weekly.map(function (x) { return x.listed; })); assert.equal(r.charts.weekly.target, undefined);
+  const svg = PG.barChartSvg({ labels: r.charts.daily.labels, values: r.charts.daily.listed, title: 'Listed', target: 10 });
+  const bars = [...svg.matchAll(/<rect class="bar"[^>]*data-label="([^"]+)" data-v="([^"]+)"/g)];
+  assert.equal(bars.length, 14); assert.deepEqual(bars.map(function (m) { return +m[2]; }), r.daily.map(function (x) { return x.listed; })); assert.deepEqual(bars.map(function (m) { return m[1]; }), r.charts.daily.labels);
+  assert.ok(svg.indexOf('class="target"') > 0 && /target 10/.test(svg), 'the 10 a day line'); assert.ok(/<title>2026-12-16: 1<\/title>/.test(svg), 'hover value');
+  // bar heights are in proportion to the numbers
+  const hs = [...svg.matchAll(/<rect class="bar"[^>]*height="([\d.]+)"[^>]*data-v="(\d+)"/g)].map(function (m) { return [+m[1], +m[2]]; });
+  hs.filter(function (x) { return x[1] > 0; }).forEach(function (x) { assert.ok(Math.abs(x[0] / x[1] - hs.filter(function (y) { return y[1] > 0; })[0][0] / hs.filter(function (y) { return y[1] > 0; })[0][1]) < 0.7, 'same scale'); });
+  const wk = PG.barChartSvg({ labels: r.charts.weekly.labels, values: r.charts.weekly.processed, title: 'P', showValues: true }); assert.equal([...wk.matchAll(/class="bar"/g)].length, 8); assert.equal(wk.indexOf('class="target"'), -1);
+  // sold history not complete: no sold series at all, and nulls draw no bar
+  assert.equal(build(fixed({ backfill: null })).charts.daily.sold, null); assert.equal(build(fixed({ backfill: null })).charts.weekly.sold, null);
+  assert.equal([...PG.barChartSvg({ labels: ['a-b-c', 'd-e-f'], values: [null, 3], title: 't' }).matchAll(/class="bar"/g)].length, 1);
+  // nothing but zeros and an empty list do not break the drawing
+  assert.ok(/<svg/.test(PG.barChartSvg({ labels: [], values: [], title: 'x' }))); assert.ok(!/NaN|Infinity/.test(PG.barChartSvg({ labels: ['2026-12-01', '2026-12-02'], values: [0, 0], title: 'x', target: 10 })));
+  assert.ok(!/NaN|Infinity/.test(PG.barChartSvg(JSON.parse(JSON.stringify({ labels: r.charts.weekly.labels, values: r.charts.weekly.sold, title: 's' })))));
+  // markup in a label cannot get out
+  assert.ok(PG.barChartSvg({ labels: ['2026-12-<script>'], values: [1], title: '"><x>' }).indexOf('<script>') < 0);
+});
+
+test('bottleneck: the sentence, the rule that picked it, and the link', function () {
+  const kindOf = function (d, now) { return build(d, now).bottleneck; };
+  // rule 1: nothing waiting
+  let b = kindOf(tmp()); assert.equal(b.kind, 'process_more'); assert.equal(b.anchor, 'sec-quota'); assert.ok(/processing is the slowdown: 0 listed this week, need 70 more for 70/.test(b.text));
+  b = kindOf(dirWith([], { listedMonday: 70 })); assert.equal(b.kind, 'clear'); assert.ok(/listing is not behind pace/.test(b.text));
+  // rule 2: Ready items waiting and listing behind pace (the main fixture)
+  b = kindOf(fixed()); assert.equal(b.kind, 'listing_behind'); assert.equal(b.anchor, 'sec-stuck');
+  assert.equal(b.text, 'Listing is behind pace: 3 listed this week, need 67 more for 70 (16.8 a day for the 4 days left). 1 item is Ready to list.');
+  // rule 3: the biggest of Kendall price, Ready for Kendall, Needs attention; a tie goes Kendall price, Ready for Kendall, Needs attention
+  const rfk = function (r) { r.l2 = { stage: L.STAGES.RFK }; };
+  const held = function (r) { r.l2 = { stage: L.STAGES.RFK }; delete r.listing.price_override; r.listing.price_needs_kendall = { text: 'x' }; };
+  b = kindOf(dirWith([[3185, held], [3186, function (r) { rfk(r); }, '3601']])); assert.equal(b.kind, 'ready_for_kendall', 'Kendall price 1 (3185), Ready for Kendall 2 (3185 and 3601): the bigger group wins');
+  b = kindOf(dirWith([[3185, rfk]])); assert.equal(b.kind, 'ready_for_kendall'); assert.equal(b.anchor, 'sec-stuck'); assert.equal(b.text, '1 item is Ready for Kendall to approve, oldest 1 day.');
+  b = kindOf(dirWith([[3185, rfk], [3183, none], [3181, none], [3188, none]])); assert.equal(b.kind, 'needs_attention'); assert.equal(b.text, 'The biggest group waiting is Needs attention (3), oldest 1 day.');
+  b = kindOf(dirWith([[3185, held]])); assert.equal(b.kind, 'kendall_price', 'one held item is 1 in Kendall price and 1 in Ready for Kendall: a tie goes to Kendall price'); assert.equal(b.anchor, 'sec-held'); assert.equal(b.text, '1 item waits for Kendall to set price, oldest 1 day.');
+  // rule 4: only Ready items, and listing is not behind
+  b = kindOf(dirWith([[3186, none]], { listedMonday: 70 })); assert.equal(b.kind, 'ready'); assert.ok(/1 item is Ready to list, oldest 1 day\. Nothing else is holding them\./.test(b.text));
+  // Ready items but on pace is NOT rule 2; Ready items and behind pace is
+  assert.equal(kindOf(dirWith([[3186, none]])).kind, 'listing_behind');
+  // every answer explains itself and a scheduled item is not "waiting"
+  [fixed(), tmp(), dirWith([[3185, held]])].forEach(function (d) { assert.ok(/Rules, first match wins/.test(build(d).bottleneck.rule)); });
+  assert.equal(build(dirWith([[3191, function (r) { r.ebay_item_id = '1'; r.ebay_offer_status = 'SCHEDULED'; r.ebay_scheduled_time = '2026-12-20T17:00:00Z'; }]])).bottleneck.kind, 'process_more', 'only a scheduled item: nothing is waiting on anyone');
+});
+
+test('age buckets and the median days from processed to listed', function () {
+  const o = function (days) { return function (r) { r.meta.timestamp = FX.ymdAdd(TODAY, -days) + 'T20:00:00Z'; }; };
+  const d = dirWith([[3181, o(2), '3701'], [3182, o(3), '3702'], [3183, o(7), '3703'], [3184, o(8), '3704'], [3185, o(14), '3705'], [3186, o(15), '3706'], [3187, function (r) { delete r.meta.timestamp; delete r.generatedAt; }, '3707']]);
+  assert.deepEqual(build(d).ageBuckets.map(function (x) { return x.label + '=' + x.count; }), ['0-2 days=1', '3-7 days=2', '8-14 days=2', '15+ days=1', 'No date=1'], 'both edges of each bucket');
+  assert.deepEqual(build(fixed()).ageBuckets.map(function (x) { return x.count; }), [3, 3, 0, 0, 0]);
+  assert.deepEqual(build(tmp()).ageBuckets.map(function (x) { return x.count; }), [0, 0, 0, 0, 0]);
+  // median: odd, even, none, and an item listed 31 days ago is out of the window
+  assert.deepEqual([build(fixed()).medianDaysToList.median, build(fixed()).medianDaysToList.count], [1, 3], '0, 1, 1 (the hidden listed one counts)');
+  const live = function (proc, listed, sku) { return [3186, function (r) { r.meta.timestamp = FX.ymdAdd(TODAY, -proc) + 'T20:00:00Z'; r.ebay_item_id = '1' + sku; r.listed_at = FX.ymdAdd(TODAY, -listed) + 'T20:00:00Z'; }, sku]; };
+  assert.equal(build(dirWith([live(5, 4, '3801'), live(5, 3, '3802')])).medianDaysToList.median, 1.5, 'even count: the middle two averaged (1 and 2)');
+  assert.equal(build(dirWith([live(9, 5, '3803'), live(6, 5, '3804'), live(2, 1, '3805')])).medianDaysToList.median, 1, 'gaps 4, 1, 1: the middle one');
+  assert.equal(build(dirWith([live(40, 31, '3806')])).medianDaysToList.median, null); assert.equal(build(dirWith([live(40, 31, '3806')])).medianDaysToList.count, 0);
+  assert.equal(build(tmp()).medianDaysToList.median, null);
+  assert.equal(build(dirWith([live(1, 3, '3807')])).medianDaysToList.median, 0, 'listed before processed shows as 0, never negative');
+});
+
+test('weekly backlog change is processed minus listed', function () {
+  const w = build(fixed()).weekly; assert.deepEqual([w[7].backlogChange, w[6].backlogChange, w[0].backlogChange], [3, 4, 0]);
+  assert.ok(w.every(function (x) { return x.backlogChange === x.processed - x.listed; }));
+});
+
+test('Reese note in plain words for Kendall; the profit WHO_NOTE is still in the JSON', function () {
+  const r = build(fixed());
+  assert.equal(r.reese.whoNote, profit.WHO_NOTE); assert.ok(r.reese.whoNotePlain.length > 80);
+  assert.ok(!/smallest fix/i.test(r.reese.whoNotePlain) && !/untagged/i.test(r.reese.whoNotePlain), 'no jargon');
+  assert.ok(/does not record who processed or listed an item/.test(r.reese.whoNotePlain) && /everyone working, not Reese alone/.test(r.reese.whoNotePlain));
+  assert.ok(T.CLIENT.indexOf('D.reese.whoNotePlain') > 0 && T.CLIENT.indexOf('smallest fix') < 0);
+});
+
+test('CSV: quoting, blanks for no number, and nothing but the table columns', function () {
+  assert.equal(PG.toCsv(['Day', 'Sold units'], [['2026-12-16', 4], ['2026-12-15', null]]), 'Day,Sold units\n2026-12-16,4\n2026-12-15,\n');
+  assert.equal(PG.toCsv(['a'], [['x,y'], ['say "hi"'], ['two\nlines']]), 'a\n"x,y"\n"say ""hi"""\n"two\nlines"\n');
+  const r = build(fixed());
+  const daily = PG.toCsv(['Day', 'Processed', 'Listed', 'Sold units', 'Sold lines'], r.daily.map(function (x) { return [x.date, x.processed, x.listed, x.soldUnits, x.soldLines]; }));
+  assert.equal(daily.split('\n').length, 16); assert.ok(daily.indexOf('2026-12-16,2,1,4,3\n') > 0); assert.ok(!/buyer|username|name/i.test(daily));
+  assert.ok(T.CLIENT.indexOf("'throughput-daily.csv'") > 0 && T.CLIENT.indexOf("'throughput-weekly.csv'") > 0);
+});
+
+test('page: one inline script, no outside scripts, styles or fonts, no forms, only GET /api/throughput, print styles, parses', function () {
+  const html = T.pageHtml('admin');
+  assert.equal((html.match(/<script/g) || []).length, 1); assert.ok(!/<script[^>]*\ssrc=|<link\s|<iframe|<form|<img|<object|<embed/i.test(html)); assert.ok(!/url\(|@import/i.test(PG.STYLE), 'no outside fonts or images in the styles');
+  const urls = (html.match(/https?:\/\/[^\s"'<>)]+/g) || []).filter(function (u) { return u !== 'http://www.w3.org/2000/svg'; }); assert.deepEqual(urls, [], 'no outside address anywhere');
+  assert.ok(!/XMLHttpRequest|sendBeacon|method:\s*['"](POST|PUT|DELETE|PATCH)/i.test(html), 'no write requests'); assert.equal((T.CLIENT.match(/fetch\(/g) || []).length, 1);
+  assert.ok(/fetch\('\/api\/throughput'/.test(T.CLIENT)); assert.ok(/@media print/.test(html) && /\.no-print/.test(html));
+  assert.doesNotThrow(function () { new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]); });
+  ['localStorage', 'plannedHours', 'createObjectURL', 'clipboard'].forEach(function (w) { assert.ok(T.CLIENT.indexOf(w) > 0, w); });
+  // both files are read only
+  ['xrt-throughput.js', 'xrt-throughput-page.js'].forEach(function (f) {
+    const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8').replace(/\/\/.*$/gm, '');
+    assert.ok(!/writeFile|appendFile|mkdir|rename|unlink|rmSync|copyFile|createWriteStream|loadListings|rebuildListings|saveListings|https?\.request|require\('https?'\)/.test(src), f + ' only reads');
+  });
+});
+
+test('server: every new section loads for admin, nothing is written by the page, the API or any new field, staff and logged-out still get nothing', async function (t) {
+  const today = T.pacificYmd(new Date().toISOString());
+  const srv = await startServer({ seed: function (d) { FX.seedAll(d, { today: today, edge: false }); FX.seedScheduled(d, { today: today }); } });
+  t.after(function () { srv.stop(); });
+  await new Promise(function (r) { setTimeout(r, 600); });
+  const before = snapshot(srv.dataDir), calls = srv.calls().length, blocked = srv.blocked();
+  const j = await srv.kendall('GET', '/api/throughput'); assert.equal(j.__status, 200);
+  ['projection', 'planner', 'bottleneck', 'ageBuckets', 'medianDaysToList', 'reports', 'charts'].forEach(function (k) { assert.ok(j[k] !== undefined, k); });
+  assert.equal(j.reports.length, 14); assert.equal(j.charts.daily.labels.length, 14);
+  assert.ok(!/buyer|username|Buyer Secret|shipTo/i.test(JSON.stringify(j)));
+  const page = await fetch(srv.base + '/throughput', { headers: { Cookie: srv.adminCookie } }); assert.equal(page.status, 200); await page.text();
+  assert.equal((await srv.reese('GET', '/api/throughput')).__status, 403); assert.equal((await fetch(srv.base + '/api/throughput')).status, 401);
+  assert.equal((await fetch(srv.base + '/throughput', { headers: { Cookie: srv.staffCookie } })).status, 403);
+  assert.deepEqual(snapshot(srv.dataDir), before, 'every file keeps its hash and mtime'); assert.equal(srv.calls().length, calls); assert.equal(srv.blocked(), blocked);
 });

@@ -9,6 +9,8 @@ const PORT = process.env.XRT_TP_PORT || '4201';
 const SOLD = path.join(DATA, 'sold-history.json');
 const FX = require('../throughput-fixtures');
 const profit = require('../../xrt-profit');
+const PG = require('../../xrt-throughput-page');
+const crypto = require('crypto');
 
 async function open(browser, pin, url) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, baseURL: 'http://127.0.0.1:' + PORT });
@@ -26,9 +28,9 @@ test('admin: every section shows its numbers on a phone, no console errors, no s
   const s = await open(browser, '1111', '/throughput');
   const page = s.page;
   await expect(page.locator('h1')).toHaveText('Throughput');
-  await expect(page.locator('#view h3')).toHaveCount(8);
+  await expect(page.locator('#view h3')).toHaveCount(11);          // plan, report, quota, charts, daily, weekly, funnel, stuck, held, Reese, trends
   await expect(rowsOf(page, 'Daily, last 14 days')).toHaveCount(15);          // header + 14 days
-  await expect(rowsOf(page, 'Weekly, last 8 weeks')).toHaveCount(9);
+  await expect(rowsOf(page, 'Weekly, last 8 weeks')).toHaveCount(9);        // header + 8 weeks
   await expect(page.locator('#view')).toContainText('Listed this week vs quota');
   await expect(page.locator('#view')).toContainText('Backlog quota');
   await expect(page.locator('#view')).toContainText('Funnel now');
@@ -37,7 +39,9 @@ test('admin: every section shows its numbers on a phone, no console errors, no s
   await expect(page.locator('#view')).toContainText('Held: Kendall to set price (1)');
   await expect(rowsOf(page, 'Held: Kendall')).toHaveCount(2);
   await expect(page.locator('#view')).toContainText('counts are everyone');
-  await expect(page.locator('#view')).toContainText('The scanner does not save who processed or listed an item');
+  await expect(page.locator('#view')).toContainText('The app does not record who processed or listed an item');
+  await expect(page.locator('#view')).toContainText('everyone working, not Reese alone');
+  expect(await page.locator('#view').innerText()).not.toContain('smallest fix');
   await expect(page.locator('#view')).toContainText('Trends');
   await expect(page.locator('#soldNote')).toHaveCount(0);
   // today's row is first in the daily table and shows 2 processed
@@ -73,7 +77,7 @@ test('empty data shows zeros and empty notes, not an error', async ({ browser })
   try {
     fs.unlinkSync(SOLD);
     const s = await open(browser, '1111', '/throughput');
-    await expect(s.page.locator('#view h3')).toHaveCount(8);
+    await expect(s.page.locator('#view h3')).toHaveCount(11);
     await expect(s.page.locator('#view')).toContainText('Nothing is waiting.');
     await expect(s.page.locator('#view')).toContainText('Nothing is waiting for a price.');
     await expect(s.page.locator('#soldNote')).toContainText('Sold history not complete');
@@ -144,7 +148,7 @@ test('phone layout: dates stay on one line, the page does not scroll sideways, w
     const out = [];
     document.querySelectorAll('.card').forEach(function (card) {
       const h = card.querySelector('h3').textContent;
-      if (!/^(Daily|Weekly|Reese)/.test(h)) return;
+      if (!/^(Daily, last|Weekly|Reese)/.test(h)) return;
       card.querySelectorAll('tr').forEach(function (tr, i) {
         if (!i) return; const td = tr.querySelector('td'); const lh = parseFloat(getComputedStyle(td).lineHeight) || 18;
         out.push({ h: h.slice(0, 6), text: td.textContent, white: getComputedStyle(td.querySelector('.nw') || td).whiteSpace, lines: Math.round(td.querySelector('.nw') ? td.querySelector('.nw').getBoundingClientRect().height / lh : td.getBoundingClientRect().height / (lh + 16)) });
@@ -163,4 +167,178 @@ test('phone layout: dates stay on one line, the page does not scroll sideways, w
   const box = await trends.locator('.wrap').evaluate(function (w) { return { sw: w.scrollWidth, cw: w.clientWidth }; });
   expect(box.sw).toBeLessThanOrEqual(box.cw + 1);                      // the trends table fits a phone without even needing its own scroll
   await s.ctx.close();
+});
+
+
+// ───────────────────────── extras round ─────────────────────────
+const TODAY = profit.pacificYmd(new Date().toISOString());
+const off = function (n) { return FX.ymdAdd(TODAY, n); };
+function snap() {
+  const out = {};
+  (function walk(p) { fs.readdirSync(p, { withFileTypes: true }).forEach(function (e) { const f = path.join(p, e.name); if (e.isDirectory()) return walk(f); if (/outbound-blocked\.log$|fake-ebay-calls\.jsonl$/.test(f)) return; const st = fs.statSync(f); out[path.relative(DATA, f)] = crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') + ':' + st.mtimeMs; }); })(DATA);
+  return out;
+}
+async function api(ctx) { return (await ctx.request.get('/api/throughput')).json(); }
+async function openWith(browser, opts) {
+  const ctx = await browser.newContext(Object.assign({ viewport: { width: 390, height: 844 }, hasTouch: true, baseURL: 'http://127.0.0.1:' + PORT }, opts || {}));
+  expect((await ctx.request.post('/api/login', { data: { pin: '1111' } })).ok()).toBeTruthy();
+  const page = await ctx.newPage(); const errors = [], requests = [];
+  page.on('pageerror', function (e) { errors.push('pageerror: ' + e.message); });
+  page.on('console', function (m) { if (m.type() === 'error' && !/favicon/.test(m.text() + (m.location().url || ''))) errors.push(m.text()); });
+  page.on('request', function (r) { requests.push(r.method() + ' ' + r.url()); });
+  return { ctx: ctx, page: page, errors: errors, requests: requests };
+}
+
+test('bottleneck sentence sits at the top, matches the data, and its link jumps to the list', async ({ browser }) => {
+  const s = await openWith(browser); const j = await api(s.ctx);
+  await s.page.goto('/throughput');
+  const call = s.page.locator('#view').locator('> *').first();
+  await expect(call).toHaveAttribute('id', 'bottleneck');
+  await expect(s.page.locator('#bottleneck .calltext')).toHaveText(j.bottleneck.text);
+  await s.page.locator('#bottleneck summary').click(); await expect(s.page.locator('#bottleneck details')).toContainText('Rules, first match wins');
+  await s.page.locator('#bottleneck a').click();
+  await expect(s.page).toHaveURL(new RegExp('#' + j.bottleneck.anchor + '$')); await expect(s.page.locator('#' + j.bottleneck.anchor)).toBeInViewport();
+  expect(s.errors).toEqual([]); await s.ctx.close();
+});
+
+test('session planner: hours in, suggestion out, remembered in this browser only, and nothing is ever sent to the server', async ({ browser }) => {
+  const before = snap();
+  const s = await openWith(browser); const j = await api(s.ctx); const P = j.planner;
+  await s.page.goto('/throughput');
+  const out = s.page.locator('#planOut');
+  await expect(out).toContainText('Pick the hours you plan to work today.');
+  await s.page.locator('#plannedHours').fill('4');
+  const want = PG.planSuggestion(P, 4); expect(want.process).toBe(2);                         // 0.4 items an hour (4 items over 10 hours) x 4 hours = 1.6, rounded
+  for (const line of want.lines) await expect(out).toContainText(line);
+  await expect(out).toContainText('Process about 2 items'); await expect(out).toContainText('List about ' + Math.ceil(P.need70PerDay));
+  await s.page.getByRole('button', { name: '6 h' }).click(); await expect(s.page.locator('#plannedHours')).toHaveValue('6'); await expect(out).toContainText('Process about 2 items');   // 2.4 -> 2
+  await s.page.getByRole('button', { name: '8 h' }).click(); await expect(out).toContainText('Process about 3 items');
+  // waiting counts, the four groups in order, and top SKUs with days waiting
+  const card = s.page.locator('#sec-planner');
+  await expect(card.locator('.grphead')).toHaveText(['1. Oldest stuck first (6)', '2. Kendall to set price (1)', '3. Ready to list (1)', '4. Ready for Kendall (1)']);
+  await expect(card).toContainText('3183'); await expect(card).toContainText('Needs attention');
+  // remembered for today in this browser: localStorage, not the server
+  expect(await s.page.evaluate(function () { return JSON.parse(localStorage.getItem('xrt.throughput.plannedHours')); })).toEqual({ date: j.today, hours: 8 });
+  await s.page.reload(); await expect(s.page.locator('#plannedHours')).toHaveValue('8'); await expect(s.page.locator('#planOut')).toContainText('Process about 3 items');
+  await s.page.getByRole('button', { name: 'Clear' }).click(); await expect(s.page.locator('#planOut')).toContainText('Pick the hours');
+  expect(await s.page.evaluate(function () { return localStorage.getItem('xrt.throughput.plannedHours'); })).toBeNull();
+  // or from the link
+  await s.page.goto('/throughput?hours=2'); await expect(s.page.locator('#plannedHours')).toHaveValue('2'); await expect(s.page.locator('#planOut')).toContainText('Process about 1 items');
+  // the only things this page ever asked for were GETs of itself and its numbers
+  expect(s.requests.filter(function (r) { return !/^GET http:\/\/127\.0\.0\.1:\d+\/(throughput(\?hours=2)?|api\/throughput)$/.test(r); })).toEqual([]);
+  expect(s.errors).toEqual([]); await s.ctx.close();
+  expect(snap()).toEqual(before);
+});
+
+test('no hours entered yet: the planner says so and uses the daily target instead of guessing', async ({ browser }) => {
+  const hoursFile = path.join(DATA, 'reese-hours.json'), saved = fs.readFileSync(hoursFile, 'utf8');
+  try {
+    fs.unlinkSync(hoursFile);
+    const s = await openWith(browser); await s.page.goto('/throughput');
+    await expect(s.page.locator('#sec-planner')).toContainText('No hours entered in the last 14 days');
+    await s.page.locator('#plannedHours').fill('5');
+    await expect(s.page.locator('#planOut')).toContainText('no items-per-hour yet and no estimate'); await expect(s.page.locator('#planOut')).toContainText('list 10 today');
+    await expect(s.page.locator('#planOut')).not.toContainText('Process about');
+    expect(s.errors).toEqual([]); await s.ctx.close();
+  } finally { fs.writeFileSync(hoursFile, saved); }
+});
+
+test('daily report: yesterday by default, a day picker, the numbers, the 7-day comparison, Copy report puts the text on the clipboard, and the 7-day view', async ({ browser }) => {
+  const s = await openWith(browser, { permissions: ['clipboard-read', 'clipboard-write'] }); const j = await api(s.ctx);
+  await s.page.goto('/throughput');
+  await expect(s.page.locator('#reportDay')).toHaveValue(off(-1));
+  const body = s.page.locator('#reportBody'); const cellOf = function (label) { return body.locator('tr', { hasText: label }).locator('td').nth(1); };
+  await expect(cellOf('Processed (everyone)')).toHaveText('2'); await expect(cellOf('Listed')).toHaveText('1'); await expect(cellOf('Sold (units)')).toHaveText('4'); await expect(cellOf('Sold (lines)')).toHaveText('3');
+  await expect(cellOf('Hours')).toHaveText('6'); await expect(cellOf('Items per hour')).toHaveText('0.33'); await expect(cellOf('Still waiting from that day')).toHaveText('1');
+  await expect(body).toContainText('Listed vs target (10 a day)'); await expect(cellOf('Listed vs target')).toHaveText('-9');
+  const rep = j.reports.filter(function (r) { return r.date === off(-1); })[0];
+  await expect(cellOf('Processed vs 7-day average')).toHaveText((rep.processed - rep.avg7Processed > 0 ? '+' : '') + (Math.round((rep.processed - rep.avg7Processed) * 10) / 10));
+  await expect(s.page.locator('#reportText')).toHaveText(rep.text);
+  await s.page.locator('#copyReport').click(); await expect(s.page.locator('#copyMsg')).toHaveText('Copied.');
+  expect(await s.page.evaluate(function () { return navigator.clipboard.readText(); })).toBe(rep.text);
+  expect(rep.text).toContain('Still waiting from that day: 1');
+  // another day, and a day with no hours
+  await s.page.locator('#reportDay').fill(off(-3)); await expect(body).toContainText(off(-3)); await expect(cellOf('Hours')).toHaveText('\u2014');
+  await s.page.locator('#reportDay').fill(off(-30)); await expect(body).toContainText('Pick a day from');
+  // the week view
+  const week = s.page.locator('#sec-report .wrap').last(); await expect(week.locator('tr').first().locator('th')).toHaveCount(8); await expect(week.locator('tr')).toHaveCount(6);
+  expect(s.errors).toEqual([]); expect(s.requests.every(function (r) { return r.startsWith('GET '); })).toBe(true); await s.ctx.close();
+});
+
+test('charts: 14 days and 8 weeks as inline SVG, values on tap, the 10-a-day line, the numbers equal the tables, and a blank sold chart when the history is not complete', async ({ browser }) => {
+  const s = await openWith(browser); const j = await api(s.ctx); await s.page.goto('/throughput');
+  const charts = s.page.locator('#sec-charts');
+  await expect(charts.locator('svg')).toHaveCount(3); await expect(charts.locator('svg').first().locator('rect.bar')).toHaveCount(14);
+  await expect(charts.locator('svg').nth(1).locator('line.target')).toHaveCount(1); await expect(charts.locator('svg').nth(1)).toContainText('target 10');
+  const vals = await charts.locator('svg').nth(1).locator('rect.bar').evaluateAll(function (els) { return els.map(function (e) { return +e.getAttribute('data-v'); }); });
+  expect(vals).toEqual(j.daily.map(function (r) { return r.listed; }));
+  // the same numbers are in the text table
+  const rows = await s.page.locator('#sec-daily tr').evaluateAll(function (trs) { return trs.slice(1).map(function (tr) { return +tr.children[2].textContent; }); });
+  expect(rows.slice().reverse()).toEqual(vals);
+  // tap a column: its number shows
+  await charts.locator('svg').nth(1).locator('rect.tap').nth(12).click({ force: true });
+  await expect(charts.locator('.readout').nth(1)).toHaveText(j.daily[12].date + ': ' + j.daily[12].listed);
+  // weeks
+  await charts.getByRole('button', { name: 'Last 8 weeks' }).click(); await expect(charts.locator('svg').first().locator('rect.bar')).toHaveCount(8); await expect(charts.locator('line.target')).toHaveCount(0);
+  const wk = await charts.locator('svg').first().locator('rect.bar').evaluateAll(function (els) { return els.map(function (e) { return +e.getAttribute('data-v'); }); });
+  expect(wk).toEqual(j.weekly.map(function (r) { return r.processed; }));
+  expect(await s.page.evaluate(function () { return document.documentElement.scrollWidth - window.innerWidth; })).toBeLessThanOrEqual(1);
+  expect(s.errors).toEqual([]); await s.ctx.close();
+  // sold history not complete: the sold chart is blank and says so
+  const saved = fs.readFileSync(SOLD, 'utf8');
+  try {
+    const x = JSON.parse(saved); x.backfill = { status: 'running' }; fs.writeFileSync(SOLD, JSON.stringify(x));
+    const s2 = await openWith(browser); await s2.page.goto('/throughput');
+    await expect(s2.page.locator('#sec-charts')).toContainText('Sold history not complete, so this chart is blank.'); await expect(s2.page.locator('#sec-charts svg')).toHaveCount(2);
+    await expect(s2.page.locator('#reportBody tr', { hasText: 'Sold (units)' }).locator('td').nth(1)).toHaveText('\u2014'); await expect(s2.page.locator('#reportText')).toContainText('Sold: sold history not complete');
+    expect(s2.errors).toEqual([]); await s2.ctx.close();
+  } finally { fs.writeFileSync(SOLD, saved); }
+});
+
+test('pace to target, age buckets, median days to list and backlog change show the numbers from the data', async ({ browser }) => {
+  const s = await openWith(browser); const j = await api(s.ctx); await s.page.goto('/throughput');
+  const q = s.page.locator('#sec-quota'); const p = j.projection;
+  await expect(q).toContainText('Pace to target'); await expect(q.locator('tr', { hasText: 'Days left (today included)' }).locator('td').nth(1)).toHaveText(String(p.daysLeft));
+  await expect(q.locator('tr', { hasText: 'Pace a day so far' }).locator('td').nth(1)).toHaveText(p.pace == null ? 'no full day yet' : String(p.pace));
+  await expect(q.locator('tr', { hasText: 'Projected by Sunday' }).locator('td').nth(1)).toHaveText(String(Math.round(p.projectedEnd)));
+  await expect(q.locator('tr', { hasText: 'For 70' }).locator('.badge')).toHaveText(p.steady.status); await expect(q.locator('tr', { hasText: 'For 100' }).locator('.badge')).toHaveText(p.backlog.status);
+  await expect(q.locator('tr', { hasText: 'For 70' }).locator('td').nth(2)).toHaveText(String(p.steady.perDayNeeded));
+  const st = s.page.locator('#sec-stuck'); await expect(st.locator('tr', { hasText: '15+ days' })).toBeVisible();
+  const buckets = await st.locator('table').first().evaluate(function (t) { return Array.from(t.querySelectorAll('tr')).slice(1).map(function (r) { return +r.children[1].textContent; }); });
+  expect(buckets).toEqual(j.ageBuckets.map(function (b) { return b.count; })); expect(buckets.reduce(function (a, b) { return a + b; }, 0)).toBe(j.stuck.count);
+  await expect(s.page.locator('#sec-funnel')).toContainText('Median days from processed to listed: 1 (3 items listed in the last 30 days).');
+  const wk = s.page.locator('#sec-weekly'); await expect(wk.locator('tr').first()).toContainText('Backlog change');
+  const bl = await wk.locator('tr').evaluateAll(function (trs) { return trs.slice(1).map(function (tr) { return tr.children[3].textContent; }); });
+  expect(bl).toEqual(j.weekly.slice().reverse().map(function (w) { return (w.backlogChange > 0 ? '+' : '') + w.backlogChange; }));
+  expect(s.errors).toEqual([]); await s.ctx.close();
+});
+
+test('CSV downloads are built in the browser from the same numbers, and hold nothing but those columns', async ({ browser }) => {
+  const s = await openWith(browser, { acceptDownloads: true }); const j = await api(s.ctx); await s.page.goto('/throughput');
+  const before = s.requests.length;
+  const read = async function (card) { const [dl] = await Promise.all([s.page.waitForEvent('download'), s.page.locator(card + ' a.csv').click()]); const f = await dl.path(); return { name: dl.suggestedFilename(), text: fs.readFileSync(f, 'utf8') }; };
+  const d = await read('#sec-daily'); expect(d.name).toBe('throughput-daily.csv');
+  const dl = d.text.trim().split('\n'); expect(dl[0]).toBe('Day,Processed,Listed,Sold units,Sold lines'); expect(dl.length).toBe(15);
+  expect(dl[14]).toBe([j.daily[13].date, j.daily[13].processed, j.daily[13].listed, j.daily[13].soldUnits, j.daily[13].soldLines].join(','));
+  const w = await read('#sec-weekly'); expect(w.name).toBe('throughput-weekly.csv'); const wl = w.text.trim().split('\n'); expect(wl[0]).toBe('Week of,Processed,Listed,Backlog change,Sold units,Sold lines'); expect(wl.length).toBe(9);
+  expect(d.text + w.text).not.toMatch(/buyer|username|name|address|@/i);
+  expect(s.requests.slice(before).filter(function (r) { return !r.startsWith('GET blob:'); })).toEqual([]);          // building a file asks the server for nothing
+  await s.ctx.close();
+});
+
+test('print view hides the menus and buttons; desktop width has no sideways scroll and no console errors', async ({ browser }) => {
+  const s = await openWith(browser, { viewport: { width: 1280, height: 900 }, hasTouch: false }); await s.page.goto('/throughput'); await expect(s.page.locator('#view h3').first()).toBeVisible();
+  expect(await s.page.evaluate(function () { return document.documentElement.scrollWidth - window.innerWidth; })).toBeLessThanOrEqual(1);
+  await expect(s.page.locator('.nav')).toBeVisible(); await expect(s.page.locator('#sec-charts svg').first()).toBeVisible();
+  await s.page.emulateMedia({ media: 'print' });
+  await expect(s.page.locator('.nav')).toBeHidden(); await expect(s.page.locator('#copyReport')).toBeHidden(); await expect(s.page.locator('a.csv').first()).toBeHidden(); await expect(s.page.locator('#plannedHours')).toBeHidden();
+  await expect(s.page.locator('#bottleneck .calltext')).toBeVisible(); await expect(s.page.locator('#sec-daily table')).toBeVisible();
+  expect(s.errors).toEqual([]); await s.ctx.close();
+});
+
+test('the whole page and every new view change no file in the data folder', async ({ browser }) => {
+  const before = snap(); const s = await openWith(browser, { permissions: ['clipboard-read', 'clipboard-write'], acceptDownloads: true });
+  await s.page.goto('/throughput'); await s.page.locator('#plannedHours').fill('3'); await s.page.locator('#copyReport').click(); await s.page.locator('#reportDay').fill(off(-2));
+  await s.page.locator('#sec-charts').getByRole('button', { name: 'Last 8 weeks' }).click(); await Promise.all([s.page.waitForEvent('download'), s.page.locator('#sec-daily a.csv').click()]);
+  await api(s.ctx); await s.ctx.close(); expect(snap()).toEqual(before);
 });
