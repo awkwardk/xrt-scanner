@@ -80,6 +80,17 @@ function seedHours(dataDir, o) {
   days[ymdAdd(today, -2)] = { hours: 0, by: 'kendall' };
   fs.writeFileSync(path.join(dataDir, 'reese-hours.json'), JSON.stringify({ days: days }));
 }
+// Scheduled listings (added on top of seed(), so the hand count above still holds for everything else):
+//   3191  processed today-3; SCHEDULED for today+3 (a future day). listed_at / published_at = the moment of scheduling (today, 10:00Z). NOT listed.
+//   3192  processed today-6; SCHEDULED for today-2 17:00Z, a time that has passed. listed_at / published_at = today-6 (the scheduling moment). LIVE on today-2.
+// With today = 2026-12-17: 3191 is stuck (scheduled for 2026-12-20), processed 12-14; 3192 is listed on 12-15, processed 12-11.
+function seedScheduled(dataDir, o) {
+  const today = o.today;
+  const at = function (off, hhmm) { return ymdAdd(today, off) + 'T' + (hhmm || '20:00') + ':00Z'; };
+  function rec(sku, fn) { const r = F.buildRecord(sku); fn(r); write(dataDir, r); return r; }
+  rec(3191, function (r) { r.meta.timestamp = at(-3); r.ebay_item_id = '110000000191'; r.ebay_offer_status = 'SCHEDULED'; r.ebay_scheduled_time = at(3, '17:00'); r.listed_at = at(0, '10:00'); r.published_at = at(0, '10:00'); });
+  rec(3192, function (r) { r.meta.timestamp = at(-6); r.ebay_item_id = '110000000192'; r.ebay_offer_status = 'SCHEDULED'; r.ebay_scheduled_time = at(-2, '17:00'); r.listed_at = at(-6, '10:00'); r.published_at = at(-6, '10:00'); });
+}
 function seedAll(dataDir, o) { seed(dataDir, o); seedSales(dataDir, o); seedHours(dataDir, o); }
 
-module.exports = { seed: seed, seedSales: seedSales, seedHours: seedHours, seedAll: seedAll, ymdAdd: ymdAdd };
+module.exports = { seedScheduled: seedScheduled, seed: seed, seedSales: seedSales, seedHours: seedHours, seedAll: seedAll, ymdAdd: ymdAdd };

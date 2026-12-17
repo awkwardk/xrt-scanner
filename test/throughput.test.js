@@ -53,7 +53,7 @@ test('Pacific days: 07:30Z on Dec 17 is still Dec 16, 08:30Z is Dec 17; weeks st
   assert.equal(T.ymdAdd('2026-12-31', 1), '2027-01-01');
   assert.equal(T.ymdAdd('2026-03-01', -1), '2026-02-28');
   assert.equal(T.ymdDiff('2026-12-10', '2026-12-17'), 7);
-  assert.equal(T.pacificYmd, profit.pacificYmd, 'reuses the profit helper');
+  ['2026-12-17T07:30:00Z', '2026-12-17T08:30:00Z', '2026-07-17T06:59:00Z', 'junk', ''].forEach(function (x) { assert.equal(T.pacificYmd(x), profit.pacificYmd(x), 'same answer as the profit helper for ' + x); });
 });
 
 test('the Pacific edge in the fixtures: 3185 (07:30Z) counts on Dec 16, 3186 (08:30Z) on Dec 17; a sale at 07:30Z is Dec 16; a processedAt of Sunday 23:59 is last week', function () {
@@ -90,12 +90,13 @@ test('daily and weekly processed, listed and sold match the hand count (units vs
 });
 
 test('listed day is listed_at, else published_at, and only with an ebay_item_id', function () {
-  assert.equal(T.listedAtOf({ ebay_item_id: '1', listed_at: 'A', published_at: 'B' }), 'A');
-  assert.equal(T.listedAtOf({ ebay_item_id: '1', published_at: 'B' }), 'B');
-  assert.equal(T.listedAtOf({ listed_at: 'A' }), '');
-  assert.equal(T.processedAtOf({ meta: { processedAt: 'P', timestamp: 'T' }, generatedAt: 'G' }), 'P');
-  assert.equal(T.processedAtOf({ meta: { timestamp: 'T' }, generatedAt: 'G' }), 'T');
-  assert.equal(T.processedAtOf({ meta: {}, generatedAt: 'G' }), 'G');
+  const A = '2026-12-10T20:00:00Z', B = '2026-12-11T20:00:00Z', C = '2026-12-12T20:00:00Z';
+  assert.equal(T.listedAtOf({ ebay_item_id: '1', listed_at: A, published_at: B }), A);
+  assert.equal(T.listedAtOf({ ebay_item_id: '1', published_at: B }), B);
+  assert.equal(T.listedAtOf({ listed_at: A }), '');
+  assert.equal(T.processedAtOf({ meta: { processedAt: A, timestamp: B }, generatedAt: C }), A);
+  assert.equal(T.processedAtOf({ meta: { timestamp: B }, generatedAt: C }), B);
+  assert.equal(T.processedAtOf({ meta: {}, generatedAt: C }), C);
 });
 
 test('quota: listed this week against 100 and 70 (constants), reusing the profit LIST_TARGET', function () {
@@ -129,7 +130,7 @@ test('stuck: an unlisted processed item shows with days waiting, oldest first; l
   assert.equal(r.stuck.count, 6);
   const skus = r.stuck.items.map(function (x) { return x.sku; });
   ['3187', '3190', '3182', '3184', '3099-B1', '3100-B1'].forEach(function (s) { assert.ok(skus.indexOf(s) < 0, s + ' must not be listed as stuck'); });
-  r.stuck.items.forEach(function (x) { assert.deepEqual(Object.keys(x).sort(), ['daysWaiting', 'processedDay', 'sku', 'title']); assert.ok(x.title.length > 0); });
+  r.stuck.items.forEach(function (x) { assert.deepEqual(Object.keys(x).sort(), ['daysWaiting', 'processedDay', 'scheduled', 'scheduledFor', 'sku', 'title']); assert.ok(x.title.length > 0); });
 });
 
 test('"Kendall to set price" shows until Kendall types a price; listed, hidden and protected never show', function () {
@@ -313,4 +314,181 @@ test('bug-hunt edges: an undated unlisted item sorts last, a protected folder wi
   sh.sales.Q1 = { key: 'Q1', sku: 'A', qty: 0, sold_at: '2026-12-15T20:00:00Z' }; sh.sales.Q2 = { key: 'Q2', sku: 'A', sold_at: '2026-12-15T20:00:00Z' }; sh.sales.Q3 = { key: 'Q3', sku: 'A', qty: 'x', sold_at: '2026-12-15T20:00:00Z' };
   fs.writeFileSync(path.join(d, 'sold-history.json'), JSON.stringify(sh));
   const q = byDate(build(d).daily)['2026-12-15']; assert.deepEqual([q.soldUnits, q.soldLines], [3, 3]);
+});
+
+
+// ───────────────────────── fix round 1 ─────────────────────────
+function withScheduled(o) { const d = tmp(); FX.seedAll(d, Object.assign({ today: TODAY, edge: true }, o || {})); FX.seedScheduled(d, { today: TODAY }); return d; }
+function writeRec(d, name, rec) { fs.mkdirSync(path.join(d, 'items', name), { recursive: true }); fs.writeFileSync(path.join(d, 'items', name, 'listing.json'), JSON.stringify(rec)); }
+function readRec(d, name) { return JSON.parse(fs.readFileSync(path.join(d, 'items', name, 'listing.json'), 'utf8')); }
+
+test('fix 1: a listing scheduled for later is not listed: not in the daily or weekly listed, not in the quota, not in the funnel Listed; it stays in not listed, the status split and the stuck list, marked scheduled', function () {
+  const base = build(fixed()), r = build(withScheduled());
+  const d = byDate(r.daily);
+  assert.equal(d['2026-12-17'].listed, 0, 'scheduled today for the 20th: not listed on the 17th (the day it was scheduled)');
+  assert.equal(d['2026-12-20'], undefined);
+  assert.equal(d['2026-12-14'].processed, 1, '3191 is processed on the 14th'); assert.equal(d['2026-12-11'].processed, 2, '3192 processed on the 11th');
+  // the funnel: 3191 joins not listed and the status split; the scheduled count says how many of them are scheduled
+  assert.equal(r.funnel.scheduled, 1); assert.equal(r.funnel.processedNotListed, base.funnel.processedNotListed + 1);
+  assert.equal(r.funnel.needsAttention + r.funnel.readyForKendall + r.funnel.ready, r.funnel.processedNotListed, 'every not-listed item, scheduled or not, is in one status');
+  assert.equal(r.funnel.listed, base.funnel.listed + 1, 'only 3192, whose time has passed, joins Listed');
+  const row = r.stuck.items.filter(function (x) { return x.sku === '3191'; })[0];
+  assert.ok(row, 'scheduled 3191 is in the stuck list'); assert.equal(row.scheduled, true); assert.equal(row.scheduledFor, '2026-12-20'); assert.equal(row.daysWaiting, 3);
+  assert.equal(r.stuck.items.filter(function (x) { return x.scheduled; }).length, 1);
+  assert.equal(r.stuck.items.filter(function (x) { return x.sku === '3192'; }).length, 0, 'a live one is not stuck');
+});
+
+test('fix 1: a scheduled listing whose time has passed is listed on the day it went live (ebay_scheduled_time), not the day it was scheduled', function () {
+  const r = build(withScheduled()), d = byDate(r.daily);
+  assert.equal(d['2026-12-15'].listed, 2, '3182 (hidden, listed) plus 3192 which went live on the 15th at 17:00Z');
+  assert.equal(d['2026-12-11'].listed, 0, 'the day 3192 was scheduled is not its listed day');
+  assert.equal(r.weekly[7].listed, 4); assert.equal(r.quota.listed, 4); assert.equal(r.quota.backlog.left, 96); assert.equal(r.quota.steady.left, 66);
+  // before it went live (the 15th, noon UTC) it was still scheduled and stuck
+  const early = build(withScheduled(), Date.parse('2026-12-15T12:00:00Z'));
+  assert.equal(early.stuck.items.filter(function (x) { return x.sku === '3192'; }).length, 1);
+  assert.equal(byDate(early.daily)['2026-12-15'].listed, 1);
+  // the status is no longer SCHEDULED (the app or a later sync changes it): the saved listed_at is the listed day, as for any listing
+  const d2 = withScheduled(); const rec = readRec(d2, '3191'); rec.ebay_offer_status = 'ACTIVE'; writeRec(d2, '3191', rec);
+  assert.equal(byDate(build(d2).daily)['2026-12-17'].listed, 1, 'ACTIVE with listed_at today counts today');
+  // a scheduled record with no usable time stays scheduled (we cannot tell when, so it is never counted early)
+  const d3 = withScheduled(); const r3 = readRec(d3, '3191'); delete r3.ebay_scheduled_time; r3.ebay_scheduled_time = 'junk'; writeRec(d3, '3191', r3);
+  assert.equal(build(d3).stuck.items.filter(function (x) { return x.sku === '3191'; })[0].scheduledFor, '');
+  assert.equal(byDate(build(d3).daily)['2026-12-17'].listed, 0);
+});
+
+test('fix 1: scheduled hidden items count in totals only once live; protected scheduled items are nowhere', function () {
+  const d = withScheduled();
+  const h = readRec(d, '3191'); h.hidden_from_page = true; writeRec(d, '3191', h);
+  let r = build(d);
+  assert.equal(r.funnel.scheduled, 0, 'hidden is its own count'); assert.equal(r.stuck.items.filter(function (x) { return x.sku === '3191'; }).length, 0);
+  const p = readRec(d, '3192'); p.sku = '3099-B1'; writeRec(d, '3099-B1', p); fs.rmSync(path.join(d, 'items', '3192'), { recursive: true });
+  assert.equal(byDate(build(d).daily)['2026-12-15'].listed, 1, 'the protected live scheduled one is not counted');
+});
+
+test('fix 2: an unreadable value falls through to the next real date (processed and listed)', function () {
+  const d = tmp();
+  const base = JSON.parse(JSON.stringify(readRecFromFixture()));
+  const a = JSON.parse(JSON.stringify(base)); a.sku = '3991'; a.meta.processedAt = 'not a date'; a.meta.timestamp = '2026-12-16T20:00:00Z'; writeRec(d, '3991', a);
+  const b = JSON.parse(JSON.stringify(base)); b.sku = '3992'; delete b.meta.timestamp; b.meta.processedAt = ''; b.generatedAt = '2026-12-15T20:00:00Z'; writeRec(d, '3992', b);
+  const c = JSON.parse(JSON.stringify(base)); c.sku = '3993'; c.meta.timestamp = '2026-12-10T20:00:00Z'; c.ebay_item_id = '1'; c.listed_at = '31/12/2026 nonsense'; c.published_at = '2026-12-14T20:00:00Z'; writeRec(d, '3993', c);
+  const r = build(d), day = byDate(r.daily);
+  assert.equal(day['2026-12-16'].processed, 1, 'bad processedAt: the timestamp is used'); assert.equal(day['2026-12-15'].processed, 1, 'empty processedAt and no timestamp: generatedAt');
+  assert.equal(day['2026-12-14'].listed, 1, 'bad listed_at: published_at is used'); assert.equal(r.funnel.undated, 0);
+  assert.equal(r.stuck.items.filter(function (x) { return x.daysWaiting == null; }).length, 0, 'nothing became undated');
+  // all bad: undated, not an error
+  a.meta.timestamp = 'x'; delete a.generatedAt; writeRec(d, '3991', a); assert.equal(build(d).funnel.undated, 1);
+});
+function readRecFromFixture() { return require('./listings2-fixtures').buildRecord(3186); }
+
+test('fix 3: a bare YYYY-MM-DD is that Pacific day (processed, listed, sold), and an impossible date is no date', function () {
+  assert.equal(T.pacificYmd('2026-12-16'), '2026-12-16'); assert.equal(profit.pacificYmd('2026-12-16'), '2026-12-15', 'the profit helper reads it as UTC (left alone)');
+  assert.equal(T.pacificYmd(' 2026-12-16 '), '2026-12-16'); assert.equal(T.pacificYmd('2026-02-31'), ''); assert.equal(T.pacificYmd('2026-13-01'), '');
+  const d = tmp(); const base = readRecFromFixture();
+  const a = JSON.parse(JSON.stringify(base)); a.sku = '3981'; a.meta.timestamp = '2026-12-16'; writeRec(d, '3981', a);
+  const b = JSON.parse(JSON.stringify(base)); b.sku = '3982'; b.meta.timestamp = '2026-12-11'; b.ebay_item_id = '2'; b.listed_at = '2026-12-14'; writeRec(d, '3982', b);
+  const s = { sales: { X1: { key: 'X1', sku: 'Z', qty: 2, sold_at: '2026-12-16' }, X2: { key: 'X2', sku: 'Z', qty: 1, sold_at: '2026-12-17T08:30:00Z' } }, backfill: { status: 'done' } };
+  fs.writeFileSync(path.join(d, 'sold-history.json'), JSON.stringify(s));
+  const day = byDate(build(d).daily);
+  assert.equal(day['2026-12-16'].processed, 1); assert.equal(day['2026-12-15'].processed, 0);
+  assert.equal(day['2026-12-14'].listed, 1); assert.equal(day['2026-12-13'].listed, 0);
+  assert.deepEqual([day['2026-12-16'].soldUnits, day['2026-12-16'].soldLines, day['2026-12-17'].soldUnits], [2, 1, 1]);
+});
+
+test('fix 4: sales with no usable sold_at are counted in sold.undated and the page says so', function () {
+  const d = fixed(); const sh = JSON.parse(fs.readFileSync(path.join(d, 'sold-history.json'), 'utf8'));
+  sh.sales.U1 = { key: 'U1', sku: 'A', qty: 3 }; sh.sales.U2 = { key: 'U2', sku: 'A', qty: 1, sold_at: 'sometime' }; sh.sales.U3 = { key: 'U3', sku: '3100-B1', qty: 1 };
+  fs.writeFileSync(path.join(d, 'sold-history.json'), JSON.stringify(sh));
+  const r = build(d), base = build(fixed());
+  assert.equal(r.sold.undated, 2, 'the protected one is not counted'); assert.equal(r.sold.undatedUnits, 4);
+  assert.equal(r.sold.undatedNote, '2 sales have no sale date and are not in the daily or weekly counts.');
+  assert.deepEqual(r.daily, base.daily, 'they are in no day'); assert.deepEqual(r.weekly, base.weekly);
+  assert.equal(r.sold.unitsInHistory, base.sold.unitsInHistory + 4);
+  assert.equal(base.sold.undated, 0); assert.equal(base.sold.undatedNote, '');
+  assert.equal(build(tmp()).sold.undated, null, 'history not complete: no numbers');
+  assert.ok(T.CLIENT.indexOf('D.sold.undatedNote') > 0 && T.CLIENT.indexOf('soldUndated') > 0);
+});
+
+test('fix 5: the cache gives the same answer, reads no listing file on a hit, and sees every kind of change', function () {
+  const d = withScheduled(); T.clearCache();
+  const fresh = T.build({ dataDir: d, now: NOW, cache: false });
+  const first = T.build({ dataDir: d, now: NOW }), reads = [];
+  const orig = fs.readFileSync; fs.readFileSync = function (f) { reads.push(String(f)); return orig.apply(fs, arguments); };
+  let second; try { second = T.build({ dataDir: d, now: NOW }); } finally { fs.readFileSync = orig; }
+  assert.deepEqual(first, fresh); assert.deepEqual(second, fresh, 'cached and uncached are deep-equal');
+  assert.equal(reads.filter(function (f) { return /listing\.json|sold-history|reese-hours/.test(f); }).length, 0, 'a hit reads no data file');
+  assert.notStrictEqual(second, first, 'a copy, so a caller cannot change the cache');
+  second.daily[0].processed = 999; assert.equal(T.build({ dataDir: d, now: NOW }).daily[0].processed, fresh.daily[0].processed);
+  assert.equal(T.build({ dataDir: d, now: NOW + 5000 }).generatedAt, new Date(NOW + 5000).toISOString(), 'generatedAt is always the time of the request');
+  const stat = function () { return fs.statSync(path.join(d, 'items', '3186', 'listing.json')); };
+  const bump = function () { const st = stat(); fs.utimesSync(path.join(d, 'items', '3186', 'listing.json'), st.atime, new Date(st.mtimeMs + 5000)); };
+  // 1 a record edited, even to the same size, with a new mtime
+  let rec = readRec(d, '3186'); rec.meta.timestamp = '2026-12-12T20:00:00Z'; writeRec(d, '3186', rec); bump();
+  let r = T.build({ dataDir: d, now: NOW }); assert.equal(byDate(r.daily)['2026-12-12'].processed, 2); assert.deepEqual(r, T.build({ dataDir: d, now: NOW, cache: false }));
+  // 2 an edit that keeps the same size AND mtime but is a rewrite (new file renamed in, like writeRecord): the inode changes
+  const lp = path.join(d, 'items', '3186', 'listing.json'), st0 = fs.statSync(lp), text = fs.readFileSync(lp, 'utf8').replace('2026-12-12T20', '2026-12-13T20');
+  assert.equal(text.length, fs.readFileSync(lp, 'utf8').length); fs.writeFileSync(lp + '.tmp', text); fs.utimesSync(lp + '.tmp', st0.atime, st0.mtime); fs.renameSync(lp + '.tmp', lp);
+  r = T.build({ dataDir: d, now: NOW }); assert.equal(byDate(r.daily)['2026-12-13'].processed, 2, 'a same-size, same-mtime rewrite is still seen');
+  // 3 an item added and an item removed
+  const clone = JSON.parse(JSON.stringify(readRec(d, '3186'))); clone.sku = '3977'; clone.meta.timestamp = '2026-12-16T20:00:00Z'; writeRec(d, '3977', clone);
+  r = T.build({ dataDir: d, now: NOW }); assert.equal(r.stuck.items.filter(function (x) { return x.sku === '3977'; }).length, 1);
+  fs.rmSync(path.join(d, 'items', '3977'), { recursive: true }); r = T.build({ dataDir: d, now: NOW }); assert.equal(r.stuck.items.filter(function (x) { return x.sku === '3977'; }).length, 0);
+  // 4 sold history and hours
+  const sh = JSON.parse(fs.readFileSync(path.join(d, 'sold-history.json'), 'utf8')); sh.backfill = { status: 'running' }; fs.writeFileSync(path.join(d, 'sold-history.json'), JSON.stringify(sh));
+  assert.equal(T.build({ dataDir: d, now: NOW }).sold.complete, false);
+  fs.writeFileSync(path.join(d, 'reese-hours.json'), JSON.stringify({ days: { '2026-12-17': 2 } }));
+  assert.equal(byDate(T.build({ dataDir: d, now: NOW }).reese.days)['2026-12-17'].hours, 2);
+  // 5 a new Pacific day, and a scheduled listing reaching its time
+  const nextDay = T.build({ dataDir: d, now: Date.parse('2026-12-18T20:00:00Z') }); assert.equal(nextDay.today, '2026-12-18');
+  const before = T.build({ dataDir: d, now: Date.parse('2026-12-20T16:59:00Z') }), after = T.build({ dataDir: d, now: Date.parse('2026-12-20T17:01:00Z') });
+  assert.equal(before.stuck.items.filter(function (x) { return x.sku === '3191'; }).length, 1); assert.equal(after.stuck.items.filter(function (x) { return x.sku === '3191'; }).length, 0);
+  assert.equal(byDate(after.daily)['2026-12-20'].listed, 1, 'went live on the 20th');
+  T.build({ dataDir: d, now: Date.parse('2026-12-20T16:59:00Z') });
+  assert.equal(T.build({ dataDir: d, now: Date.parse('2026-12-20T17:01:00Z') }).funnel.scheduled, 0, 'the cache did not hold the answer across the go-live time');
+  // 6 the cache is only memory: nothing was written
+  const snap = snapshot(d); T.build({ dataDir: d, now: NOW }); T.build({ dataDir: d, now: NOW }); assert.deepEqual(snapshot(d), snap);
+});
+
+test('fix 5: two data folders do not share a cached answer', function () {
+  T.clearCache(); const a = fixed(), b = tmp();
+  assert.equal(T.build({ dataDir: a, now: NOW }).funnel.hidden, 2); assert.equal(T.build({ dataDir: b, now: NOW }).funnel.hidden, 0); assert.equal(T.build({ dataDir: a, now: NOW }).funnel.hidden, 2);
+});
+
+test('fix 6: the page keeps dates on one line (nowrap) and narrow tables scroll inside their own box', function () {
+  const html = T.pageHtml('admin');
+  assert.ok(/\.nw\{white-space:nowrap\}/.test(html) && /\.wrap\{overflow-x:auto/.test(html));
+  assert.ok(T.CLIENT.indexOf('nw.indexOf(i)>=0?"nw"') > 0, 'the first column of every table is a nowrap cell');
+});
+
+test('bug hunt: staff and logged-out visitors never get the numbers on any path variant or method (slash, case, encoding, dot segments, query, HEAD, POST)', async function (t) {
+  const http = require('http');
+  const srv = await startServer({ seed: function (d) { FX.seedAll(d, { today: TODAY, edge: false }); } });
+  t.after(function () { srv.stop(); });
+  const get = function (method, url, cookie) {
+    return new Promise(function (resolve) {
+      const q = http.request({ host: '127.0.0.1', port: srv.port, path: url, method: method, headers: cookie ? { Cookie: cookie } : {} }, function (res) {
+        let b = ''; res.on('data', function (c) { b += c; }); res.on('end', function () { resolve({ status: res.statusCode, body: b }); });
+      });
+      q.on('error', function () { resolve({ status: 0, body: '' }); }); q.end();
+    });
+  };
+  const urls = ['/throughput', '/throughput/', '/Throughput', '/THROUGHPUT', '/throughput?x=1', '//throughput', '/%74hroughput', '/throughput%2f', '/./throughput', '/foo/../throughput',
+    '/api/throughput', '/api/throughput/', '/API/throughput', '/api/%74hroughput', '/api//throughput', '/api/throughput?a=b', '/api/throughput;x'];
+  for (const method of ['GET', 'HEAD', 'POST']) {
+    for (const u of urls) {
+      for (const who of [srv.staffCookie, '']) {
+        const r = await get(method, u, who);
+        assert.ok(!/"daily"|Daily, last 14 days|<h1>Throughput<\/h1>/.test(r.body), method + ' ' + u + ' leaked the board (' + (who ? 'staff' : 'logged out') + ', status ' + r.status + ')');
+        if (who && /^\/(api\/)?throughput(\?.*)?$/.test(u)) assert.equal(r.status, 403, method + ' ' + u);
+      }
+    }
+  }
+});
+
+test('bug hunt: summer time (UTC-7) edges, for processed, listed and sold', function () {
+  const d = tmp(); const base = readRecFromFixture();
+  const a = JSON.parse(JSON.stringify(base)); a.sku = '3961'; a.meta.timestamp = '2026-07-17T06:59:00Z'; writeRec(d, '3961', a);        // 23:59 on the 16th
+  const b = JSON.parse(JSON.stringify(base)); b.sku = '3962'; b.meta.timestamp = '2026-07-17T07:00:00Z'; b.ebay_item_id = '9'; b.listed_at = '2026-07-17T07:00:00Z'; writeRec(d, '3962', b);
+  fs.writeFileSync(path.join(d, 'sold-history.json'), JSON.stringify({ sales: { S: { key: 'S', sku: 'Q', qty: 1, sold_at: '2026-07-17T06:59:59Z' } }, backfill: { status: 'done' } }));
+  const day = byDate(T.build({ dataDir: d, now: Date.parse('2026-07-17T20:00:00Z'), cache: false }).daily);
+  assert.equal(day['2026-07-16'].processed, 1); assert.equal(day['2026-07-17'].processed, 1); assert.equal(day['2026-07-17'].listed, 1); assert.equal(day['2026-07-16'].listed, 0); assert.equal(day['2026-07-16'].soldUnits, 1);
 });

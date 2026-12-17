@@ -10,6 +10,7 @@
 
 var fs = require('fs');
 var path = require('path');
+var crypto = require('crypto');
 var profit = require('./xrt-profit');
 var listings2 = require('./xrt-listings2');
 var packageRevise = require('./xrt-package-revise');
@@ -25,7 +26,6 @@ var SOLD_NOT_COMPLETE = 'sold history not complete';
 
 // ───────────────────────── Pacific days and weeks ─────────────────────────
 
-var pacificYmd = profit.pacificYmd;   // ISO time -> 'YYYY-MM-DD' in Pacific, '' for a bad time
 function pad2(n) { return String(n).padStart(2, '0'); }
 // Same arithmetic as ymdAdd in xrt-profit.js (that one is not exported, and this change may not edit xrt-profit.js).
 function ymdAdd(ymd, days) {
@@ -39,6 +39,13 @@ function ymdDiff(a, b) { // whole days from a to b
 function weekStart(ymd) { // the Monday on or before this day
   var dow = new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))).getUTCDay(); // 0 = Sunday
   return ymdAdd(ymd, -((dow + 6) % 7));
+}
+// The Pacific calendar day of a saved time. A bare YYYY-MM-DD is that Pacific day itself (profit.pacificYmd would read it as UTC
+// midnight, which is the evening before in Pacific). profit.pacificYmd is not changed. '' for anything that is not a real time.
+function pacificYmd(iso) {
+  var t = String(iso == null ? '' : iso).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return ymdAdd(t, 0) === t ? t : '';
+  return profit.pacificYmd(t);
 }
 
 // ───────────────────────── reading (read only) ─────────────────────────
@@ -63,25 +70,45 @@ function protectedRecord(r, isProtected) {
   var l = r.listing || {};
   return [r.sku, l.custom_sku, l.sku].some(function (n) { return n != null && n !== '' && isProtected(String(n)); });
 }
+// The first saved time that is a real date. A present but unreadable value falls through to the next one.
+function firstValid(list) {
+  for (var i = 0; i < list.length; i++) { if (list[i] != null && list[i] !== '' && pacificYmd(list[i])) return list[i]; }
+  return '';
+}
 function processedAtOf(r) {
   var m = r.meta || {};
-  return m.processedAt || m.timestamp || r.generatedAt || '';
+  return firstValid([m.processedAt, m.timestamp, r.generatedAt]);
 }
-function listedAtOf(r) {
-  if (!r.ebay_item_id) return '';
-  return r.listed_at || r.published_at || '';
+// Is this record a live listing, and since when?
+//   not on eBay at all                       -> not listed
+//   ebay_offer_status 'SCHEDULED', time ahead -> not listed yet (scheduled)
+//   'SCHEDULED', time passed                  -> live, on the day of ebay_scheduled_time. The app never rewrites the status or listed_at
+//                                                 when eBay starts the listing: it saves listed_at = the moment of SCHEDULING, so the
+//                                                 scheduled time is the best saved time for the real go-live day.
+//   anything else with an item number         -> live, on listed_at, else published_at (the first that is a real date)
+function listingState(r, now) {
+  if (!r.ebay_item_id) return { live: false, scheduled: false, at: '', scheduledFor: '' };
+  if (String(r.ebay_offer_status || '').toUpperCase() === 'SCHEDULED') {
+    var sched = firstValid([r.ebay_scheduled_time, r.l2 && r.l2.sent && r.l2.sent.scheduled_for]);
+    var ms = sched ? Date.parse(sched) : NaN;
+    if (!isNaN(ms) && ms <= now) return { live: true, scheduled: false, at: sched, scheduledFor: sched, flipAt: ms };
+    return { live: false, scheduled: true, at: '', scheduledFor: sched, flipAt: isNaN(ms) ? null : ms };
+  }
+  return { live: true, scheduled: false, at: firstValid([r.listed_at, r.published_at]), scheduledFor: '' };
 }
+function listedAtOf(r, now) { return listingState(r, now == null ? Date.now() : now).at; }
 function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
 
 // ───────────────────────── the numbers ─────────────────────────
 
-function build(opts) {
+function compute(opts) {
   opts = opts || {};
   var dataDir = opts.dataDir;
   var now = opts.now == null ? Date.now() : opts.now;
   var isProtected = opts.isProtected || function (sku) { return packageRevise.isProtectedSku(sku); };
   var today = pacificYmd(new Date(now).toISOString());
   var thisMonday = weekStart(today);
+  var prevFlip = -Infinity, nextFlip = Infinity;   // the span of time in which this answer stays right (a scheduled listing going live changes it)
 
   var days = [];
   for (var i = DAYS_SHOWN - 1; i >= 0; i--) days.push(ymdAdd(today, -i));
@@ -98,34 +125,39 @@ function build(opts) {
   var all = readRecords(dataDir).filter(function (r) { return !protectedRecord(r, isProtected); });
   var visible = all.filter(function (r) { return !isHidden(r); });
   var sibIndex = listings2.makeSiblingIndex(visible);   // the same index the /listings2 list builds
-  var funnel = { processedNotListed: 0, needsAttention: 0, readyForKendall: 0, ready: 0, unknown: 0, listed: 0, hidden: 0 };
+  var funnel = { processedNotListed: 0, scheduled: 0, needsAttention: 0, readyForKendall: 0, ready: 0, unknown: 0, listed: 0, hidden: 0 };
   var stuck = [];
   var kendall = [];
   var undated = 0;
 
   all.forEach(function (r) {
     var processedDay = pacificYmd(processedAtOf(r));
-    var listedDay = pacificYmd(listedAtOf(r));
+    var ls = listingState(r, now);
+    if (ls.flipAt != null) { if (ls.flipAt <= now) prevFlip = Math.max(prevFlip, ls.flipAt); else nextFlip = Math.min(nextFlip, ls.flipAt); }
+    var listedDay = pacificYmd(ls.at);
     // Hidden items still count in the daily and weekly totals.
     bump(processedDay, 'processed');
     bump(listedDay, 'listed');
     if (isHidden(r)) { funnel.hidden++; return; }
     var l = r.listing || {};
     var title = String(l.title || '');
-    if (r.ebay_item_id) { funnel.listed++; return; }
-    // not listed, not hidden: it is on the floor
+    if (ls.live) { funnel.listed++; return; }
+    // not listed (a listing scheduled for later is not live yet), not hidden: it is on the floor
     funnel.processedNotListed++;
+    if (ls.scheduled) funnel.scheduled++;
+    var rr = ls.scheduled ? Object.assign({}, r, { ebay_item_id: '' }) : r;   // judged as the not-yet-listed item it still is
     if (!processedDay) undated++;
     var status = 'unknown';
     try {
-      var reasons = listings2.attentionReasons(r, { pkg: listings2.effectivePackage(r), sibs: sibIndex.forRecord(r), siblings: visible });
-      status = listings2.effectiveStatus(r, reasons);
+      var reasons = listings2.attentionReasons(rr, { pkg: listings2.effectivePackage(rr), sibs: sibIndex.forRecord(r), siblings: visible });
+      status = listings2.effectiveStatus(rr, reasons);
       if (status === listings2.STATUS.ATTENTION) funnel.needsAttention++;
       else if (status === listings2.STATUS.RFK) funnel.readyForKendall++;
       else if (status === listings2.STATUS.READY) funnel.ready++;
       else funnel.unknown++;
     } catch (e) { funnel.unknown++; }
-    stuck.push({ sku: String(r.sku), title: title, processedDay: processedDay || '', daysWaiting: processedDay ? Math.max(0, ymdDiff(processedDay, today)) : null });
+    stuck.push({ sku: String(r.sku), title: title, processedDay: processedDay || '', daysWaiting: processedDay ? Math.max(0, ymdDiff(processedDay, today)) : null,
+      scheduled: ls.scheduled, scheduledFor: ls.scheduled ? (pacificYmd(ls.scheduledFor) || '') : '' });
     // "Kendall to set price": same rule as listings2 (price_kendall): the note is set and Kendall has not typed a price.
     var kendallPriced = !!(l.price_override && num(l.price_override.price) > 0);
     if (!kendallPriced && l.price_needs_kendall) kendall.push({ sku: String(r.sku), title: title });
@@ -141,7 +173,7 @@ function build(opts) {
   // 2. sold history: units (sum of qty) and order lines
   var sh = readJson(path.join(dataDir, 'sold-history.json'));
   var soldComplete = !!(sh && sh.sales && typeof sh.sales === 'object' && sh.backfill && sh.backfill.status === 'done');
-  var soldUnitsTotal = 0, soldLinesTotal = 0;
+  var soldUnitsTotal = 0, soldLinesTotal = 0, soldUndated = 0, soldUndatedUnits = 0;
   if (sh && sh.sales && typeof sh.sales === 'object') {
     Object.keys(sh.sales).forEach(function (k) {
       var s = sh.sales[k] || {};
@@ -150,6 +182,7 @@ function build(opts) {
       var qty = parseInt(s.qty, 10);
       if (!(qty > 0)) qty = 1;
       soldUnitsTotal += qty; soldLinesTotal += 1;
+      if (!day) { soldUndated += 1; soldUndatedUnits += qty; }
       bump(day, 'soldUnits', qty);
       bump(day, 'soldLines', 1);
     });
@@ -209,11 +242,13 @@ function build(opts) {
     processed: trend('processed'), listed: trend('listed'), sold: trend('soldUnits', true)
   };
 
-  return {
+  var result = {
     generatedAt: new Date(now).toISOString(),
     today: today, timezone: 'America/Los_Angeles', weekStartsOn: 'Monday',
     note: 'Read only. Hidden items still count in the daily and weekly totals. SKUs 3099-B1 and 3100-B1 are left out everywhere.',
     sold: { complete: soldComplete, note: soldComplete ? '' : SOLD_NOT_COMPLETE, unitsInHistory: sold(soldUnitsTotal), linesInHistory: sold(soldLinesTotal),
+      undated: sold(soldUndated), undatedUnits: sold(soldUndatedUnits),
+      undatedNote: (soldComplete && soldUndated > 0) ? (soldUndated + (soldUndated === 1 ? ' sale has' : ' sales have') + ' no sale date and ' + (soldUndated === 1 ? 'is' : 'are') + ' not in the daily or weekly counts.') : '',
       unitsNote: 'Units sold is the sum of quantity. Order lines is the number of order lines.' },
     daily: dayRows, weekly: weekRows, quota: quota,
     funnel: Object.assign({}, funnel, { sold: sold(soldUnitsTotal), undated: undated,
@@ -222,7 +257,48 @@ function build(opts) {
     kendallPrice: { count: kendall.length, shown: Math.min(kendall.length, STUCK_CAP), items: kendall.slice(0, STUCK_CAP) },
     reese: reese, trends: trends
   };
+  return { result: result, from: prevFlip, until: nextFlip };
 }
+
+// ───────────────────────── in-memory cache (never written to disk) ─────────────────────────
+// One answer per data folder, kept while nothing it read has changed. The key is the item folder listing plus the inode, mtime and size of
+// every listing.json, sold-history.json and reese-hours.json, and the Pacific day. It also holds only for the span of time before a scheduled
+// listing next goes live. A rewrite by the app (temp file + rename) changes the inode, so it is seen even within one mtime tick.
+var cache = {};
+function signature(dataDir) {
+  var h = crypto.createHash('sha1');
+  var dir = path.join(dataDir, 'items');
+  var names = [];
+  try { names = fs.readdirSync(dir).sort(); } catch (e) { names = []; }
+  names.forEach(function (n) {
+    var st = null;
+    try { st = fs.statSync(path.join(dir, n, 'listing.json')); } catch (e) { /* no listing.json in this folder */ }
+    h.update(n + '|' + (st ? st.ino + ':' + st.mtimeMs + ':' + st.size : '-') + '\n');
+  });
+  ['sold-history.json', 'reese-hours.json'].forEach(function (n) {
+    var st = null;
+    try { st = fs.statSync(path.join(dataDir, n)); } catch (e) { /* missing */ }
+    h.update(n + '|' + (st ? st.ino + ':' + st.mtimeMs + ':' + st.size : '-') + '\n');
+  });
+  return h.digest('hex');
+}
+function build(opts) {
+  opts = opts || {};
+  var now = opts.now == null ? Date.now() : opts.now;
+  if (opts.cache === false || !opts.dataDir) return compute(opts).result;
+  var today = pacificYmd(new Date(now).toISOString());
+  var sig = signature(opts.dataDir);
+  var hit = cache[opts.dataDir];
+  if (hit && hit.sig === sig && hit.today === today && hit.isProtected === (opts.isProtected || null) && now >= hit.from && now < hit.until) {
+    var copy = JSON.parse(hit.json);
+    copy.generatedAt = new Date(now).toISOString();
+    return copy;
+  }
+  var out = compute(opts);
+  cache[opts.dataDir] = { sig: sig, today: today, isProtected: opts.isProtected || null, from: out.from, until: out.until, json: JSON.stringify(out.result) };
+  return out.result;
+}
+function clearCache() { cache = {}; }
 
 // ───────────────────────── the page ─────────────────────────
 
@@ -230,23 +306,26 @@ var CLIENT = [
   'var D=null;',
   'function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}',
   'function cellv(v){return v==null?"\\u2014":v;}',
-  'function table(head,rows){var w=el("div","wrap"),t=el("table"),h=el("tr");head.forEach(function(x){h.appendChild(el("th",null,x));});t.appendChild(h);',
-  'rows.forEach(function(r){var tr=el("tr");r.forEach(function(x){tr.appendChild(el("td",null,cellv(x)));});t.appendChild(tr);});w.appendChild(t);return w;}',
+  'function table(head,rows,nowrapCols){var nw=nowrapCols||[0],w=el("div","wrap"),t=el("table"),h=el("tr");head.forEach(function(x,i){h.appendChild(el("th",nw.indexOf(i)>=0?"nw":null,x));});t.appendChild(h);',
+  'rows.forEach(function(r){var tr=el("tr");r.forEach(function(x,i){var td=el("td",nw.indexOf(i)>=0?"nw":null);if(x&&x.nodeType)td.appendChild(x);else td.textContent=String(cellv(x));tr.appendChild(td);});t.appendChild(tr);});w.appendChild(t);return w;}',
+  'function titled(title,scheduledFor){var d=el("div");d.appendChild(document.createTextNode(title));if(scheduledFor!=null){d.appendChild(document.createTextNode(" "));d.appendChild(el("span","sched","(scheduled"+(scheduledFor?" for "+scheduledFor:"")+")"));}return d;}',
+  'function dated(date,small){var d=el("div");d.appendChild(el("span","nw",date));if(small)d.appendChild(el("div","note",small));return d;}',
   'function sec(title,note){var s=el("div","card");s.appendChild(el("h3",null,title));if(note)s.appendChild(el("p","note",note));return s;}',
   'function render(){var v=document.getElementById("view");v.textContent="";',
   ' if(!D.sold.complete){var b=el("div","warn",D.sold.note.charAt(0).toUpperCase()+D.sold.note.slice(1)+". Sold numbers are left blank until the backfill is done.");b.id="soldNote";v.appendChild(b);}',
   ' v.appendChild(el("p","note",D.note+" Today is "+D.today+" (Pacific). Weeks start Monday."));',
+  ' if(D.sold.undatedNote){var u=el("div","note",D.sold.undatedNote);u.id="soldUndated";v.appendChild(u);}',
   ' var s1=sec("Daily, last 14 days","Units sold = sum of quantity. Lines = order lines.");',
   ' s1.appendChild(table(["Day","Processed","Listed","Sold (units)","Sold (lines)"],D.daily.slice().reverse().map(function(r){return [r.date,r.processed,r.listed,r.soldUnits,r.soldLines];})));v.appendChild(s1);',
   ' var s1b=sec("Weekly, last 8 weeks","Weeks start Monday. The first row is this week so far.");',
-  ' s1b.appendChild(table(["Week of","Processed","Listed","Sold (units)","Sold (lines)"],D.weekly.slice().reverse().map(function(r){return [r.weekStart+(r.current?" (this week)":""),r.processed,r.listed,r.soldUnits,r.soldLines];})));v.appendChild(s1b);',
-  ' var q=D.quota,s2=sec("Listed this week vs quota","Week of "+q.weekStart+". Listed so far: "+q.listed+".");',
-  ' s2.appendChild(table(["Quota","Target","Left","Met?"],[["Backlog quota",q.backlog.target,q.backlog.left,q.backlog.met?"yes":"no"],["Steady ("+q.steady.perDay+" a day)",q.steady.target,q.steady.left,q.steady.met?"yes":"no"]]));v.appendChild(s2);',
+  ' s1b.appendChild(table(["Week of","Processed","Listed","Sold (units)","Sold (lines)"],D.weekly.slice().reverse().map(function(r){return [dated(r.weekStart,r.current?"this week":""),r.processed,r.listed,r.soldUnits,r.soldLines];})));v.appendChild(s1b);',
+  ' var q=D.quota,s2=sec("Listed this week vs quota","Week of "+q.weekStart+". Listed so far: "+q.listed+". A listing scheduled for later is not counted until its time has passed.");',
+  ' s2.appendChild(table(["Quota","Target","Left","Met?"],[["Backlog quota",q.backlog.target,q.backlog.left,q.backlog.met?"yes":"no"],["Steady ("+q.steady.perDay+" a day)",q.steady.target,q.steady.left,q.steady.met?"yes":"no"]],[]));v.appendChild(s2);',
   ' var f=D.funnel,s3=sec("Funnel now",f.note);',
-  ' s3.appendChild(table(["Stage","Count"],[["Processed, not listed",f.processedNotListed],["Needs attention",f.needsAttention],["Ready for Kendall",f.readyForKendall],["Ready",f.ready],["Listed",f.listed],["Sold (units in history)",f.sold],["Hidden",f.hidden]]));v.appendChild(s3);',
+  ' s3.appendChild(table(["Stage","Count"],[["Processed, not listed",f.processedNotListed],["Of those, scheduled for later",f.scheduled],["Needs attention",f.needsAttention],["Ready for Kendall",f.readyForKendall],["Ready",f.ready],["Listed",f.listed],["Sold (units in history)",f.sold],["Hidden",f.hidden]],[]));v.appendChild(s3);',
   ' var s4=sec("Stuck: processed, not listed ("+D.stuck.count+")","Oldest first. Days waiting counts from the day it was processed.");',
   ' if(!D.stuck.items.length)s4.appendChild(el("p","empty","Nothing is waiting."));',
-  ' else{s4.appendChild(table(["SKU","Title","Days waiting"],D.stuck.items.map(function(r){return [r.sku,r.title,r.daysWaiting];})));if(D.stuck.count>D.stuck.shown)s4.appendChild(el("p","note","Showing the oldest "+D.stuck.shown+" of "+D.stuck.count+"."));}',
+  ' else{s4.appendChild(table(["SKU","Title","Days waiting"],D.stuck.items.map(function(r){return [r.sku,r.scheduled?titled(r.title,r.scheduledFor):r.title,r.daysWaiting];})));if(D.stuck.count>D.stuck.shown)s4.appendChild(el("p","note","Showing the oldest "+D.stuck.shown+" of "+D.stuck.count+"."));}',
   ' v.appendChild(s4);',
   ' var s4b=sec("Held: Kendall to set price ("+D.kendallPrice.count+")","Not listed, and no price typed yet.");',
   ' if(!D.kendallPrice.items.length)s4b.appendChild(el("p","empty","Nothing is waiting for a price."));',
@@ -255,8 +334,10 @@ var CLIENT = [
   ' var s5=sec("Reese per day (counts are everyone)",D.reese.whoNote);',
   ' s5.appendChild(table(["Day","Processed (everyone)","Hours","Items per hour"],D.reese.days.slice().reverse().map(function(r){return [r.date,r.processed,r.hours,r.perHour];})));v.appendChild(s5);',
   ' var T=D.trends,s6=sec("Trends",T.note);',
-  ' function arrow(d){return d==null?null:(d==="up"?"up":(d==="down"?"down":"same"));}',
-  ' s6.appendChild(table(["","This week","Last week, same days","Last week, whole","Trend","7-day average","Previous 7-day average"],[["Processed",T.processed.thisWeek,T.processed.lastWeekSameDays,T.processed.lastWeekFull,arrow(T.processed.direction),T.processed.avg7,T.processed.avgPrev7],["Listed",T.listed.thisWeek,T.listed.lastWeekSameDays,T.listed.lastWeekFull,arrow(T.listed.direction),T.listed.avg7,T.listed.avgPrev7],["Sold (units)",T.sold.thisWeek,T.sold.lastWeekSameDays,T.sold.lastWeekFull,arrow(T.sold.direction),T.sold.avg7,T.sold.avgPrev7]]));v.appendChild(s6);',
+  ' var tr=[["Processed",T.processed],["Listed",T.listed],["Sold (units)",T.sold]];',
+  ' s6.appendChild(table(["","This week","Last week, same days","Trend","7-day average"],tr.map(function(x){return [x[0],x[1].thisWeek,x[1].lastWeekSameDays,x[1].direction,x[1].avg7];})));',
+  ' s6.appendChild(el("p","note","Last week, whole: processed "+cellv(T.processed.lastWeekFull)+", listed "+cellv(T.listed.lastWeekFull)+", sold "+cellv(T.sold.lastWeekFull)+"."));',
+  ' s6.appendChild(el("p","note","Average a day in the 7 days before those: processed "+cellv(T.processed.avgPrev7)+", listed "+cellv(T.listed.avgPrev7)+", sold "+cellv(T.sold.avgPrev7)+"."));v.appendChild(s6);',
   '}',
   'fetch("/api/throughput",{credentials:"same-origin"}).then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();}).then(function(d){D=d;render();}).catch(function(e){var v=document.getElementById("view");v.textContent="";v.appendChild(el("p","empty","Could not load the numbers ("+e.message+"). Reload the page."));});'
 ].join('\n');
@@ -266,14 +347,15 @@ function pageHtml(role) {
   return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Throughput</title>'
     + '<style>body{font-family:Arial,sans-serif;margin:0;background:#f4f4f4;color:#222}.page{max-width:1000px;margin:0 auto;padding:16px}'
     + '.wrap{overflow-x:auto;background:#fff;border-radius:8px;margin:8px 0}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:8px;border-bottom:1px solid #ddd;text-align:left}th{background:#eceff1}'
-    + '.card{background:#fff;border-radius:8px;padding:10px 12px;margin:12px 0}.card h3{margin:0 0 6px}.card .wrap{margin:8px 0 0}.note{color:#666;font-size:13px;margin:4px 0}.empty{color:#555;padding:6px 0}'
+    + '.card{background:#fff;border-radius:8px;padding:10px 12px;margin:12px 0}.card h3{margin:0 0 6px}.card .wrap{margin:8px 0 0}.note{color:#666;font-size:13px;margin:4px 0}.nw{white-space:nowrap}.sched{color:#6a1b9a;font-weight:bold;font-size:13px}.empty{color:#555;padding:6px 0}'
     + '.warn{background:#fff3cd;border:1px solid #ffe08a;border-radius:8px;padding:10px 12px;font-weight:bold;margin:8px 0}</style></head><body><div class="page">'
     + '<p style="margin:0 0 10px;"><a href="/listings2">Back to listings</a></p>' + ops.toolsNav(role || 'admin')
     + '<h1>Throughput</h1><div id="view"><p class="empty">Loading...</p></div><script>' + CLIENT + '</script></div></body></html>';
 }
 
 module.exports = {
-  build: build, pageHtml: pageHtml, CLIENT: CLIENT,
+  build: build, compute: compute, clearCache: clearCache, signature: signature, pageHtml: pageHtml, CLIENT: CLIENT,
+  listingState: listingState, dayOf: pacificYmd,
   weekStart: weekStart, ymdAdd: ymdAdd, ymdDiff: ymdDiff, pacificYmd: pacificYmd,
   processedAtOf: processedAtOf, listedAtOf: listedAtOf,
   WEEK_QUOTA_BACKLOG: WEEK_QUOTA_BACKLOG, WEEK_QUOTA_STEADY: WEEK_QUOTA_STEADY, DAILY_TARGET: DAILY_TARGET, SOLD_NOT_COMPLETE: SOLD_NOT_COMPLETE
