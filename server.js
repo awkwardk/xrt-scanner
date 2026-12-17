@@ -8,6 +8,7 @@ const access = require('./xrt-access');
 const ops = require('./xrt-seller-ops');
 const profit = require('./xrt-profit');
 const intel = require('./xrt-intel');
+const throughput = require('./xrt-throughput');
 const conditionPolicy = require('./xrt-condition');
 const testLevelPolicy = require('./xrt-test-level');
 const pricing = require('./xrt-pricing');
@@ -4810,6 +4811,21 @@ function handleSellerOps(req, res){
     }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(summary));
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/throughput'){
+    // Throughput board (admin only, xrt-access). Read only; the numbers come from /api/throughput.
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(throughput.pageHtml(req.xrtRole || ''));
+    return true;
+  }
+  if(req.method === 'GET' && pathOnly === '/api/throughput'){
+    // Read only. Local files only (items/*/listing.json, sold-history.json, reese-hours.json); no eBay call, nothing written.
+    var tpBody;
+    try { tpBody = JSON.stringify(throughput.build({ dataDir: DATA_DIR, isProtected: l2Protected })); }
+    catch(e){ console.log('[THROUGHPUT] failed: ' + e.message); sendJSON(res, 500, { error: 'Could not build the numbers.' }); return true; }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(tpBody);
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/settings'){
