@@ -225,3 +225,79 @@ test('a page poll and a Refresh at the same moment do not create extra tasks or 
     assert.equal(saved.tasks.CPS.taskId, 'CPS-1'); assert.equal(saved.tasks.CPC.taskId, 'CPC-1'); assert.equal(saved.pending, true);
   } finally { s.stop(); }
 });
+
+// ---- CPC dimensions (Dec 16 evening): listing_id + ad_group_id + campaign_id for CPC, never ad_group_id for CPS ----
+const CPC_AG = 'listing_id\tlisting_title\tad_group_id\tcampaign_id\tcpc_impressions\tcpc_clicks\tcpc_attributed_sales\tcpc_ad_fees_listingsite_currency\tcpc_ad_fees_payout_currency\tcpc_sale_amount_listingsite_currency\tcpc_sale_amount_payout_currency\n'
+  + '1001\tMonitor\tag1\tc2\t100\t6\t1\t1.00\t1.00\t25.00\t25.00\n'
+  + '1001\tMonitor\tag2\tc2\t60\t3\t0\t0.50\t0.50\t0.00\t0.00\n'
+  + '1001\tMonitor\tag3\tc3\t40\t1\t0\t0.50\t0.50\t0.00\t0.00\n'
+  + '1003\tKeyboard\tag9\tc2\t80\t4\t0\t1.25\t1.25\t0.00\t0.00\n';
+const CPS_SPLIT = 'listing_id\tlisting_title\tcampaign_id\timpressions\tclicks\tad_fees\tsales\tsale_amount\n1001\tMonitor\tc1\t60\t3\t1.00\t1\t20.00\n1001\tMonitor\tc9\t40\t2\t0.50\t0\t0.00\n1002\tMouse\tc1\t50\t2\t0.50\t1\t10.00\n';
+
+test('Refresh: the CPC task is created with listing_id, ad_group_id and campaign_id (no 35119); CPS has no ad_group_id (no 35123); page shows no refusal', async () => {
+  const s = await boot({});
+  try {
+    const r = await s.refresh();
+    assert.equal(r.success, true, JSON.stringify(r));
+    const posts = s.posts();
+    assert.equal(posts.length, 2);
+    const cps = posts.find(function (b) { return b.fundingModels[0] === 'COST_PER_SALE'; });
+    const cpc = posts.find(function (b) { return b.fundingModels[0] === 'COST_PER_CLICK'; });
+    assert.deepEqual(cpc.dimensions, [{ dimensionKey: 'listing_id', annotationKeys: ['listing_title'] }, { dimensionKey: 'ad_group_id' }, { dimensionKey: 'campaign_id' }]);
+    assert.deepEqual(cps.dimensions, [{ dimensionKey: 'listing_id', annotationKeys: ['listing_title'] }, { dimensionKey: 'campaign_id' }]);
+    assert.ok(cpc.metricKeys.every(function (m) { return m.indexOf('cpc_') === 0; })); assert.ok(cps.metricKeys.every(function (m) { return m.indexOf('cpc_') !== 0; }));
+    const saved = s.file();
+    assert.equal(saved.tasks.CPC.status, 'done'); assert.equal(saved.tasks.CPS.status, 'done');
+    const t = text((await s.page()).html);
+    assert.ok(!/refused|35119|35123|did not start|half is missing|still preparing/.test(t), t);
+    assert.ok(!/35119|35123/.test(s.log()));
+  } finally { s.stop(); }
+});
+
+test('CPC file with one listing in three ad groups and two campaigns: one row, summed; CPS split across campaigns added once; CPC-only listing kept; gzip too', async () => {
+  for (const gzip of [false, true]) {
+    const s = await boot({ promoted: { gzip: gzip, reports: { CPS: CPS_SPLIT, CPC: CPC_AG } } });
+    try {
+      const r = await s.refresh();
+      assert.equal(r.success, true, JSON.stringify(r));
+      const rows = s.file().suggestions;
+      assert.equal(rows.length, 3);
+      assert.equal(rows.filter(function (x) { return x.itemId === '1001'; }).length, 1);
+      const m = rows.find(function (x) { return x.itemId === '1001'; });
+      assert.equal(m.title, 'Monitor');
+      assert.equal(m.ad_fees, 3.5);              // CPC 2.00 (listing-site only, payout not added) + CPS 1.50
+      assert.equal(m.attributed_sales, 45);      // CPC 25 + CPS 20
+      assert.equal(m.clicks, 15); assert.equal(m.impressions, 300);
+      assert.equal(rows.find(function (x) { return x.itemId === '1002'; }).ad_fees, 0.5);
+      assert.equal(rows.find(function (x) { return x.itemId === '1003'; }).ad_fees, 1.25);
+      const t = text((await s.page()).html);
+      assert.match(t, /Monitor[\s\S]*Ad fees \$3\.50 · sales \$45\.00/);
+      assert.equal((t.match(/Monitor/g) || []).length, 1);
+    } finally { s.stop(); }
+  }
+});
+
+test('a CPC task pending from before: polled, finished and rolled up with no new task; a CPC half refused with 35119 is asked for again with the new dimensions', async () => {
+  const s = await boot({ promoted: { status: { CPS: 'PENDING' }, reports: { CPS: CPS_SPLIT, CPC: CPC_AG } } });
+  try {
+    await s.refresh();
+    assert.equal(s.file().tasks.CPC.status, 'done'); assert.equal(s.file().tasks.CPS.status, 'pending');
+    assert.equal(s.posts().length, 2);
+    s.setControl({ promoted: { status: { CPS: 'SUCCESS' }, reports: { CPS: CPS_SPLIT, CPC: CPC_AG } } });
+    await s.page();                      // the page poll finishes it
+    let rows = s.file().suggestions;
+    assert.equal(s.posts().length, 2, 'the page poll created nothing');
+    assert.equal(rows.length, 3); assert.equal(rows.find(function (x) { return x.itemId === '1001'; }).ad_fees, 3.5);
+    // an older saved file: CPC refused with 35119, CPS still pending
+    const now = new Date().toISOString();
+    s.write({ at: now, pending: true, taskId: 'CPS-9', tasks: { CPS: { taskId: 'CPS-9', status: 'pending', created: now }, CPC: { status: 'refused', created: now, note: 'eBay refused the CPC report (HTTP 400, error 35119): The minimum set of dimensionKey is not provided.' } }, suggestions: [] });
+    const r = await s.refresh();
+    assert.equal(r.success, true, JSON.stringify(r));
+    const posts = s.posts();
+    assert.equal(posts.length, 3); assert.equal(posts[2].fundingModels[0], 'COST_PER_CLICK'); assert.equal(posts[2].dimensions.length, 3);
+    const saved = s.file();
+    assert.equal(saved.tasks.CPC.status, 'done'); assert.ok(!/35119/.test(saved.note || ''));
+    rows = saved.suggestions;
+    assert.equal(rows.find(function (x) { return x.itemId === '1001'; }).ad_fees, 3.5, 'summed once, not twice');
+  } finally { s.stop(); }
+});
