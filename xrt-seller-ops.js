@@ -470,10 +470,23 @@ function ordersSince(orders, since){
 // deprecated" and a two-value array is refused with HTTP 400 error 35124. So one report is asked for per
 // funding model, each with only the metrics that belong to it. LISTING_PERFORMANCE_REPORT does not include
 // the ad rate. listing_title is an annotation on listing_id, not a metric.
+// eBay's "Promoted Listings reporting" page (Listing Performance report, priority strategy) requires the
+// dimensions listing_id, ad_group_id and campaign_id for COST_PER_CLICK (error 35119 without them), and refuses
+// ad_group_id for COST_PER_SALE (error 35123). So the dimensions belong to the funding model too. A CPC file has
+// one row per listing x ad group x campaign; pullPromoted rolls those up to one row per listing.
 var PROMOTED_MODELS = [
   { key: 'CPS', funding: 'COST_PER_SALE', label: 'Cost Per Sale (CPS)',
+    dimensions: [
+      { dimensionKey: 'listing_id', annotationKeys: ['listing_title'] },
+      { dimensionKey: 'campaign_id' }
+    ],
     metrics: ['impressions', 'clicks', 'ad_fees', 'sales', 'sale_amount', 'ctr', 'avg_cost_per_sale'] },
   { key: 'CPC', funding: 'COST_PER_CLICK', label: 'Cost Per Click (CPC)',
+    dimensions: [
+      { dimensionKey: 'listing_id', annotationKeys: ['listing_title'] },
+      { dimensionKey: 'ad_group_id' },
+      { dimensionKey: 'campaign_id' }
+    ],
     metrics: ['cpc_impressions', 'cpc_clicks', 'cpc_ctr', 'cpc_attributed_sales',
       'cpc_ad_fees_listingsite_currency', 'cpc_ad_fees_payout_currency',
       'cpc_sale_amount_listingsite_currency', 'cpc_sale_amount_payout_currency'] }
@@ -494,10 +507,7 @@ function reportTaskBody(now, modelKey){
     dateFrom: start.toISOString(),
     dateTo: end.toISOString(),
     fundingModels: [model.funding],
-    dimensions: [
-      { dimensionKey: 'listing_id', annotationKeys: ['listing_title'] },
-      { dimensionKey: 'campaign_id' }
-    ],
+    dimensions: JSON.parse(JSON.stringify(model.dimensions)),
     metricKeys: model.metrics.slice(),
     reportFormat: 'TSV_GZIP'
   };
@@ -1320,7 +1330,8 @@ function pullPromoted(client, saved, now, opts, cb){
       }
       var parsed = parseReportTsv(text);
       promotedLog('rows ' + parsed.length + ' headers ' + (parsed.headers || []).join(','));
-      t.rows = parsed.slice();
+      // One row per listing: a CPC file has a row for every ad group and campaign the listing is in.
+      t.rows = mergeReportRows([parsed]);
       t.status = 'done'; t.note = ''; progress = true;
       next(false);
     });

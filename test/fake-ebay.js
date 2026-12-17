@@ -96,7 +96,7 @@ function reply(opts, body) {
   }
   if (p.indexOf('/sell/marketing/v1/ad_report_task') === 0 || p.indexOf('/sell/marketing/v1/ad_report/') === 0) {
     // Promoted Listings report tasks, behaving like eBay's Marketing API v1 where it matters here:
-    //   POST with two fundingModels -> 400 error 35124; a future dateTo -> 400 error 35103; a metric of the other model -> 400 error 35122.
+    //   POST with two fundingModels -> 400 error 35124; COST_PER_CLICK without listing_id+ad_group_id+campaign_id -> 400 error 35119; COST_PER_SALE with ad_group_id -> 400 error 35123; a future dateTo -> 400 error 35103; a metric of the other model -> 400 error 35122.
     // control.promoted: { delay_ms: hold task calls this long, refuse: { CPS|CPC: { status, errorId, message } }, status: { CPS|CPC: 'PENDING'|'SUCCESS'|'FAILED'|'EXPIRED' },
     //   reports: { CPS|CPC: '<tsv text>' }, gzip: bool, task_http: { CPS|CPC: 404 } }. Read on every call, so a test can flip PENDING to SUCCESS.
     const pc = c.promoted || {};
@@ -110,6 +110,12 @@ function reply(opts, body) {
       const kind = fm[0] === 'COST_PER_CLICK' ? 'CPC' : 'CPS';
       const wrong = (b.metricKeys || []).some(function (m) { return kind === 'CPS' ? m.indexOf('cpc_') === 0 : m.indexOf('cpc_') !== 0; });
       if (wrong) return errBody(400, 35122, 'The metric key is not supported for the funding model.');
+      // eBay's Listing Performance report rules for the funding model (Promoted Listings reporting page, priority strategy).
+      const dk = (b.dimensions || []).map(function (d) { return d && d.dimensionKey; });
+      if (kind === 'CPC' && (b.reportType || '') === 'LISTING_PERFORMANCE_REPORT' && ['listing_id', 'ad_group_id', 'campaign_id'].some(function (k) { return dk.indexOf(k) < 0; })) {
+        return errBody(400, 35119, "The minimum set of 'dimensionKey' is not provided for the 'reportType' LISTING_PERFORMANCE_REPORT. Minimum required dimensionKeys are: listing_id,ad_group_id,campaign_id.");
+      }
+      if (kind === 'CPS' && dk.indexOf('ad_group_id') >= 0) return errBody(400, 35123, "The dimension 'ad_group_id' is not valid for the funding model COST_PER_SALE.");
       const rf = (pc.refuse || {})[kind];
       if (rf) return errBody(rf.status, rf.errorId, rf.message);
       promoSeq++;

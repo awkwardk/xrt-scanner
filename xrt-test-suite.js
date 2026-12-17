@@ -3796,6 +3796,9 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
         var key = fm[0] === 'COST_PER_SALE' ? 'CPS' : 'CPC';
         var wrong = (b.metricKeys || []).some(function(mk){ return key === 'CPS' ? mk.indexOf('cpc_') === 0 : mk.indexOf('cpc_') !== 0; });
         if(wrong){ cb(null, 400, { errors: [{ errorId: 35122, message: 'The metric key is not supported for the funding model.' }] }, {}); return; }
+        var dks = (b.dimensions || []).map(function(d){ return d && d.dimensionKey; });
+        if(key === 'CPC' && ['listing_id', 'ad_group_id', 'campaign_id'].some(function(k){ return dks.indexOf(k) < 0; })){ cb(null, 400, { errors: [{ errorId: 35119, domain: 'API_MARKETING', category: 'REQUEST', message: "The minimum set of 'dimensionKey' is not provided for the 'reportType' LISTING_PERFORMANCE_REPORT. Minimum required dimensionKeys are: listing_id,ad_group_id,campaign_id." }] }, {}); return; }
+        if(key === 'CPS' && dks.indexOf('ad_group_id') >= 0){ cb(null, 400, { errors: [{ errorId: 35123, message: "The dimension 'ad_group_id' is not valid for the funding model COST_PER_SALE." }] }, {}); return; }
         if(o.refuse && o.refuse[key]){ var r = o.refuse[key]; cb(null, r.status, { errors: [{ errorId: r.errorId, domain: 'API_MARKETING', message: r.message }] }, {}); return; }
         var id = key + '-' + (++fake.n);
         cb(null, 202, {}, { location: 'https://api.ebay.com/sell/marketing/v1/ad_report_task/' + id });
@@ -3845,6 +3848,50 @@ section('MISSING PHOTOS AND PROMOTED REFRESH');
   test('gzipped files for both reports are unpacked and merged', !gzOut.err && gzOut.result.suggestions.length === 3 && rowOf(gzOut.result, '1001').ad_fees === 3.5);
   var dupRows = ops.mergeReportRows([ops.parseReportTsv('listing_id\tlisting_title\tcampaign_id\tad_fees\tsale_amount\n7\tLamp\ta\t1.00\t5\n7\tLamp\tb\t2.00\t5\n')]);
   test('a listing in two campaigns of one report is one row', dupRows.length === 1 && dupRows[0].ad_fees === 3 && dupRows[0].attributed_sales === 10);
+
+  // ---- CPC dimensions (Dec 16 evening): eBay needs listing_id, ad_group_id and campaign_id for CPC and refuses ad_group_id for CPS. ----
+  var NOW_T = Date.parse('2026-12-03T12:00:00Z');
+  var dimFresh = new Date(now - 30 * 60000).toISOString();
+  var cpcDims = ops.reportTaskBody(NOW_T, 'CPC').dimensions, cpsDims = ops.reportTaskBody(NOW_T, 'CPS').dimensions;
+  test('the CPC report asks for listing_id (with the title), ad_group_id and campaign_id', JSON.stringify(cpcDims) === JSON.stringify([{ dimensionKey: 'listing_id', annotationKeys: ['listing_title'] }, { dimensionKey: 'ad_group_id' }, { dimensionKey: 'campaign_id' }]));
+  test('the CPS report is unchanged: listing_id (with the title) and campaign_id, no ad_group_id', JSON.stringify(cpsDims) === JSON.stringify([{ dimensionKey: 'listing_id', annotationKeys: ['listing_title'] }, { dimensionKey: 'campaign_id' }]) && JSON.stringify(ops.reportTaskBody(NOW_T, 'CPS')) === JSON.stringify({ reportType: 'LISTING_PERFORMANCE_REPORT', marketplaceId: 'EBAY_US', dateFrom: '2026-11-26T11:55:00.000Z', dateTo: '2026-12-03T11:55:00.000Z', fundingModels: ['COST_PER_SALE'], dimensions: cpsDims, metricKeys: ['impressions', 'clicks', 'ad_fees', 'sales', 'sale_amount', 'ctr', 'avg_cost_per_sale'], reportFormat: 'TSV_GZIP' }));
+  test('the CPC body keeps one funding model, seven days, its own metrics and no extra fields', (function(){ var b = ops.reportTaskBody(NOW_T, 'CPC'); return b.fundingModels.join() === 'COST_PER_CLICK' && b.reportFormat === 'TSV_GZIP' && b.marketplaceId === 'EBAY_US' && Date.parse(b.dateTo) - Date.parse(b.dateFrom) === 7 * 86400000 && Date.parse(b.dateTo) === NOW_T - 5 * 60 * 1000 && Object.keys(b).sort().join() === 'dateFrom,dateTo,dimensions,fundingModels,marketplaceId,metricKeys,reportFormat,reportType' && b.metricKeys.length === 8 && b.metricKeys.every(function(m){ return m.indexOf('cpc_') === 0; }); })());
+  test('the body dimensions are copies: changing one request never changes the next', (function(){ var a = ops.reportTaskBody(NOW_T, 'CPC'); a.dimensions.push({ dimensionKey: 'x' }); a.dimensions[0].annotationKeys.push('y'); return ops.reportTaskBody(NOW_T, 'CPC').dimensions.length === 3 && ops.reportTaskBody(NOW_T, 'CPC').dimensions[0].annotationKeys.length === 1; })());
+  var oldStyle = ebayPromoFake({ now: now });
+  var oldCpc = null, cpsBad = null;
+  oldStyle.rest({ method: 'POST', path: '/sell/marketing/v1/ad_report_task', body: { reportType: 'LISTING_PERFORMANCE_REPORT', fundingModels: ['COST_PER_CLICK'], dimensions: [{ dimensionKey: 'listing_id' }, { dimensionKey: 'campaign_id' }], metricKeys: ['cpc_clicks'], dateTo: new Date(now - 600000).toISOString() } }, function(e, st, js){ oldCpc = { st: st, js: js }; });
+  oldStyle.rest({ method: 'POST', path: '/sell/marketing/v1/ad_report_task', body: { reportType: 'LISTING_PERFORMANCE_REPORT', fundingModels: ['COST_PER_SALE'], dimensions: [{ dimensionKey: 'listing_id' }, { dimensionKey: 'ad_group_id' }, { dimensionKey: 'campaign_id' }], metricKeys: ['ad_fees'], dateTo: new Date(now - 600000).toISOString() } }, function(e, st, js){ cpsBad = { st: st, js: js }; });
+  test('the fake eBay refuses the old CPC body with 400 / 35119 and a CPS body with ad_group_id with 400 / 35123', oldCpc.st === 400 && oldCpc.js.errors[0].errorId === 35119 && oldCpc.js.errors[0].message.indexOf('Minimum required dimensionKeys are: listing_id,ad_group_id,campaign_id.') > 0 && cpsBad.st === 400 && cpsBad.js.errors[0].errorId === 35123);
+  var fDim = ebayPromoFake({ now: now });
+  var rDim = pullSync(fDim, null);
+  test('Refresh against that fake creates both tasks: no 35119 and no refusal note', !rDim.err && fDim.posts.length === 2 && fDim.posts[1].dimensions.map(function(d){ return d.dimensionKey; }).join() === 'listing_id,ad_group_id,campaign_id' && fDim.posts[0].dimensions.map(function(d){ return d.dimensionKey; }).join() === 'listing_id,campaign_id' && rDim.result.tasks.CPC.status === 'done' && rDim.result.note === '' && JSON.stringify(rDim.result).indexOf('35119') < 0);
+  // CPC file: listing 2001 is in two ad groups and two campaigns; 1003 only in CPC. CPS has 2001 once.
+  var CPC_AG = 'listing_id\tlisting_title\tad_group_id\tcampaign_id\tcpc_impressions\tcpc_clicks\tcpc_attributed_sales\tcpc_ad_fees_listingsite_currency\tcpc_ad_fees_payout_currency\tcpc_sale_amount_listingsite_currency\tcpc_sale_amount_payout_currency\n'
+    + '2001\tRouter\tag1\tc1\t100\t4\t1\t1.00\t1.00\t20.00\t20.00\n'
+    + '2001\tRouter\tag2\tc1\t50\t2\t0\t0.50\t0.50\t0.00\t0.00\n'
+    + '2001\tRouter\tag3\tc2\t30\t1\t1\t0.25\t0.25\t15.00\t15.00\n'
+    + '1003\tKeyboard\tag9\tc2\t80\t4\t0\t1.25\t1.25\t0.00\t0.00\n';
+  var CPS_ONE = 'listing_id\tlisting_title\tcampaign_id\timpressions\tclicks\tad_fees\tsales\tsale_amount\n2001\tRouter\tc7\t10\t1\t3.00\t1\t60.00\n';
+  var fRoll = ebayPromoFake({ now: now, reports: { CPS: CPS_ONE, CPC: CPC_AG } });
+  var rRoll = pullSync(fRoll, null);
+  var g2001 = rowOf(rRoll.result, '2001');
+  test('CPC rows across ad groups and campaigns roll up to one row per listing: fees, sales, clicks and impressions summed', rRoll.result.suggestions.length === 2 && rRoll.result.suggestions.filter(function(r){ return r.itemId === '2001'; }).length === 1 && g2001.title === 'Router' && g2001.ad_fees === 4.75 && g2001.attributed_sales === 95 && g2001.clicks === 8 && g2001.impressions === 190);
+  test('the CPS amounts are added once and a CPC-only listing still appears', g2001.ad_fees === 1.75 + 3 && g2001.attributed_sales === 35 + 60 && rowOf(rRoll.result, '1003').ad_fees === 1.25 && rowOf(rRoll.result, '1003').clicks === 4);
+  var rollRows = ops.mergeReportRows([ops.parseReportTsv(CPC_AG)]);
+  test('rolling up twice gives the same numbers (the saved rows are already one per listing)', JSON.stringify(ops.mergeReportRows([rollRows])) === JSON.stringify(rollRows) && rollRows.length === 2);
+  // A CPC half saved before the rollup (one row per listing x campaign) while CPS was still pending: not counted twice when CPS lands.
+  var preRows = ops.parseReportTsv(CPC_AG).map(function(r){ return Object.assign({}, r); });
+  var preSaved = { pending: true, taskId: 'CPS-8', at: dimFresh, tasks: { CPS: { taskId: 'CPS-8', status: 'pending', created: dimFresh }, CPC: { taskId: 'CPC-8', status: 'done', created: dimFresh, rows: preRows } } };
+  var fPre = ebayPromoFake({ now: now, reports: { CPS: CPS_ONE } });
+  var rPre = pullSync(fPre, preSaved);
+  test('a CPC half saved before the rollup is summed once with CPS and not asked for again', fPre.posts.length === 0 && rPre.result.pending === false && rPre.result.suggestions.length === 2 && rowOf(rPre.result, '2001').ad_fees === 4.75 && rowOf(rPre.result, '2001').attributed_sales === 95 && rowOf(rPre.result, '2001').clicks === 8);
+  var rPre2 = pullSync(ebayPromoFake({ now: now, reports: { CPS: CPS_ONE } }), preSaved, { create: false });
+  test('the same saved file read again on a page poll gives the same numbers', rowOf(rPre2.result, '2001').ad_fees === 4.75 && rowOf(rPre2.result, '1003').ad_fees === 1.25);
+  // The CPC half refused with 35119 before this change is asked for again on Refresh, with the new dimensions.
+  var refusedSaved = { pending: true, taskId: 'CPS-3', at: dimFresh, tasks: { CPS: { taskId: 'CPS-3', status: 'pending', created: dimFresh }, CPC: { status: 'refused', created: dimFresh, note: 'eBay refused the CPC report (HTTP 400, error 35119): The minimum set of dimensionKey is not provided.' } }, suggestions: [] };
+  var fRef = ebayPromoFake({ now: now });
+  var rRef = pullSync(fRef, refusedSaved);
+  test('a CPC half refused with 35119 before this change is asked for again on Refresh and now works', fRef.posts.length === 1 && fRef.posts[0].fundingModels[0] === 'COST_PER_CLICK' && fRef.posts[0].dimensions.length === 3 && rRef.result.tasks.CPC.status === 'done' && rRef.result.tasks.CPS.status === 'done' && rRef.result.note === '');
 
   // one half still pending, then a later poll finishes it
   var cpcState = 'PENDING';
