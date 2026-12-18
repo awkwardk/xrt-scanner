@@ -46,9 +46,9 @@ function toCsv(headers, rows) {
 /** What to aim for in a session of `hours` hours. planner is the planner block of /api/throughput. Never divides by zero or guesses without hours. */
 function planSuggestion(planner, hours) {
   var h = parseFloat(hours);
-  if (!isFinite(h) || h <= 0) return { hours: 0, process: null, list70: null, list100: null, lines: ['Pick the hours you plan to work today.'] };
+  if (!isFinite(h) || h <= 0) return { hours: 0, process: null, list70: null, lines: ['Pick the hours you plan to work today.'] };
   h = Math.min(h, 16);
-  var list70 = Math.ceil(planner.need70PerDay), list100 = Math.ceil(planner.need100PerDay);
+  var list70 = Math.ceil(planner.need70PerDay);
   var lines = [];
   var process = null;
   if (planner.itemsPerHour != null && planner.itemsPerHour > 0) {
@@ -58,8 +58,7 @@ function planSuggestion(planner, hours) {
     lines.push('No hours have been entered lately, so there is no items-per-hour yet and no estimate of how many to process. Use the daily target: list ' + planner.dailyTarget + ' today.');
   }
   lines.push(list70 > 0 ? 'List about ' + list70 + ' to stay on pace for 70 this week (' + planner.daysLeft + (planner.daysLeft === 1 ? ' day' : ' days') + ' left, today included).' : 'This week is already at 70 listed. The daily target is ' + planner.dailyTarget + '.');
-  if (list100 > 0) lines.push('For 100 this week: about ' + list100 + ' a day.');
-  return { hours: h, process: process, list70: list70, list100: list100, lines: lines };
+  return { hours: h, process: process, list70: list70, lines: lines };
 }
 
 // ───────────────────────── the browser script ─────────────────────────
@@ -181,13 +180,13 @@ function clientMain() {
   function quotaCard() {
     var q = D.quota, p = D.projection;
     var s = sec('Listed this week vs quota', 'Week of ' + q.weekStart + '. Listed so far: ' + q.listed + '. A listing scheduled for later is not counted until its time has passed.', 'sec-quota');
-    s.appendChild(table(['Quota', 'Target', 'Left', 'Met?'], [['Backlog quota', q.backlog.target, q.backlog.left, q.backlog.met ? 'yes' : 'no'], ['Steady (' + q.steady.perDay + ' a day)', q.steady.target, q.steady.left, q.steady.met ? 'yes' : 'no']], []));
+    s.appendChild(table(['Quota', 'Target', 'Left', 'Met?'], [['Weekly target (' + q.steady.perDay + ' a day)', q.steady.target, q.steady.left, q.steady.met ? 'yes' : 'no']], []));
     s.appendChild(el('h4', null, 'Pace to target'));
     s.appendChild(table(['This week', ''], [
       ['Days left (today included)', p.daysLeft], ['Listed so far', p.listedSoFar],
       ['Pace a day so far', p.pace == null ? 'no full day yet' : p.pace], ['Projected by Sunday', Math.round(p.projectedEnd)]
     ], []));
-    var rows = [['70', p.steady], ['100', p.backlog]].map(function (x) { return ['For ' + x[0], x[1].left, x[1].perDayNeeded, badge(x[1].status)]; });
+    var rows = [[String(p.steady.target), p.steady]].map(function (x) { return ['For ' + x[0], x[1].left, x[1].perDayNeeded, badge(x[1].status)]; });
     s.appendChild(table(['Target', 'Left', 'Need a day', 'Status'], rows, []));
     s.appendChild(el('p', 'note', p.note));
     return s;

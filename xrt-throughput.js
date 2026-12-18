@@ -15,8 +15,7 @@ var profit = require('./xrt-profit');
 var listings2 = require('./xrt-listings2');
 var packageRevise = require('./xrt-package-revise');
 
-// Constants only, no settings. 70 is 10 a day for a 7 day week (profit.LIST_TARGET); 100 is the backlog quota.
-var WEEK_QUOTA_BACKLOG = 100;
+// Constants only, no settings. The one weekly target is 70: 10 a day for a 7 day week (profit.LIST_TARGET).
 var DAILY_TARGET = profit.LIST_TARGET;
 var WEEK_QUOTA_STEADY = DAILY_TARGET * 7;
 var DAYS_SHOWN = 14;
@@ -116,7 +115,7 @@ function reportText(r, ctx) {
   lines.push('Still waiting from that day: ' + r.stillWaiting);
   lines.push('Stuck now: ' + ctx.stuckCount + (ctx.stuckCount === 1 ? ' item' : ' items') + ' processed and not listed' + (ctx.oldest == null ? '' : ', oldest ' + ctx.oldest + (ctx.oldest === 1 ? ' day' : ' days')));
   var pj = ctx.projection;
-  lines.push('Pace this week: ' + pj.listedSoFar + ' listed so far, on track for about ' + Math.round(pj.projectedEnd) + ' by Sunday. For ' + pj.steady.target + ' that is ' + pj.steady.status + (pj.steady.status === 'met' ? '' : ' (need ' + pj.steady.perDayNeeded + ' a day)') + '; for ' + pj.backlog.target + ' it is ' + pj.backlog.status + (pj.backlog.status === 'met' ? '' : ' (need ' + pj.backlog.perDayNeeded + ' a day)') + '.');
+  lines.push('Pace this week: ' + pj.listedSoFar + ' listed so far, on track for about ' + Math.round(pj.projectedEnd) + ' by Sunday. For ' + pj.steady.target + ' that is ' + pj.steady.status + (pj.steady.status === 'met' ? '' : ' (need ' + pj.steady.perDayNeeded + ' a day)') + '.');
   lines.push('Counts are everyone: the app does not record who processed an item.');
   return lines.join('\n');
 }
@@ -246,12 +245,11 @@ function compute(opts) {
       soldUnits: sold(sumDays(list, 'soldUnits')), soldLines: sold(sumDays(list, 'soldLines')) };
   });
 
-  // quota: listed this week (Monday to today) against 100 and 70
+  // quota: listed this week (Monday to today) against the weekly target of 70
   var weekSoFar = []; for (var k2 = 0; k2 <= ymdDiff(thisMonday, today); k2++) weekSoFar.push(ymdAdd(thisMonday, k2));
   var listedThisWeek = sumDays(weekSoFar, 'listed');
   var quota = {
     weekStart: thisMonday, listed: listedThisWeek,
-    backlog: { target: WEEK_QUOTA_BACKLOG, left: Math.max(0, WEEK_QUOTA_BACKLOG - listedThisWeek), met: listedThisWeek >= WEEK_QUOTA_BACKLOG },
     steady: { target: WEEK_QUOTA_STEADY, perDay: DAILY_TARGET, left: Math.max(0, WEEK_QUOTA_STEADY - listedThisWeek), met: listedThisWeek >= WEEK_QUOTA_STEADY }
   };
 
@@ -304,7 +302,7 @@ function compute(opts) {
     pace: pace == null ? null : r1(pace), paceBasis: pace == null ? 'target' : 'actual', paceUsed: r1(paceUsed),
     projectedEnd: r1(projected),
     note: pace == null ? 'No full day has passed this week, so the projection uses the daily target of ' + DAILY_TARGET + '.' : 'Pace is listed in the full days so far this week divided by those days. Today is expected to reach at least that pace.',
-    steady: targetRow(WEEK_QUOTA_STEADY), backlog: targetRow(WEEK_QUOTA_BACKLOG)
+    steady: targetRow(WEEK_QUOTA_STEADY)
   };
 
   var hoursDays = reese.days.filter(function (x) { return x.hours != null && x.hours > 0; });
@@ -316,7 +314,7 @@ function compute(opts) {
   var gAttn = byStatus(listings2.STATUS.ATTENTION), gRfk = byStatus(listings2.STATUS.RFK), gReady = byStatus(listings2.STATUS.READY), gKendall = waiting.filter(function (x) { return x.kendall; });
   var planner = {
     daysLeft: daysLeft, dailyTarget: DAILY_TARGET, listedSoFar: listedThisWeek,
-    need70PerDay: projection.steady.perDayNeeded, need100PerDay: projection.backlog.perDayNeeded,
+    need70PerDay: projection.steady.perDayNeeded,
     itemsPerHour: hSum > 0 ? Math.round(hProcessed / hSum * 100) / 100 : null, hoursDays: hoursDays.length, hoursTotal: Math.round(hSum * 100) / 100,
     hoursNote: hSum > 0 ? 'Items per hour is processed (everyone) over the hours entered, on the ' + plural(hoursDays.length, 'day', 'days') + ' with hours in the last 14 days.' : 'No hours entered in the last 14 days, so there is no items-per-hour yet. The daily targets are used instead.',
     note: 'An item can show in more than one group. Items already scheduled to list are left out.',
@@ -449,5 +447,5 @@ module.exports = {
   listingState: listingState, dayOf: pacificYmd,
   weekStart: weekStart, ymdAdd: ymdAdd, ymdDiff: ymdDiff, pacificYmd: pacificYmd,
   processedAtOf: processedAtOf, listedAtOf: listedAtOf,
-  WEEK_QUOTA_BACKLOG: WEEK_QUOTA_BACKLOG, WEEK_QUOTA_STEADY: WEEK_QUOTA_STEADY, DAILY_TARGET: DAILY_TARGET, SOLD_NOT_COMPLETE: SOLD_NOT_COMPLETE
+  WEEK_QUOTA_STEADY: WEEK_QUOTA_STEADY, DAILY_TARGET: DAILY_TARGET, SOLD_NOT_COMPLETE: SOLD_NOT_COMPLETE
 };

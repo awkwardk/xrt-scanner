@@ -32,7 +32,7 @@ test('admin: every section shows its numbers on a phone, no console errors, no s
   await expect(rowsOf(page, 'Daily, last 14 days')).toHaveCount(15);          // header + 14 days
   await expect(rowsOf(page, 'Weekly, last 8 weeks')).toHaveCount(9);        // header + 8 weeks
   await expect(page.locator('#view')).toContainText('Listed this week vs quota');
-  await expect(page.locator('#view')).toContainText('Backlog quota');
+  await expect(page.locator('#view')).toContainText('Weekly target (10 a day)'); await expect(page.locator('#view')).not.toContainText('Backlog quota');
   await expect(page.locator('#view')).toContainText('Funnel now');
   await expect(rowsOf(page, 'Funnel now')).toHaveCount(9);          // header + 8 stages (one is the scheduled sub-count)
   await expect(page.locator('#view')).toContainText('Stuck: processed, not listed (6)');
@@ -301,7 +301,7 @@ test('pace to target, age buckets, median days to list and backlog change show t
   await expect(q).toContainText('Pace to target'); await expect(q.locator('tr', { hasText: 'Days left (today included)' }).locator('td').nth(1)).toHaveText(String(p.daysLeft));
   await expect(q.locator('tr', { hasText: 'Pace a day so far' }).locator('td').nth(1)).toHaveText(p.pace == null ? 'no full day yet' : String(p.pace));
   await expect(q.locator('tr', { hasText: 'Projected by Sunday' }).locator('td').nth(1)).toHaveText(String(Math.round(p.projectedEnd)));
-  await expect(q.locator('tr', { hasText: 'For 70' }).locator('.badge')).toHaveText(p.steady.status); await expect(q.locator('tr', { hasText: 'For 100' }).locator('.badge')).toHaveText(p.backlog.status);
+  await expect(q.locator('tr', { hasText: 'For 70' }).locator('.badge')).toHaveText(p.steady.status); await expect(q.locator('tr', { hasText: 'For 100' })).toHaveCount(0);
   await expect(q.locator('tr', { hasText: 'For 70' }).locator('td').nth(2)).toHaveText(String(p.steady.perDayNeeded));
   const st = s.page.locator('#sec-stuck'); await expect(st.locator('tr', { hasText: '15+ days' })).toBeVisible();
   const buckets = await st.locator('table').first().evaluate(function (t) { return Array.from(t.querySelectorAll('tr')).slice(1).map(function (r) { return +r.children[1].textContent; }); });
