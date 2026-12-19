@@ -3432,7 +3432,10 @@ section('PROFIT CHECKS');
     processedByDay: { '2026-12-01': 10, '2026-12-02': 0 },
     wage: 25
   });
-  test('labor is $25 an hour divided by listings that day', labor.days[0].labor === 125 && labor.days[0].perListing === 62.5 && labor.days[0].perHour === 2 && labor.perListing === 62.5 && labor.perHour === 2 && labor.days[0].shortBy === 8);
+  test('labor is $25 an hour divided by listings that day', labor.days[0].labor === 125 && labor.days[0].perListing === 62.5 && labor.days[0].perHour === 2 && labor.perListing === 62.5 && labor.perHour === 2 && labor.days[0].shortBy === 13 && labor.days[0].target === 15);
+  test('profit checks daily list target is 15, a whole number', profit.LIST_TARGET === 15 && labor.target === 15 && labor.days.every(function(d){ return d.target === 15; }));
+  var targetPage = profit.pageHtml({ reese: { days: labor.days, listed: 2 } }, 'staff');
+  test('profit checks page says target 15 and never target 10 or 14.3', targetPage.indexOf('target 15') > 0 && targetPage.indexOf('target 10') < 0 && targetPage.indexOf('14.3') < 0 && targetPage.indexOf('(target 15 a day)') > 0 && targetPage.indexOf('2 listed, target 15 (short 13)') > 0);
   test('zero hours does not invent items per hour', labor.days[1].perHour === null && /0/.test(labor.days[1].perHourNote));
   var openLabor = profit.laborMath({ days: ['2026-12-01', '2026-12-02'], hours: { '2026-12-01': 5 }, listedByDay: { '2026-12-01': 2 }, processedByDay: { '2026-12-01': 4 }, wage: 25 });
   test('missing hours leave the period labor not available', openLabor.labor === null && openLabor.perListing === null && openLabor.missingDays[0] === '2026-12-02' && openLabor.days[0].perListing === 62.5);
