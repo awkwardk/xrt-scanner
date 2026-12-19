@@ -1274,20 +1274,34 @@ function stripLotMeasureNoise(text){
     .replace(/\s+/g, ' ')
     .trim();
 }
+// Words that make a qty or pieces count the size of ONE lot: "sold as a lot", "all 3 included". ("lot of 3, qty 2" is two
+// lots of 3: the qty there is eBay Quantity, so "lot of N" / "N-pack" do not turn a qty into a lot size.)
+function hasExplicitLotWords(text){
+  return /\ball\s+\d+\s+(?:[a-z]+\s+)?included\b|\bsold\s+as\s+(?:a\s+)?(?:lot|bundle|set)\b/i.test(String(text || ''));
+}
+function saysAvailable(text){
+  return /\b(?:available|in\s+stock|each)\b/i.test(String(text || ''));
+}
 function lotCountsIn(text, kind){
   var s = expandLotCountWords(stripLotMeasureNoise(text), kind === 'x');   // "N x" keeps its case: an upper-case X glued to a number is a model suffix
   var found = [];
   // Only explicit quantity wording counts. A model number such as HP 87X, 58A or 3000X is never a lot count: "87X" has no space
   // before the x, so "N x" needs spaces on both sides and a word after it, and the number must not be glued to letters or digits.
+  // "qty 3", "quantity: 3", "3 available" mean eBay Quantity (separate units, one per purchase), never a lot. A qty or
+  // pieces count only counts as a lot when explicit lot words are also there ("qty 3, sold as a lot", "all 3 included").
+  var withLotWords = hasExplicitLotWords(s);
   var res = kind === 'x'
     ? [/(?<![A-Za-z0-9\-.])(\d{1,2})(?:x|\s+[xX])\s+(?=[A-Za-z])/g]
     : [/(?:lot|bundle|set|pack)s?\s+of\s+(\d+)/g,
-       /\b(?:qty|quantity)\.?\s*:?\s*(\d+)\b/g,
+       withLotWords ? /\b(?:qty|quantity)\.?\s*(?:of\s+)?:?\s*(\d+)\b/g : null,
        /(?<![A-Za-z0-9\-.])(\d{1,2})[\s-]*pack\b/g,
-       /\((\d{1,2})\)\s*(?:pack|pcs|pieces|count)\b/g];
+       /\((\d{1,2})\)\s*pack\b/g,
+       withLotWords ? /\((\d{1,2})\)\s*(?:pcs|pieces|count)\b/g : null].filter(Boolean);
   var m;
   res.forEach(function(re){
     while((m = re.exec(s))){
+      // "4 x Dell monitors available" / "3 x HP 64A in stock" / "2 x $10 each" is a stock count, not a lot.
+      if(kind === 'x' && saysAvailable(s.slice(m.index + m[0].length).split(/[.;,\n]/)[0])) continue;
       var n = parseInt(m[1], 10);
       if(n > 0 && n < (kind === 'x' ? 25 : 100)) found.push(n);   // "87x" is a model, not 87 units
     }

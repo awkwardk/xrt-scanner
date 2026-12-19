@@ -636,7 +636,7 @@ section('HUMAN GROUND TRUTH — enforcement (functional)');
   try {
     var code = '';
     code += (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n';
-    ['expandListingNumberWords','listingCountFollowsMeasure','firstExplicitAvailableQty','parseListingCounts','_normText','splitNoteClauses','isNegationClause','isAllowlistedSpecField','isProtectedFactField','claimStatedByHuman','isDescriptionRewrite','applySurgicalCorrections','enforceQuantityGuard','resolveScalePhoto','buildHumanFacts'].forEach(function(n){ code += extractFn(n) + '\n'; });
+    ['expandListingNumberWords','listingCountFollowsMeasure','firstExplicitAvailableQty','parseListingCounts','_normText','splitNoteClauses','isNegationClause','isAllowlistedSpecField','isProtectedFactField','claimStatedByHuman','isDescriptionRewrite','applySurgicalCorrections','enforceQuantityGuard','ensureUnitPriceDescription','resolveScalePhoto','buildHumanFacts'].forEach(function(n){ code += extractFn(n) + '\n'; });
     var fns = {};
     eval(code + '\nfns.apply=applySurgicalCorrections;fns.guard=enforceQuantityGuard;fns.scale=resolveScalePhoto;fns.hf=buildHumanFacts;');
 
@@ -719,7 +719,7 @@ section('OMISSION DEFENSE — presence check (functional)');
   function withLogs(fn){ var logs = []; var o = console.log; console.log = function(){ logs.push(Array.prototype.slice.call(arguments).join(' ')); }; try { fn(); } finally { console.log = o; } return logs; }
   try {
     var code = '';
-    ['isAllowlistedSpecField','isProtectedFactField','claimStatedByHuman','isDescriptionRewrite','applySurgicalCorrections','enforceQuantityGuard','_normText','splitNoteClauses','isNegationClause','clauseRepresented','collectNoteClauses','enforceNoteOmissionGuard','extractNegatedObjects','detectNoteTextConflicts','applyHumanFactGuards'].forEach(function(n){ code += extractFn(n) + '\n'; });
+    ['isAllowlistedSpecField','isProtectedFactField','claimStatedByHuman','isDescriptionRewrite','applySurgicalCorrections','enforceQuantityGuard','ensureUnitPriceDescription','_normText','splitNoteClauses','isNegationClause','clauseRepresented','collectNoteClauses','enforceNoteOmissionGuard','extractNegatedObjects','detectNoteTextConflicts','applyHumanFactGuards'].forEach(function(n){ code += extractFn(n) + '\n'; });
     var fns = {};
     eval(code + '\nfns.apply=applySurgicalCorrections;fns.omit=enforceNoteOmissionGuard;fns.textConf=detectNoteTextConflicts;fns.guards=applyHumanFactGuards;fns.guard=enforceQuantityGuard;fns.collect=collectNoteClauses;');
     var HF = { testing_notes:'', additional_notes:'no power cord included' };
@@ -771,7 +771,8 @@ section('OMISSION DEFENSE — presence check (functional)');
     // (follow-up 1) explicit lot quantity of 1 is enforced against a layer that set 5
     var d6 = { title:'Lot of 5 Widgets', lot_quantity:5, item_specifics:{ 'Number of Items':'5' } };
     var r6 = withLogs(function(){ fns.guard('i6', d6, { lot_quantity:1 }); });
-    test('(1) explicit qty 1 survives a layer changing it to 5', d6.lot_quantity === 1 && /Lot of 1/.test(d6.title) && d6.item_specifics['Number of Items'] === '1' && r6.some(function(l){ return /reverted quantity 5 /.test(l); }));
+    // Changed on purpose (multi-quantity fix): a listing that is not a lot loses "Lot of N" instead of getting "Lot of 1".
+    test('(1) explicit qty 1 survives a layer changing it to 5', d6.lot_quantity === 1 && !/Lot of/i.test(d6.title) && d6.title === 'Widgets' && d6.item_specifics['Number of Items'] === '1' && r6.some(function(l){ return /reverted quantity 5 /.test(l); }));
 
     // ── NOTE DUPLICATION REGRESSION (production bug, SKUs 2363-2367) ──
     // The operator typed the same sentence into BOTH testing_notes and additional_notes, and every
@@ -1628,7 +1629,7 @@ section('FEDEX ESTIMATE PADDING — over 6 lb is 1 lb higher; 6 lb and under, an
       + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('finishBuyerCopy') + '\n' + ex('sanitizeListingData') + '\n'
       + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
-      + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
+      + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('ensureUnitPriceDescription') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
       + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
       + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('estimateShipCost') + '\n' + ex('buildItemSpecificsXml') + '\n' + ex('dropPlaceholderSpecifics') + '\n' + ex('buildAddItemXml') + '\n'
       + 'box.tier = calculateShippingTier; box.ship = calcShipping; box.pick = selectBestBox; box.name = shippingPolicyName;'
@@ -1739,7 +1740,7 @@ section('VOICE INTAKE -> ADDITEM BUILDER (pre-flight simulation)');
       + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('finishBuyerCopy') + '\n' + ex('sanitizeListingData') + '\n'
       + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
-      + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
+      + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('ensureUnitPriceDescription') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
       + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
       + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('conditionIdForCategory') + '\n'
       + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n'
@@ -1859,7 +1860,7 @@ section('CATEGORY 177 ITEM SPECIFICS AUTO-FILL + ERROR 240 SANITIZER');
       + ex('sanitizeSpecificValue') + '\n' + ex('stripIllegalXmlChars') + '\n' + ex('stripExternalLinks') + '\n' + ex('finishBuyerCopy') + '\n' + ex('sanitizeListingData') + '\n'
       + (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
       + ex('expandListingNumberWords') + '\n' + ex('listingCountFollowsMeasure') + '\n' + ex('firstExplicitAvailableQty') + '\n' + ex('parseListingCounts') + '\n'
-      + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
+      + ex('resolveListingCounts') + '\n' + ex('ensureLotInTitle') + '\n' + ex('ensureUnitPriceDescription') + '\n' + ex('applyLotSpecific') + '\n' + ex('priceForLot') + '\n' + ex('applyLotPrice') + '\n'
       + ex('voiceGradeConditionId') + '\n' + ex('buildCassiniTitle') + '\n' + ex('assembleVoiceRecordFromAI') + '\n'
       + ex('xmlEscape') + '\n' + ex('cdataSafe') + '\n' + ex('conditionIdForCategory') + '\n'
       + ex('formatBoxTriple') + '\n' + ex('parseBoxSpec') + '\n' + ex('effectivePackage') + '\n'
@@ -5286,6 +5287,83 @@ section('REVISE PACKAGE');
     test('an OAuth token is not written into eBayAuthToken', oauth.oauth === true && oauth.headers['X-EBAY-API-IAF-TOKEN'] === 'v^1.1#oauth-user-token' && oauth.credentialsXml === '');
     test('an Auth\'n\'Auth token stays in the request body', legacy.oauth === false && legacy.credentialsXml.indexOf('<eBayAuthToken>AgAAAA**legacy</eBayAuthToken>') > 0 && !legacy.headers['X-EBAY-API-IAF-TOKEN']);
   })();
+})();
+
+// Multi-quantity ("3 available", "qty 3") is eBay Quantity N with 1 unit per purchase, never a lot ("Lot of 3").
+section('MULTI-QUANTITY IS NOT A LOT');
+(function(){
+  function ex(n){
+    var s2 = content.indexOf('function ' + n + '(');
+    if (s2 < 0) return '';
+    var d = 0, seen = false, e = -1;
+    for (var i = s2; i < content.length; i++) { var c = content[i]; if (c === '{') { d++; seen = true; } else if (c === '}') { d--; if (seen && d === 0) { e = i + 1; break; } } }
+    return content.slice(s2, e);
+  }
+  try {
+    var mq = {};
+    var code = (content.match(/var LISTING_NUMBER_WORDS = \{[\s\S]*?\};/) || [''])[0] + '\n'
+      + ['expandListingNumberWords','listingCountFollowsMeasure','firstExplicitAvailableQty','parseListingCounts','resolveListingCounts',
+         'ensureLotInTitle','enforceQuantityGuard','ensureUnitPriceDescription','buildHumanFacts'].map(ex).join('\n')
+      + '\nmq.parse = parseListingCounts; mq.resolve = resolveListingCounts; mq.title = ensureLotInTitle; mq.guard = enforceQuantityGuard;'
+      + ' mq.desc = ensureUnitPriceDescription; mq.hf = buildHumanFacts;';
+    var _log = console.log; console.log = function(){};
+    try { eval(code); } finally { console.log = _log; }
+    var cond = require('./xrt-condition');
+    var quiet = function(fn){ var o = console.log; console.log = function(){}; try { return fn(); } finally { console.log = o; } };
+    // One Dell P2419H on the scale (12 lb); a single-unit sibling of the same model also weighs 12 lb, so weight fits ~1.
+    var single = { sku: '9100', listing: { title: 'Dell P2419H Monitor', is_lot: false, lot_quantity: 1, item_specifics: { Model: 'P2419H' } }, shipping_tier: { rawLbs: 12, rawOz: 0 } };
+    // The writer got it wrong: it made a "Lot of 3" with the lot words in the title and the description.
+    var badAi = { title: 'Lot of 3 Dell P2419H 24" Monitor', description_html: '<p>Lot of 3 Dell P2419H monitors.</p>', is_lot: true, lot_quantity: 3, available_quantity: 3 };
+    function listFrom(notes){
+      var counts = mq.resolve(notes, badAi, {});
+      var listing = { title: mq.title(badAi.title, counts.is_lot, counts.lot_quantity), description_html: badAi.description_html,
+        is_lot: counts.is_lot, lot_quantity: counts.lot_quantity, quantity: counts.quantity, item_specifics: { Model: 'P2419H', Quantity: String(counts.quantity) } };
+      mq.desc(listing);
+      quiet(function(){ mq.guard('9101', listing, mq.hf({ notes: notes }, {})); });
+      return { counts: counts, listing: listing,
+        record: { sku: '9101', listing: listing, meta: { notes: notes }, shipping_tier: { rawLbs: 12, rawOz: 0 } } };
+    }
+    [['Dell P2419H monitor grade B, 3 available', 3], ['Dell P2419H monitor grade B, I have 4 available', 4],
+     ['Dell P2419H monitor grade B, quantity of 3', 3], ['Dell P2419H monitor grade B, qty 3', 3],
+     ['Dell P2419H monitor grade B, qty: 5', 5], ['Dell P2419H monitor grade B, quantity: 2', 2],
+     ['Dell P2419H monitor grade B, 6 in stock', 6], ['Dell P2419H monitor grade B, I have 3 of these', 3]].forEach(function(c){
+      var r = listFrom(c[0]);
+      test('(multi-qty) "' + c[0].split(', ')[1] + '" -> quantity ' + c[1] + ', not a lot', r.counts.quantity === c[1] && r.counts.is_lot === false && r.listing.is_lot === false && r.listing.lot_quantity === 1);
+      test('(multi-qty) "' + c[0].split(', ')[1] + '" with 1 unit pictured raises no lot-count flag', cond.lotCountMismatch(r.record, [single]) === null && cond.noteLotCount(r.record) === 0);
+      test('(multi-qty) "' + c[0].split(', ')[1] + '" title and description say no "Lot of"', !/lot of/i.test(r.listing.title) && !/lot of/i.test(r.listing.description_html) && /Dell P2419H/.test(r.listing.title));
+      test('(multi-qty) "' + c[0].split(', ')[1] + '" description says the price is for 1 unit and the Quantity specific is kept', /Price is for 1 unit/.test(r.listing.description_html) && r.listing.item_specifics.Quantity === String(c[1]));
+    });
+    // A real lot with one unit pictured: still a lot, and the flag still asks (note 3, weight ~1).
+    var lot = listFrom('Dell P2419H monitor grade B, lot of 3');
+    test('(lot) "lot of 3" -> is_lot, lot_quantity 3, quantity 1', lot.counts.is_lot === true && lot.counts.lot_quantity === 3 && lot.counts.quantity === 1 && lot.listing.is_lot === true && lot.listing.lot_quantity === 3);
+    test('(lot) "lot of 3" keeps "Lot of 3" in the title and adds no per-unit price line', /^Lot of 3 Dell/.test(lot.listing.title) && !/Price is for 1 unit/.test(lot.listing.description_html));
+    var lotFlag = cond.lotCountMismatch(lot.record, [single]);
+    test('(lot) "lot of 3" with 1 unit pictured still raises the lot-count flag', !!lotFlag && lotFlag.note === 3 && lotFlag.weight === 1);
+    // Lot words beside a qty still make it a lot; "3 lots of 2" stays as it was.
+    var qtyLot = mq.parse('qty 3, sold as a lot');
+    test('(lot) "qty 3, sold as a lot" is a lot of 3', qtyLot.is_lot === true && qtyLot.lot_quantity === 3 && qtyLot.quantity === 1);
+    var allIn = mq.parse('all 3 included');
+    test('(lot) "all 3 included" is a lot of 3', allIn.is_lot === true && allIn.lot_quantity === 3 && allIn.quantity === 1);
+    var both = mq.parse('I have 3 lots of 2');
+    test('(both) "3 lots of 2" stays quantity 3, lot 2', both.quantity === 3 && both.is_lot === true && both.lot_quantity === 2);
+    var units = mq.parse('3 units');
+    test('(multi-qty) bare "3 units" is no longer a lot', units.is_lot === false && units.lot_quantity === 1);
+    test('(multi-qty) "4 x Dell monitors available" in a description is not a lot count', cond.describedLotCount({ listing: { description_html: '<p>4 x Dell monitors available.</p>' } }) === 0 && cond.describedLotCount({ listing: { description_html: '<p>4 x Dell monitors</p>' } }) === 4);
+    test('(multi-qty) "Quantity: 3 available" in a description is not a lot count', cond.describedLotCount({ listing: { description_html: '<p>Quantity: 3 available</p>' } }) === 0);
+    // The guard on a listing that is not a lot removes "Lot of N" from the title and never writes "Lot of 1".
+    var g = { title: 'Lot of 3 Dell P2419H Monitor', lot_quantity: 3, is_lot: true, item_specifics: { Quantity: '3', 'Number of Items': '3' } };
+    var glog = []; var o = console.log; console.log = function(){ glog.push(Array.prototype.slice.call(arguments).join(' ')); };
+    try { mq.guard('9102', g, { lot_quantity: 1 }); } finally { console.log = o; }
+    test('(guard) non-lot titled "Lot of 3 Dell" ends without "Lot of"', g.title === 'Dell P2419H Monitor' && g.is_lot === false && g.lot_quantity === 1 && !/lot of/i.test(g.title));
+    test('(guard) a Quantity specific on a non-lot is not overwritten; a lot-size specific still is', g.item_specifics.Quantity === '3' && g.item_specifics['Number of Items'] === '1');
+    test('(guard) the title change is logged', glog.some(function(l){ return /\[GUARD\] SKU 9102 removed "Lot of 3"/.test(l); }));
+    var gl = { title: 'Lot of 2 Dell P2419H Monitor', lot_quantity: 2, item_specifics: {} };
+    quiet(function(){ mq.guard('9103', gl, { lot_quantity: 3 }); });
+    test('(guard) a lot still gets its count fixed in the title', gl.title === 'Lot of 3 Dell P2419H Monitor' && gl.is_lot === true);
+  } catch(e){
+    test('multi-quantity functional eval', false);
+    console.log('    ERROR:', e.message);
+  }
 })();
 
 section('SYNTAX CHECK');
