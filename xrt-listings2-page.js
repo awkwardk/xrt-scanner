@@ -85,9 +85,15 @@ var CSS = [
   '.descbox .desc *{font-size:inherit;max-width:100%}',
   '.descbox .desc p{margin:0 0 6px}',
   '.descbox .desc table{display:block;overflow-x:auto}',
-  '.descedit textarea{min-height:200px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}',
-  '.descedit .desc{border:1px solid #d9dce1;border-radius:8px;padding:8px;margin-top:4px}',
-  '.descedit .desc *{font-size:inherit;max-width:100%}',
+  '.descedit .rich{height:55vh;min-height:360px;overflow-y:auto;-webkit-overflow-scrolling:touch;border:1px solid #b8bec6;border-radius:8px;padding:10px 12px;font-size:16px;line-height:1.45;background:#fff;outline:none;overflow-wrap:anywhere}',
+  '.descedit .rich:focus{border-color:#1a5fd0}',
+  '.descedit .rich *{font-size:inherit;max-width:100%}',
+  '.descedit .rich h1,.descedit .rich h2,.descedit .rich h3,.descedit .rich h4,.descedit .rich h5,.descedit .rich h6{font-weight:700;margin:10px 0 4px}',
+  '.descedit .rich p{margin:0 0 8px}',
+  '.descedit .rich ul,.descedit .rich ol{margin:0 0 8px 22px}',
+  '.descedit .rich table{border-collapse:collapse;display:block;overflow-x:auto}',
+  '.descedit .rich td,.descedit .rich th{border:1px solid #d9dce1;padding:4px}',
+  '.descedit #descnote{margin-top:6px}',
   '.photos{display:none;padding:8px 12px;gap:6px;overflow-x:auto;border-top:1px solid #eceef1}',
   '.photos.open{display:flex}',
   '.thumb{flex:0 0 auto;width:96px}',
@@ -391,24 +397,149 @@ var CLIENT = String(function () {
       + (d ? '<div class="desc" id="desc_' + it.sku + '">' + cleanDesc(d) + '</div>' : '<div class="lab" id="desc_' + it.sku + '">No description saved yet.</div>')
       + '</div>';
   }
+  // Browser-made editor markup back into the tags the writer uses: <h3>/<p>/<ul>/<li>, <b>, <br>, tables.
+  // <div> lines become <p>, empty lines and stray <br>s between sections go, top-level text is put in <p>,
+  // <span>/<font> are unwrapped (bold or italic styling kept as <b>/<i>), and only safe attributes are kept.
+  var D_DROP = { SCRIPT: 1, STYLE: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, TEMPLATE: 1, META: 1, LINK: 1, TITLE: 1, HEAD: 1, NOSCRIPT: 1 };
+  var D_INLINE = { B: 1, STRONG: 1, I: 1, EM: 1, U: 1, S: 1, SUB: 1, SUP: 1, SMALL: 1, CODE: 1, A: 1 };
+  var D_BLOCK = { P: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1, UL: 1, OL: 1, TABLE: 1, BLOCKQUOTE: 1, PRE: 1, HR: 1 };
+  var D_LINEBLOCK = { DIV: 1, SECTION: 1, ARTICLE: 1, HEADER: 1, FOOTER: 1, MAIN: 1, ASIDE: 1, NAV: 1, CENTER: 1, FIGURE: 1, FIGCAPTION: 1, ADDRESS: 1, DL: 1, DT: 1, DD: 1, LI: 1 };
+  function normDesc(root) {
+    var escT = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\u00a0/g, '&nbsp;'); };
+    var escA = function (s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); };
+    var at = function (n, name, ok) { var v = n.getAttribute(name); return v != null && v !== '' && (!ok || ok.test(v)) ? ' ' + name + '="' + escA(v) + '"' : ''; };
+    var attrsOf = function (n) {
+      var t = n.tagName;
+      if (t === 'A') return at(n, 'href', /^(https?:|mailto:|#|\/)/i) + at(n, 'target') + at(n, 'rel');
+      if (t === 'IMG') return at(n, 'src', /^(https?:|\/)/i) + at(n, 'alt') + at(n, 'width') + at(n, 'height');
+      if (t === 'TD' || t === 'TH') return at(n, 'colspan') + at(n, 'rowspan') + at(n, 'align') + at(n, 'valign') + at(n, 'width');
+      if (t === 'TABLE') return at(n, 'border') + at(n, 'cellpadding') + at(n, 'cellspacing') + at(n, 'width');
+      return '';
+    };
+    var has = function (h) { return /<img\b/i.test(h) || h.replace(/<[^>]*>/g, '').replace(/&nbsp;|\s/g, '') !== ''; };
+    var trimBr = function (h) { return h.replace(/^(\s|<br>)+/, '').replace(/(\s|<br>)+$/, ''); };
+    function inl(el) {
+      var out = '', afterBlock = false;
+      Array.prototype.forEach.call(el.childNodes, function (n) {
+        var piece = '', isBlock = false;
+        if (n.nodeType === 3) piece = escT(n.nodeValue);
+        else if (n.nodeType === 1 && !D_DROP[n.tagName]) {
+          var t = n.tagName;
+          if (t === 'BR') piece = '<br>';
+          else if (t === 'IMG') { var ia = attrsOf(n); piece = / src=/.test(ia) ? '<img' + ia + '>' : ''; }
+          else if (t === 'A' && !attrsOf(n)) piece = inl(n);              // a link with no safe address keeps only its words
+          else if (D_INLINE[t]) { var c = inl(n); if (has(c) || /<br>/.test(c)) piece = '<' + t.toLowerCase() + attrsOf(n) + '>' + c + '</' + t.toLowerCase() + '>'; }
+          else if (D_BLOCK[t]) { piece = blk(n); isBlock = true; }
+          else if (D_LINEBLOCK[t]) { var c3 = trimBr(inl(n)); if (has(c3)) { piece = (out && !/<br>$|<\/(p|h\d|ul|ol|table|blockquote|pre)>$|<hr>$/.test(out) ? '<br>' : '') + c3; isBlock = true; } }
+          else {
+            var c2 = inl(n), st = n.style || {};
+            if (has(c2) && st.fontStyle === 'italic') c2 = '<i>' + c2 + '</i>';
+            if (has(c2) && /^(bold|bolder|[6-9]00)$/.test(String(st.fontWeight))) c2 = '<b>' + c2 + '</b>';
+            piece = c2;
+          }
+        }
+        if (!piece) return;
+        if (afterBlock && !isBlock && !/^<br>/.test(piece) && out && !/<\/(p|h\d|ul|ol|table|blockquote|pre)>$|<hr>$/.test(out)) out += '<br>';
+        out += piece; afterBlock = isBlock;
+      });
+      return out;
+    }
+    function cells(row) {
+      return Array.prototype.map.call(row.children, function (c) {
+        if (c.tagName !== 'TD' && c.tagName !== 'TH') return '';
+        var tg = c.tagName.toLowerCase(); return '<' + tg + attrsOf(c) + '>' + trimBr(inl(c)) + '</' + tg + '>';
+      }).join('');
+    }
+    function rows(sec) {
+      return Array.prototype.map.call(sec.children, function (r) { return r.tagName === 'TR' ? '<tr>' + cells(r) + '</tr>' : ''; }).join('');
+    }
+    function blk(n) {
+      var t = n.tagName, tg = t.toLowerCase();
+      if (t === 'HR') return '<hr>';
+      if (/^H[1-6]$/.test(t) || t === 'P') { var c = trimBr(inl(n)); return has(c) ? '<' + tg + '>' + c + '</' + tg + '>' : ''; }
+      if (t === 'PRE') { var cp = inl(n); return has(cp) ? '<pre>' + cp + '</pre>' : ''; }
+      if (t === 'BLOCKQUOTE') { var q = top(n); return q ? '<blockquote>' + q + '</blockquote>' : ''; }
+      if (t === 'UL' || t === 'OL') {
+        var items = Array.prototype.map.call(n.childNodes, function (li) {
+          if (li.nodeType === 3) return has(escT(li.nodeValue)) ? '<li>' + escT(li.nodeValue).trim() + '</li>' : '';
+          if (li.nodeType !== 1 || D_DROP[li.tagName]) return '';
+          if (li.tagName === 'UL' || li.tagName === 'OL') return blk(li);
+          var c = trimBr(inl(li)); return has(c) ? '<li>' + c + '</li>' : '';
+        }).join('');
+        return items ? '<' + tg + '>' + items + '</' + tg + '>' : '';
+      }
+      if (t === 'TABLE') {
+        var body = Array.prototype.map.call(n.children, function (s) {
+          if (s.tagName === 'THEAD' || s.tagName === 'TBODY' || s.tagName === 'TFOOT') return '<' + s.tagName.toLowerCase() + '>' + rows(s) + '</' + s.tagName.toLowerCase() + '>';
+          if (s.tagName === 'TR') return '<tr>' + cells(s) + '</tr>';
+          if (s.tagName === 'CAPTION') return '<caption>' + trimBr(inl(s)) + '</caption>';
+          return '';
+        }).join('');
+        return '<table' + attrsOf(n) + '>' + body + '</table>';
+      }
+      return '';
+    }
+    // the top level: blocks as they are, runs of loose text/inline become <p> (a blank line, <br><br>, starts a new one)
+    function top(el) {
+      var out = '', run = '';
+      var flush = function () {
+        run.split(/(?:<br>\s*){2,}/).forEach(function (p) { p = trimBr(p); if (has(p)) out += '<p>' + p + '</p>'; });
+        run = '';
+      };
+      Array.prototype.forEach.call(el.childNodes, function (n) {
+        if (n.nodeType === 1 && D_DROP[n.tagName]) return;
+        if (n.nodeType === 1 && D_BLOCK[n.tagName]) { flush(); out += blk(n); return; }
+        if (n.nodeType === 1 && D_LINEBLOCK[n.tagName]) {
+          flush();
+          var holdsBlocks = Array.prototype.some.call(n.children, function (k) { return D_BLOCK[k.tagName] || D_LINEBLOCK[k.tagName]; });
+          if (holdsBlocks) { out += top(n); return; }
+          var c = trimBr(inl(n)); if (has(c)) out += '<p>' + c + '</p>';
+          return;
+        }
+        var wrap = document.createElement('span'); wrap.appendChild(n.cloneNode(true));
+        run += inl(wrap);
+      });
+      flush();
+      return out;
+    }
+    return top(root);
+  }
+  function parseInert(html) { return new DOMParser().parseFromString('<!doctype html><body>' + String(html || ''), 'text/html').body; }
+  var D_TAGLIKE = /<\/?(h[1-6]|p|ul|ol|li|br|b|strong|i|em|u|table|thead|tbody|tr|td|th|div|span|a|img|hr|blockquote)\b[^>]*>/i;
+  // Paste and drop never put tag text in the editor: HTML (or text that is HTML source) goes in cleaned, anything else as plain text.
+  function insertCleaned(dt) {
+    var html = dt && dt.getData ? dt.getData('text/html') : '', text = dt && dt.getData ? dt.getData('text/plain') : '';
+    if (!html && D_TAGLIKE.test(text)) html = text;
+    if (html) { var clean = normDesc(parseInert(cleanDesc(html))); if (clean) { document.execCommand('insertHTML', false, clean); return; } }
+    if (text) document.execCommand('insertText', false, text);
+  }
   function editDescription(sku) {
     var it = find(sku); if (!it || !canEditDesc(it)) return;
     var note = it.status === 'listed' ? 'Saving changes the app only. eBay keeps the old description until you tap Update on eBay.' : 'Saving changes the app only. Nothing is sent to eBay.';
-    sheet('<div class="descedit"><h3>eBay description</h3><label for="deschtml">Description (HTML)</label><textarea id="deschtml" spellcheck="false" autocapitalize="off">' + esc(it.description_html || '') + '</textarea>'
-      + '<div class="small">' + note + '</div>'
-      + '<label>eBay description (what buyers will see)</label><div class="desc" id="descpv"></div>'
+    sheet('<div class="descedit"><h3 id="descedlab">eBay description (what buyers will see)</h3>'
+      + '<div class="rich" id="descedit" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="descedlab" spellcheck="true"></div>'
+      + '<div class="small" id="descnote">' + note + '</div>'
       + '<div class="err" id="descerr" style="display:none"></div>'
       + '<div class="btns sticky"><button id="cancel">Cancel</button><button class="main" id="ok">Save</button></div></div>', true);
-    var ta = $('#deschtml'), pv = $('#descpv'), err = $('#descerr'), ok = $('#ok');
-    var paint = function () { pv.innerHTML = descHasContent(ta.value) ? cleanDesc(ta.value) : '<span class="lab">Empty. eBay needs a description.</span>'; };
+    var ed = $('#descedit'), err = $('#descerr'), ok = $('#ok');
+    ed.innerHTML = cleanDesc(it.description_html || '');
+    var startHtml = ed.innerHTML;
+    try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e0) { /* older browsers make <div>; normDesc turns it into <p> */ }
+    ed.addEventListener('paste', function (e) { e.preventDefault(); insertCleaned(e.clipboardData || window.clipboardData); });
+    ed.addEventListener('drop', function (e) {
+      e.preventDefault();
+      if (document.caretRangeFromPoint) { var r = document.caretRangeFromPoint(e.clientX, e.clientY); if (r) { var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); } }
+      insertCleaned(e.dataTransfer);
+    });
     var showErr = function (m) { err.textContent = m; err.style.display = 'block'; };
-    paint(); ta.oninput = paint;
     $('#cancel').onclick = closeSheet;
     ok.onclick = function () {
       err.style.display = 'none';
-      if (!descHasContent(ta.value)) { showErr('The description cannot be empty.'); return; }
+      var out = normDesc(ed);
+      if (!descHasContent(out)) { showErr('The description cannot be empty.'); return; }
+      if (ed.innerHTML === startHtml) { closeSheet(); return; }           // nothing changed: the saved text stays exactly as it was
       ok.disabled = true; ok.textContent = 'Saving...';
-      saveEdit(sku, { description_html: ta.value }).then(function (d) {
+      saveEdit(sku, { description_html: out }).then(function (d) {
         if (!d.success) { ok.disabled = false; ok.textContent = 'Save'; showErr(d.error || 'Could not save.'); return; }
         closeSheet(); load();
       }).catch(function () { ok.disabled = false; ok.textContent = 'Save'; showErr('Could not reach the app. Nothing was changed.'); });

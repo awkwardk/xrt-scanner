@@ -55,6 +55,17 @@ test('saving the description through /edit: both roles, empty refused, unsafe pa
     assert.equal(h[h.length - 1].field, 'description_html'); assert.equal(h[h.length - 1].by, 'Reese');
   });
 
+  await t.test('what the visual editor sends (headings, paragraphs, lists, bold, line breaks, tables) is saved tag for tag', async function () {
+    const fromEditor = "<h3>Overview</h3><p>Two Dell laptops &amp; chargers.<br>Second line&nbsp;here.</p><h3>What's Included</h3><ul><li>Two (2) laptops</li><li><b>Two</b> chargers<ul><li>65W</li></ul></li></ul><table border=\"1\"><tbody><tr><th>Model</th><td colspan=\"2\">E7450</td></tr></tbody></table><p><a href=\"https://www.dell.com\">Dell</a> <img src=\"https://i.example.com/a.jpg\" alt=\"a\"></p>";
+    for (const who of ['kendall', 'reese']) {
+      const r = await srv[who]('POST', '/api/listings2/9301/edit', { fields: { description_html: fromEditor } });
+      assert.equal(r.success, true, JSON.stringify(r));
+      const saved = srv.record(9301).listing.description_html;
+      assert.equal(saved, fromEditor, who + ': saved exactly');
+      for (const tag of ['<h3>', '<p>', '<ul>', '<li>', '<b>', '<br>', '<table border="1">', '<td colspan="2">']) assert.ok(saved.includes(tag), tag);
+    }
+  });
+
   await t.test('an empty description is refused for both roles and nothing changes', async function () {
     const before = srv.record(9301).listing.description_html;
     for (const who of ['kendall', 'reese']) {

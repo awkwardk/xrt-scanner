@@ -58,6 +58,55 @@ async function boxMatchesPreview(browser, page, sku, viaSheet) {
   await expect(page.locator('#veil')).not.toHaveClass(/open/);
 }
 
+// Scroll so the box heading and its Edit button sit fully in view just below the sticky header, and check that they do.
+async function showBoxHeading(page, sku) {
+  const pos = await page.evaluate(function (s) {
+    const head = document.querySelector('#descbox_' + s + ' .deschead');
+    const topBar = document.querySelector('.top').getBoundingClientRect().bottom;
+    window.scrollBy(0, head.getBoundingClientRect().top - topBar - 12);
+    const r = head.getBoundingClientRect(), btn = head.querySelector('button');
+    const b = btn ? btn.getBoundingClientRect() : r;
+    return { topBar: document.querySelector('.top').getBoundingClientRect().bottom, top: Math.min(r.top, b.top), bottom: Math.max(r.bottom, b.bottom), vh: window.innerHeight };
+  }, sku);
+  expect(pos.top).toBeGreaterThanOrEqual(pos.topBar);
+  expect(pos.bottom).toBeLessThanOrEqual(pos.vh);
+}
+// The editor shows formatted text only: no tag text anywhere, real headings and bullets, big readable text.
+async function checkEditor(page) {
+  const ed = page.locator('#descedit');
+  await expect(ed).toBeVisible();
+  await expect(ed).toHaveAttribute('contenteditable', 'true');
+  const v = await ed.evaluate(function (el) {
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+    return { text: el.innerText, h: r.height, vh: window.innerHeight, font: parseFloat(cs.fontSize), family: cs.fontFamily, overflowY: cs.overflowY,
+      headings: el.querySelectorAll('h1,h2,h3,h4,h5,h6').length, items: el.querySelectorAll('li').length, sheet: document.querySelector('#sheet').innerText };
+  });
+  ['<h3', '<p', '<ul', '<li', '</'].forEach(function (tag) { expect(v.text).not.toContain(tag); });
+  expect(v.sheet).not.toMatch(/HTML/);
+  expect(v.headings).toBeGreaterThan(0);
+  expect(v.items).toBeGreaterThan(0);
+  expect(v.h).toBeGreaterThanOrEqual(Math.min(360, v.vh * 0.5));
+  expect(v.font).toBeGreaterThanOrEqual(15);
+  expect(v.family).not.toMatch(/mono|courier|consolas|menlo/i);
+  expect(v.overflowY).toBe('auto');
+  for (const id of ['#cancel', '#ok']) {                                         // Cancel and Save stay on screen
+    const b = await page.locator('#sheet ' + id).boundingBox();
+    expect(b.y + b.height).toBeLessThanOrEqual(v.vh);
+  }
+  return v;
+}
+// Put the caret at the end of the editor's last paragraph (or a given selector) and type.
+async function typeAtEnd(page, sel, text) {
+  await page.locator('#descedit').click();
+  await page.evaluate(function (q) {
+    const ed = document.querySelector('#descedit'), els = ed.querySelectorAll(q), el = els[els.length - 1];
+    const r = document.createRange(); r.selectNodeContents(el); r.collapse(false);
+    const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); ed.focus();
+  }, sel);
+  await page.keyboard.type(text);
+}
+const nb = function (h) { return String(h).replace(/&nbsp;|\u00a0/g, ' '); };
+
 test.describe.configure({ mode: 'serial' });
 
 for (const who of [{ name: 'Kendall', pin: '1111', admin: true }, { name: 'Reese', pin: '2222', admin: false }]) {
@@ -114,65 +163,99 @@ for (const who of [{ name: 'Kendall', pin: '1111', admin: true }, { name: 'Reese
     expect(probe.sizes.every(function (s) { return s === '13px' || s === '16px'; })).toBe(true);
     expect(probe.small).toEqual([]);
 
-    await card(page, 9301).locator('#descbox_9301').scrollIntoViewIfNeeded();
-    await shot(page, (who.admin ? 'kendall' : 'reese') + '-card-with-description');
+    // (a) the card scrolled so the box heading and Edit sit fully below the sticky header
+    await showBoxHeading(page, who.admin ? 9301 : 9302);
+    await shot(page, (who.admin ? 'kendall' : 'reese') + '-a-card-description-heading');
     expect(errors()).toEqual([]);
     await ctx.close();
   });
 }
 
-test('Kendall: Edit opens the HTML with a live preview, Cancel changes nothing, Save updates the box at once', async ({ browser }) => {
+test('Kendall: Edit opens formatted text with no tags, Cancel and an unchanged Save change nothing, an edit keeps the markup', async ({ browser }) => {
   const { ctx, page, errors } = await open(browser, '1111');
   const c = card(page, 9301);
   const before = rec(9301).listing.description_html;
+  const histBefore = (rec(9301).listing.edit_history || []).length;
   await c.locator('button[data-act="editdesc"]').click();
-  const ta = page.locator('#deschtml');
-  await expect(ta).toHaveValue(before);                                          // the HTML source, all of it
+  const v = await checkEditor(page);
+  expect(norm(v.text)).toBe(norm(await c.locator('#desc_9301').textContent()));  // the same words as the card's box
   await expect(page.locator('#sheet')).toContainText(LABEL);
-  await expect(page.locator('#sheet')).toContainText('Nothing is sent to eBay.');
-  expect(norm(await page.locator('#descpv').textContent())).toBe(norm(await c.locator('#desc_9301').textContent()));
-  await shot(page, 'kendall-edit-sheet');
+  await expect(page.locator('#sheet')).toContainText('Saving changes the app only. Nothing is sent to eBay.');
+  await expect(page.locator('#deschtml')).toHaveCount(0);                        // no tag textarea any more
+  // (b) the Edit sheet with formatted text
+  await shot(page, 'kendall-b-edit-sheet');
 
   // Cancel: nothing saved
-  await ta.fill('<p>Not saved</p>');
+  await typeAtEnd(page, 'p', ' Not saved');
   await page.locator('#cancel').click();
   expect(rec(9301).listing.description_html).toBe(before);
   await expect(c.locator('#desc_9301')).not.toContainText('Not saved');
 
-  // live preview follows the text; Save writes it and the box shows it with no reload
+  // Save with no change keeps the saved text exactly (no save, no history line)
   await c.locator('button[data-act="editdesc"]').click();
-  const typed = '<h3>Overview</h3><p>Three tested Dell Latitude E7450 laptops, edited by Kendall.</p><ul><li>Three (3) laptops</li></ul>';
-  await page.locator('#deschtml').fill(typed);
-  await expect(page.locator('#descpv')).toContainText('edited by Kendall');
-  await expect(page.locator('#descpv h3')).toHaveText('Overview');
   await page.locator('#ok').click();
   await expect(page.locator('#veil')).not.toHaveClass(/open/);
-  await expect(c.locator('#desc_9301')).toContainText('Three tested Dell Latitude E7450 laptops, edited by Kendall.');
-  expect(rec(9301).listing.description_html).toBe(typed);
+  expect(rec(9301).listing.description_html).toBe(before);
+  expect((rec(9301).listing.edit_history || []).length).toBe(histBefore);
+
+  // type at the end of the last paragraph and add a new paragraph with Enter: every other tag is kept as it was
+  await c.locator('button[data-act="editdesc"]').click();
+  await typeAtEnd(page, 'p', ' Edited by Kendall.');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('A new paragraph from Kendall.');
+  await expect(page.locator('#descedit')).toContainText('A new paragraph from Kendall.');
+  expect((await page.locator('#descedit').innerText())).not.toContain('<');
+  await page.locator('#ok').click();
+  await expect(page.locator('#veil')).not.toHaveClass(/open/);
+  await expect(c.locator('#desc_9301')).toContainText('A new paragraph from Kendall.');
+  const saved = rec(9301).listing.description_html;
+  const lastP = before.lastIndexOf('<p>');
+  expect(saved.slice(0, lastP)).toBe(before.slice(0, lastP));                  // headings, paragraphs and lists untouched
+  expect(nb(saved.slice(lastP))).toBe(nb(before.slice(lastP).replace(/<\/p>$/, ' Edited by Kendall.</p>')) + '<p>A new paragraph from Kendall.</p>');
+  expect(saved).toMatch(/<h3>Overview<\/h3><p>/);
+  expect(saved).toMatch(/<ul><li>[^<]+<\/li><li>/);
+  expect(saved).not.toMatch(/<div|<span|style=/);
   const h = rec(9301).listing.edit_history;
   expect(h[h.length - 1]).toMatchObject({ field: 'description_html', by: 'Kendall' });
-  // the preview of what eBay gets now carries the edit too
+  // (c) the card after the save
+  await showBoxHeading(page, 9301);
+  await shot(page, 'kendall-c-card-after-save');
   await boxMatchesPreview(browser, page, 9301, true);
+
+  // pasted HTML source goes in as formatted text with the unsafe parts gone, never as tag text
+  await c.locator('button[data-act="editdesc"]').click();
+  await typeAtEnd(page, 'p', '');
+  await page.evaluate(function () {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', '<h3>Pasted heading</h3><p onclick="x()">Pasted paragraph.</p><script>window.__bad = 1</script><ul><li>Pasted bullet</li></ul>');
+    document.querySelector('#descedit').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator('#descedit h3', { hasText: 'Pasted heading' })).toHaveCount(1);
+  await expect(page.locator('#descedit li', { hasText: 'Pasted bullet' })).toHaveCount(1);
+  expect(await page.locator('#descedit').innerText()).not.toMatch(/<\/?(h3|p|ul|li|script)/);
+  await page.locator('#ok').click();
+  await expect(page.locator('#veil')).not.toHaveClass(/open/);
+  const pasted = rec(9301).listing.description_html;
+  expect(pasted).toContain('<h3>Pasted heading</h3>');
+  expect(pasted).toContain('<li>Pasted bullet</li>');
+  expect(pasted).toContain('Pasted paragraph.');
+  expect(pasted).not.toMatch(/script|onclick/i);
+  expect(await page.evaluate(function () { return window.__bad; })).toBeUndefined();
 
   // empty is refused in the sheet; nothing is saved
   await c.locator('button[data-act="editdesc"]').click();
-  await page.locator('#deschtml').fill('   ');
+  await page.locator('#descedit').click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Delete');
   await page.locator('#ok').click();
   await expect(page.locator('#descerr')).toHaveText('The description cannot be empty.');
-  expect(rec(9301).listing.description_html).toBe(typed);
-
-  // script and on...= are stripped on save; the rest stays
-  await page.locator('#deschtml').fill('<p onclick="x()">Clean text.</p><script>window.__bad = 1</script>');
-  await expect(page.locator('#descpv')).toContainText('Clean text.');
-  await page.locator('#ok').click();
-  await expect(c.locator('#desc_9301')).toHaveText('Clean text.');
-  expect(rec(9301).listing.description_html).toBe('<p>Clean text.</p>');
-  expect(await page.evaluate(function () { return window.__bad; })).toBeUndefined();
+  expect(rec(9301).listing.description_html).toBe(pasted);
+  await page.locator('#cancel').click();
 
   // a server error shows inside the sheet and the sheet stays open
   await page.route('**/api/listings2/9301/edit', function (route) { route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'SKU 9301 is protected and is never changed from this page.' }) }); });
   await c.locator('button[data-act="editdesc"]').click();
-  await page.locator('#deschtml').fill('<p>Will be refused</p>');
+  await typeAtEnd(page, 'p', ' Will be refused');
   await page.locator('#ok').click();
   await expect(page.locator('#descerr')).toHaveText('SKU 9301 is protected and is never changed from this page.');
   await expect(page.locator('#ok')).toHaveText('Save');
@@ -188,23 +271,26 @@ test('Kendall: Edit opens the HTML with a live preview, Cancel changes nothing, 
   await ctx.close();
 });
 
-test('Reese: Edit saves a change and reopens a card sent for approval; no Edit on a listed item', async ({ browser }) => {
+test('Reese: Edit shows formatted text, saves a change and reopens a card sent for approval; no Edit on a listed item', async ({ browser }) => {
   const { ctx, page, errors } = await open(browser, '2222');
   const c = card(page, 9302);
   await expect(c).toHaveAttribute('data-status', 'ready_for_kendall');
+  const before = rec(9302).listing.description_html;
   await c.locator('button[data-act="editdesc"]').click();
-  await expect(page.locator('#deschtml')).toHaveValue(rec(9302).listing.description_html);
-  await shot(page, 'reese-edit-sheet');
-  const typed = rec(9302).listing.description_html + '<p>Checked again by Reese.</p>';
-  await page.locator('#deschtml').fill(typed);
-  await expect(page.locator('#descpv')).toContainText('Checked again by Reese.');
+  await checkEditor(page);
+  await shot(page, 'reese-b-edit-sheet');
+  await typeAtEnd(page, 'li', ' (checked by Reese)');
   await page.locator('#ok').click();
   await expect(page.locator('#veil')).not.toHaveClass(/open/);
-  await expect(c.locator('#desc_9302')).toContainText('Checked again by Reese.');
-  expect(rec(9302).listing.description_html).toBe(typed);
+  await expect(c.locator('#desc_9302')).toContainText('(checked by Reese)');
+  const saved = rec(9302).listing.description_html;
+  const lastLi = before.lastIndexOf('</li>');
+  expect(nb(saved)).toBe(nb(before.slice(0, lastLi) + ' (checked by Reese)' + before.slice(lastLi)));
   const h = rec(9302).listing.edit_history;
   expect(h[h.length - 1]).toMatchObject({ field: 'description_html', by: 'Reese' });
   await expect(c).not.toHaveAttribute('data-status', 'ready_for_kendall');       // reopened
+  await showBoxHeading(page, 9302);
+  await shot(page, 'reese-c-card-after-save');
   // listed and protected: readable, never editable
   await expect(card(page, 9303).locator('#descbox_9303 .desc')).toBeVisible();
   await expect(card(page, 9303).locator('button[data-act="editdesc"]')).toHaveCount(0);
