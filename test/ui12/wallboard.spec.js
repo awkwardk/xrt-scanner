@@ -157,7 +157,8 @@ test('admin opens it too, and the throughput board links to it', async ({ browse
 
 test('logged out: the login page, never the board; the JSON says 401', async ({ browser }) => {
   const s = await open(browser, null, PHONE);
-  await expect(s.page.locator('body')).toContainText('XRT login');
+  await expect(s.page).toHaveTitle('XRT login');
+  await expect(s.page.locator('body')).toContainText('Enter the PIN');
   await expect(s.page.locator('#m-processed')).toHaveCount(0);
   expect((await s.ctx.request.get('/api/wallboard')).status()).toBe(401);
   await s.ctx.close();
