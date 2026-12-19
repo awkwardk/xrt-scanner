@@ -1430,6 +1430,25 @@ function stripAccessoryLines(html, prior) {
   return h;
 }
 
+// A typed description is saved as typed, except that <script>, <iframe>, <object> and <embed> tags and on...= event
+// attributes are taken out. Normal description markup (<h3>, <p>, <ul>, <li>, <b>, <br> ...) is left exactly as it is.
+function cleanDescriptionHtml(html) {
+  var h = String(html == null ? '' : html), prev;
+  do {
+    prev = h;
+    h = h.replace(/<(script|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+      .replace(/<\/?(script|iframe|object|embed)\b[^>]*>/gi, '')
+      .replace(/(<[a-z][^>]*?)\s+on[a-z0-9_:-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '$1');
+  } while (h !== prev);
+  return h;
+}
+// Empty means nothing a buyer would see: no words once the tags are gone, and no picture.
+function descriptionHasContent(html) {
+  var h = String(html == null ? '' : html);
+  if (/<img\b/i.test(h)) return true;
+  return h.replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').trim() !== '';
+}
+
 var STAFF_FIELDS = ['title', 'condition_box', 'condition_id', 'test_level', 'test_reason', 'description_html', 'lot_size', 'quantity', 'scale_weight', 'box', 'photo_order', 'photo_delete', 'included', 'not_included', 'specifics', 'accessories'];
 var ADMIN_ONLY_FIELDS = ['price', 'accept_pct', 'actual_package', 'clear_box', 'clear_actual_package'];
 
@@ -1476,7 +1495,9 @@ function applyEdit(record, field, value, role, ctx) {
       from = listing.condition_box; listing.condition_box = String(value == null ? '' : value).trim(); logEdit(record, 'condition_box', from, listing.condition_box, role); break;
     }
     case 'description_html': {
-      from = listing.description_html; listing.description_html = String(value == null ? '' : value); logEdit(record, 'description_html', from, '(updated)', role); break;
+      var dh = cleanDescriptionHtml(value);
+      if (!descriptionHasContent(dh)) return { ok: false, status: 400, error: 'The description cannot be empty.' };
+      from = listing.description_html; listing.description_html = dh; logEdit(record, 'description_html', from, '(updated)', role); break;
     }
     case 'condition_id': {
       var cid = cond.kendallConditionId(value);
@@ -2417,7 +2438,7 @@ module.exports = {
   lintDescription: lintDescription, includedLists: includedLists, specificsReport: specificsReport, specificsForPayload: specificsForPayload,
   attentionReasons: attentionReasons, effectiveStatus: effectiveStatus, reviewRecord: reviewRecord,
   buildPayload: buildPayload, payloadToAddItemXml: payloadToAddItemXml, revisePriceXml: revisePriceXml, withOfferLeftOff: withOfferLeftOff,
-  applyEdit: applyEdit, applyAction: applyAction, addPhotoFiles: addPhotoFiles, blockingReasons: blockingReasons, proposeChange: proposeChange, canList: canList, publish: publish, validateScheduleTime: validateScheduleTime,
+  applyEdit: applyEdit, cleanDescriptionHtml: cleanDescriptionHtml, descriptionHasContent: descriptionHasContent, applyAction: applyAction, addPhotoFiles: addPhotoFiles, blockingReasons: blockingReasons, proposeChange: proposeChange, canList: canList, publish: publish, validateScheduleTime: validateScheduleTime,
   readRecord: readRecord, writeRecord: writeRecord, readAll: readAll, readL2Settings: readL2Settings, writeL2Settings: writeL2Settings, writeFileAtomic: writeFileAtomic,
   autoCheckDraft: autoCheckDraft, setCategory: setCategory, readErrors: readErrors, archivePhotoFile: archivePhotoFile, handleRequest: handleRequest, weightText: weightText, lbOz: lbOz, money: money, esc: esc, handBoxTooBig: handBoxTooBig, titleLotCount: titleLotCount, lotSizeOf: lotSizeOf
 };

@@ -36,6 +36,19 @@ jobs:
         run: npx playwright test --config=playwright.listings2.config.js --trace off
         env:
           CI: true
+      - name: Listings2 description box server checks
+        run: node --test test/listings2-description-box.test.js
+      - name: Listings2 description box phone checks (390 px)
+        run: npx playwright test --config=playwright.description-box.config.js --trace off
+        env:
+          CI: true
+      - name: Upload description box screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: description-box-screenshots
+          if-no-files-found: ignore
+          path: test-results/desc-box-shots
       - name: Listings2 round 4 phone checks (390 px)
         run: npx playwright test --config=playwright.listings2-round4.config.js --trace off
         env:

@@ -79,6 +79,15 @@ var CSS = [
   '.desc{font-size:13px;overflow-wrap:anywhere}',
   '.desc h3{font-size:13px;margin:8px 0 2px}',
   '.desc ul{margin-left:18px}',
+  '.descbox{padding:6px 12px 10px;border-top:1px solid #eceef1}',
+  '.descbox .deschead{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+  '.descbox .desc{margin-top:4px;line-height:1.35}',
+  '.descbox .desc *{font-size:inherit;max-width:100%}',
+  '.descbox .desc p{margin:0 0 6px}',
+  '.descbox .desc table{display:block;overflow-x:auto}',
+  '.descedit textarea{min-height:200px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}',
+  '.descedit .desc{border:1px solid #d9dce1;border-radius:8px;padding:8px;margin-top:4px}',
+  '.descedit .desc *{font-size:inherit;max-width:100%}',
   '.photos{display:none;padding:8px 12px;gap:6px;overflow-x:auto;border-top:1px solid #eceef1}',
   '.photos.open{display:flex}',
   '.thumb{flex:0 0 auto;width:96px}',
@@ -355,6 +364,57 @@ var CLIENT = String(function () {
     return h;
   }
 
+  // The full eBay description, on every card, for both roles. The same description_html that Preview what eBay gets shows
+  // (the payload sends it as is). Never cut short. Only script/iframe/object/embed tags and on...= attributes are left out
+  // of what the page draws; the server takes those out on save as well.
+  function cleanDesc(html) {
+    var h = String(html == null ? '' : html), prev;
+    do {
+      prev = h;
+      h = h.replace(/<(script|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .replace(/<\/?(script|iframe|object|embed)\b[^>]*>/gi, '')
+        .replace(/(<[a-z][^>]*?)\s+on[a-z0-9_:-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '$1');
+    } while (h !== prev);
+    return h;
+  }
+  function descHasContent(html) {
+    var h = String(html == null ? '' : html);
+    if (/<img\b/i.test(h)) return true;
+    return h.replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').trim() !== '';
+  }
+  // Same rule as the card's other edit buttons, and never on a protected card.
+  function canEditDesc(it) { return (it.status !== 'listed' || ROLE === 'admin') && !it.protected; }
+  function descBoxHtml(it) {
+    var d = it.description_html || '';
+    return '<div class="descbox" id="descbox_' + it.sku + '"><div class="deschead"><div class="lab" id="desclab_' + it.sku + '">eBay description (what buyers will see)</div>'
+      + (canEditDesc(it) ? '<button class="edit" data-act="editdesc" data-sku="' + it.sku + '">Edit</button>' : '') + '</div>'
+      + (d ? '<div class="desc" id="desc_' + it.sku + '">' + cleanDesc(d) + '</div>' : '<div class="lab" id="desc_' + it.sku + '">No description saved yet.</div>')
+      + '</div>';
+  }
+  function editDescription(sku) {
+    var it = find(sku); if (!it || !canEditDesc(it)) return;
+    var note = it.status === 'listed' ? 'Saving changes the app only. eBay keeps the old description until you tap Update on eBay.' : 'Saving changes the app only. Nothing is sent to eBay.';
+    sheet('<div class="descedit"><h3>eBay description</h3><label for="deschtml">Description (HTML)</label><textarea id="deschtml" spellcheck="false" autocapitalize="off">' + esc(it.description_html || '') + '</textarea>'
+      + '<div class="small">' + note + '</div>'
+      + '<label>eBay description (what buyers will see)</label><div class="desc" id="descpv"></div>'
+      + '<div class="err" id="descerr" style="display:none"></div>'
+      + '<div class="btns sticky"><button id="cancel">Cancel</button><button class="main" id="ok">Save</button></div></div>', true);
+    var ta = $('#deschtml'), pv = $('#descpv'), err = $('#descerr'), ok = $('#ok');
+    var paint = function () { pv.innerHTML = descHasContent(ta.value) ? cleanDesc(ta.value) : '<span class="lab">Empty. eBay needs a description.</span>'; };
+    var showErr = function (m) { err.textContent = m; err.style.display = 'block'; };
+    paint(); ta.oninput = paint;
+    $('#cancel').onclick = closeSheet;
+    ok.onclick = function () {
+      err.style.display = 'none';
+      if (!descHasContent(ta.value)) { showErr('The description cannot be empty.'); return; }
+      ok.disabled = true; ok.textContent = 'Saving...';
+      saveEdit(sku, { description_html: ta.value }).then(function (d) {
+        if (!d.success) { ok.disabled = false; ok.textContent = 'Save'; showErr(d.error || 'Could not save.'); return; }
+        closeSheet(); load();
+      }).catch(function () { ok.disabled = false; ok.textContent = 'Save'; showErr('Could not reach the app. Nothing was changed.'); });
+    };
+  }
+
   function thumbsHtml(it) {
     var n = (it.photos || []).length;
     var tile = it.status === 'listed' ? '' : '<label class="addtile">+<span>Add photo</span><input type="file" accept="image/*" multiple hidden data-addphoto="' + it.sku + '"></label>';
@@ -398,6 +458,7 @@ var CLIENT = String(function () {
       + '<div class="sec"><div class="row"><div class="grow"><div class="lab">WHAT\'S OFFERED</div><div>Condition: ' + cond + '</div><div class="small">' + esc(it.condition.text) + '</div>'
       + '<div class="small">Included: ' + inc + '</div><div class="small">Not included: ' + notInc + '</div>'
       + '<div class="small">Lot size: ' + it.lot.lot_size + (it.lot.quantity > 1 ? ', quantity ' + it.lot.quantity : '') + '</div></div><div>' + E('offered') + '</div></div></div>'
+      + descBoxHtml(it)
       + statusHtml(it) + liveFlagHtml(it) + sendErrorHtml(it) + reasonsHtml(it) + buttonsHtml(it)
       + '<div class="details' + (state.open[it.sku] ? ' open' : '') + '">' + detailsHtml(it) + '</div>'
       + '</div>';
@@ -871,6 +932,7 @@ var CLIENT = String(function () {
     else if (act === 'compare') compareWithEbay(sku, t);
     else if (act === 'more') { state.open[sku + ':more'] = true; render(); }
     else if (act === 'preview') preview(sku);
+    else if (act === 'editdesc') editDescription(sku);
     else if (act === 'lot') { var itl = find(sku), nl = t.dataset.n; liveConfirm(itl, 'Lot size ' + itl.lot.lot_size + ' -> ' + nl + ' in the app.', 'Change the app', function () { api('POST', '/api/listings2/' + sku + '/edit', { fields: { lot_size: nl } }).then(function (d) { if (!d.success) alert(d.error); load(); }); }); }
     else if (act === 'add_closing') { var itc = find(sku); liveConfirm(itc, 'The standard closing line is added to the description in the app.', 'Change the app', function () { api('POST', '/api/listings2/' + sku + '/action', { action: 'add_closing_line', confirmed: true }).then(function (d) { if (!d.success) alert(d.error); load(); }); }); }
     else if (act === 'specifics') { t.textContent = 'Checking...'; api('POST', '/api/listings2/' + sku + '/specifics', {}).then(function (d) { if (!d.success) alert(d.error); load(); }); }
