@@ -94,9 +94,13 @@ test('Kendall: card content, sizes, colors, no Copy, no duplicate buttons, no si
   });
   expect(blue).toEqual([]);
 
-  // a collapsed card is about one phone screen tall
+  // a collapsed card is about one phone screen tall, not counting the full eBay description box.
+  // Changed on purpose (Dec 19): the card now shows the whole description, never cut short, so its height
+  // follows the description's length. The rest of the card keeps the old limit.
   const box = await card(page, 3183).boundingBox();
-  expect(box.height).toBeLessThanOrEqual(844 * 1.5);
+  const descBox = await card(page, 3183).locator('#descbox_3183').boundingBox();
+  expect(descBox.height).toBeGreaterThan(0);
+  expect(box.height - descBox.height).toBeLessThanOrEqual(844 * 1.5);
   await page.screenshot({ path: 'test-results/listings2/card-3183-390.png', fullPage: false });
   await ctx.close();
 });
