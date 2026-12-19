@@ -10,6 +10,7 @@ const profit = require('./xrt-profit');
 const intel = require('./xrt-intel');
 const throughput = require('./xrt-throughput');
 const wallboard = require('./xrt-wallboard');
+const listingCounts = require('./xrt-listing-counts');
 const conditionPolicy = require('./xrt-condition');
 const testLevelPolicy = require('./xrt-test-level');
 const pricing = require('./xrt-pricing');
@@ -4655,6 +4656,25 @@ function handleSellerOps(req, res){
         sendJSON(res, 200, Object.assign({ success: true, readOnly: true, cached: false }, body));
       });
     });
+    return true;
+  }
+  if(pathOnly === '/api/ops/listing-counts'){
+    // Read-only XRT listing counts for the finance app's "XRT listings this week" thermometer. Same token as
+    // /api/ops/revenue-mtd (XRT_REVENUE_TOKEN, or the Buddy backup token). The numbers are the throughput board's
+    // build() over local files, the same call the wallboard uses: no eBay call, nothing written, no SKUs, titles, money or names.
+    var lcHeader = req.headers.authorization || req.headers['x-backup-token'];
+    var lcAuth = access.revenueTokenOk(lcHeader, process.env);
+    if(!lcAuth.ok && access.backupTokenOk(lcHeader, process.env).ok) lcAuth = { ok: true };
+    if(!lcAuth.ok){ sendJSON(res, lcAuth.status, { error: lcAuth.error }); return true; }
+    if(req.method !== 'GET'){
+      sendJSON(res, 405, { readOnly: true, wrote: false, error: 'This report only reads.' });
+      return true;
+    }
+    var lcBody;
+    try { lcBody = listingCounts.payloadFrom(throughput.build({ dataDir: DATA_DIR, isProtected: l2Protected })); }
+    catch(e){ console.log('[LISTING-COUNTS] failed: ' + e.message); lcBody = { success: false, readOnly: true, error: 'Could not build the numbers.' }; }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(lcBody));
     return true;
   }
   if(pathOnly === '/api/reese-hours'){
