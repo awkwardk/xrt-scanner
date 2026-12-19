@@ -57,7 +57,7 @@ function planSuggestion(planner, hours) {
   } else {
     lines.push('No hours have been entered lately, so there is no items-per-hour yet and no estimate of how many to process. Use the daily target: list ' + planner.dailyTarget + ' today.');
   }
-  lines.push(list70 > 0 ? 'List about ' + list70 + ' to stay on pace for 70 this week (' + planner.daysLeft + (planner.daysLeft === 1 ? ' day' : ' days') + ' left, today included).' : 'This week is already at 70 listed. The daily target is ' + planner.dailyTarget + '.');
+  lines.push(list70 > 0 ? 'List about ' + list70 + ' to stay on pace for 100 this week (' + planner.daysLeft + (planner.daysLeft === 1 ? ' day' : ' days') + ' left, today included).' : 'This week is already at 100 listed. The daily target is ' + planner.dailyTarget + '.');
   return { hours: h, process: process, list70: list70, lines: lines };
 }
 
@@ -152,7 +152,7 @@ function clientMain() {
     function show() {
       body.textContent = ''; var r = find(inp.value);
       if (!r) { body.appendChild(el('p', 'empty', 'Pick a day from ' + inp.min + ' to ' + inp.max + '.')); return; }
-      var pd = Math.round((r.processed - r.avg7Processed) * 10) / 10, ld = r.listed - r.listTarget;
+      var pd = Math.round((r.processed - r.avg7Processed) * 10) / 10, ld = Math.round((r.listed - r.listTarget) * 10) / 10;
       body.appendChild(table(['', r.dayName + ' ' + r.date], [
         ['Processed (everyone)', r.processed], ['Listed', r.listed], ['Sold (units)', r.soldUnits], ['Sold (lines)', r.soldLines], ['Hours', r.hours], ['Items per hour', r.perHour],
         ['Still waiting from that day', r.stillWaiting],

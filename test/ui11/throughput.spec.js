@@ -32,7 +32,7 @@ test('admin: every section shows its numbers on a phone, no console errors, no s
   await expect(rowsOf(page, 'Daily, last 14 days')).toHaveCount(15);          // header + 14 days
   await expect(rowsOf(page, 'Weekly, last 8 weeks')).toHaveCount(9);        // header + 8 weeks
   await expect(page.locator('#view')).toContainText('Listed this week vs quota');
-  await expect(page.locator('#view')).toContainText('Weekly target (10 a day)'); await expect(page.locator('#view')).not.toContainText('Backlog quota');
+  await expect(page.locator('#view')).toContainText('Weekly target (14.3 a day)'); await expect(page.locator('#view')).not.toContainText('Backlog quota');
   await expect(page.locator('#view')).toContainText('Funnel now');
   await expect(rowsOf(page, 'Funnel now')).toHaveCount(9);          // header + 8 stages (one is the scheduled sub-count)
   await expect(page.locator('#view')).toContainText('Stuck: processed, not listed (6)');
@@ -237,7 +237,7 @@ test('no hours entered yet: the planner says so and uses the daily target instea
     const s = await openWith(browser); await s.page.goto('/throughput');
     await expect(s.page.locator('#sec-planner')).toContainText('No hours entered in the last 14 days');
     await s.page.locator('#plannedHours').fill('5');
-    await expect(s.page.locator('#planOut')).toContainText('no items-per-hour yet and no estimate'); await expect(s.page.locator('#planOut')).toContainText('list 10 today');
+    await expect(s.page.locator('#planOut')).toContainText('no items-per-hour yet and no estimate'); await expect(s.page.locator('#planOut')).toContainText('list 14.3 today');
     await expect(s.page.locator('#planOut')).not.toContainText('Process about');
     expect(s.errors).toEqual([]); await s.ctx.close();
   } finally { fs.writeFileSync(hoursFile, saved); }
@@ -250,7 +250,7 @@ test('daily report: yesterday by default, a day picker, the numbers, the 7-day c
   const body = s.page.locator('#reportBody'); const cellOf = function (label) { return body.locator('tr', { hasText: label }).locator('td').nth(1); };
   await expect(cellOf('Processed (everyone)')).toHaveText('2'); await expect(cellOf('Listed')).toHaveText('1'); await expect(cellOf('Sold (units)')).toHaveText('4'); await expect(cellOf('Sold (lines)')).toHaveText('3');
   await expect(cellOf('Hours')).toHaveText('6'); await expect(cellOf('Items per hour')).toHaveText('0.33'); await expect(cellOf('Still waiting from that day')).toHaveText('1');
-  await expect(body).toContainText('Listed vs target (10 a day)'); await expect(cellOf('Listed vs target')).toHaveText('-9');
+  await expect(body).toContainText('Listed vs target (14.3 a day)'); await expect(cellOf('Listed vs target')).toHaveText('-13.3');
   const rep = j.reports.filter(function (r) { return r.date === off(-1); })[0];
   await expect(cellOf('Processed vs 7-day average')).toHaveText((rep.processed - rep.avg7Processed > 0 ? '+' : '') + (Math.round((rep.processed - rep.avg7Processed) * 10) / 10));
   await expect(s.page.locator('#reportText')).toHaveText(rep.text);
@@ -269,7 +269,7 @@ test('charts: 14 days and 8 weeks as inline SVG, values on tap, the 10-a-day lin
   const s = await openWith(browser); const j = await api(s.ctx); await s.page.goto('/throughput');
   const charts = s.page.locator('#sec-charts');
   await expect(charts.locator('svg')).toHaveCount(3); await expect(charts.locator('svg').first().locator('rect.bar')).toHaveCount(14);
-  await expect(charts.locator('svg').nth(1).locator('line.target')).toHaveCount(1); await expect(charts.locator('svg').nth(1)).toContainText('target 10');
+  await expect(charts.locator('svg').nth(1).locator('line.target')).toHaveCount(1); await expect(charts.locator('svg').nth(1)).toContainText('target 14.3');
   const vals = await charts.locator('svg').nth(1).locator('rect.bar').evaluateAll(function (els) { return els.map(function (e) { return +e.getAttribute('data-v'); }); });
   expect(vals).toEqual(j.daily.map(function (r) { return r.listed; }));
   // the same numbers are in the text table
@@ -301,8 +301,8 @@ test('pace to target, age buckets, median days to list and backlog change show t
   await expect(q).toContainText('Pace to target'); await expect(q.locator('tr', { hasText: 'Days left (today included)' }).locator('td').nth(1)).toHaveText(String(p.daysLeft));
   await expect(q.locator('tr', { hasText: 'Pace a day so far' }).locator('td').nth(1)).toHaveText(p.pace == null ? 'no full day yet' : String(p.pace));
   await expect(q.locator('tr', { hasText: 'Projected by Sunday' }).locator('td').nth(1)).toHaveText(String(Math.round(p.projectedEnd)));
-  await expect(q.locator('tr', { hasText: 'For 70' }).locator('.badge')).toHaveText(p.steady.status); await expect(q.locator('tr', { hasText: 'For 100' })).toHaveCount(0);
-  await expect(q.locator('tr', { hasText: 'For 70' }).locator('td').nth(2)).toHaveText(String(p.steady.perDayNeeded));
+  await expect(q.locator('tr', { hasText: 'For 100' }).locator('.badge')).toHaveText(p.steady.status); await expect(q.locator('tr', { hasText: 'For 70' })).toHaveCount(0);
+  await expect(q.locator('tr', { hasText: 'For 100' }).locator('td').nth(2)).toHaveText(String(p.steady.perDayNeeded));
   const st = s.page.locator('#sec-stuck'); await expect(st.locator('tr', { hasText: '15+ days' })).toBeVisible();
   const buckets = await st.locator('table').first().evaluate(function (t) { return Array.from(t.querySelectorAll('tr')).slice(1).map(function (r) { return +r.children[1].textContent; }); });
   expect(buckets).toEqual(j.ageBuckets.map(function (b) { return b.count; })); expect(buckets.reduce(function (a, b) { return a + b; }, 0)).toBe(j.stuck.count);

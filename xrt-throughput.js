@@ -15,9 +15,10 @@ var profit = require('./xrt-profit');
 var listings2 = require('./xrt-listings2');
 var packageRevise = require('./xrt-package-revise');
 
-// Constants only, no settings. The one weekly target is 70: 10 a day for a 7 day week (profit.LIST_TARGET).
-var DAILY_TARGET = profit.LIST_TARGET;
-var WEEK_QUOTA_STEADY = DAILY_TARGET * 7;
+// Constants only, no settings. The one weekly target is 100 (15 a day Monday to Friday plus 10 scheduled each on Saturday and Sunday is 95, rounded to 100).
+// The daily target is the weekly target spread over 7 days, rounded to a tenth: 14.3 a day.
+var WEEK_QUOTA_STEADY = 100;
+var DAILY_TARGET = Math.round(WEEK_QUOTA_STEADY / 7 * 10) / 10;
 var DAYS_SHOWN = 14;
 var WEEKS_SHOWN = 8;
 var STUCK_CAP = 200;                  // rows sent per stuck list; the true count is always sent too
@@ -109,7 +110,7 @@ function reportText(r, ctx) {
   var pd = r.processed - r.avg7Processed;
   lines.push('Processed (everyone): ' + r.processed + ' (7-day average ' + r.avg7Processed + ', ' + (pd > 0 ? d(pd) + ' above' : (pd < 0 ? d(-pd) + ' below' : 'same as')) + ' the average)');
   var short = r.listTarget - r.listed;
-  lines.push('Listed: ' + r.listed + ' (target ' + r.listTarget + ' a day, ' + (short > 0 ? short + ' short' : (short < 0 ? (-short) + ' over' : 'on target')) + '; 7-day average ' + r.avg7Listed + ')');
+  lines.push('Listed: ' + r.listed + ' (target ' + r.listTarget + ' a day, ' + (short > 0 ? d(short) + ' short' : (short < 0 ? d(-short) + ' over' : 'on target')) + '; 7-day average ' + r.avg7Listed + ')');
   lines.push(ctx.soldComplete ? 'Sold: ' + r.soldUnits + ' ' + (r.soldUnits === 1 ? 'unit' : 'units') + ' on ' + r.soldLines + ' order ' + (r.soldLines === 1 ? 'line' : 'lines') : 'Sold: sold history not complete');
   lines.push(r.hours == null ? 'Hours: not entered' : 'Hours: ' + r.hours + (r.perHour == null ? ' (no items-per-hour with 0 hours)' : ', ' + r.perHour + ' items per hour'));
   lines.push('Still waiting from that day: ' + r.stillWaiting);
@@ -245,7 +246,7 @@ function compute(opts) {
       soldUnits: sold(sumDays(list, 'soldUnits')), soldLines: sold(sumDays(list, 'soldLines')) };
   });
 
-  // quota: listed this week (Monday to today) against the weekly target of 70
+  // quota: listed this week (Monday to today) against the weekly target of 100
   var weekSoFar = []; for (var k2 = 0; k2 <= ymdDiff(thisMonday, today); k2++) weekSoFar.push(ymdAdd(thisMonday, k2));
   var listedThisWeek = sumDays(weekSoFar, 'listed');
   var quota = {
