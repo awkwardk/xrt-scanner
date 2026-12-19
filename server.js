@@ -9,6 +9,7 @@ const ops = require('./xrt-seller-ops');
 const profit = require('./xrt-profit');
 const intel = require('./xrt-intel');
 const throughput = require('./xrt-throughput');
+const wallboard = require('./xrt-wallboard');
 const conditionPolicy = require('./xrt-condition');
 const testLevelPolicy = require('./xrt-test-level');
 const pricing = require('./xrt-pricing');
@@ -4811,6 +4812,22 @@ function handleSellerOps(req, res){
     }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(summary));
+    return true;
+  }
+  if(req.method === 'GET' && (pathOnly === '/wallboard' || pathOnly === '/api/wallboard')){
+    // Team Wallboard: any signed-in session (staff or admin), not public, not admin-only (xrt-access). Read only: the throughput board's
+    // build() over local files, cut down to a small payload with no money and no names. No eBay call, nothing written.
+    var wbPayload = null;
+    try { wbPayload = wallboard.build({ dataDir: DATA_DIR, isProtected: l2Protected }); }
+    catch(e){ console.log('[WALLBOARD] failed: ' + e.message); }
+    if(pathOnly === '/api/wallboard'){
+      if(!wbPayload){ sendJSON(res, 500, { error: 'Could not build the numbers.' }); return true; }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(wbPayload));
+      return true;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(wallboard.pageHtml(wbPayload));
     return true;
   }
   if(req.method === 'GET' && pathOnly === '/throughput'){

@@ -8,7 +8,7 @@ var ops = require('./xrt-seller-ops');
 
 var ACCOUNT = 'xtremeco-recytech';
 var WAGE = 25;
-var LIST_TARGET = 10;
+var LIST_TARGET = 15;
 var SUPPLIES_DEFAULT = 1.5;
 var WHO_NOTE = 'The scanner does not save who processed or listed an item. These counts are everyone, not Reese alone. The smallest fix is to save the signed-in name (Reese or Kendall) on the item when it is processed and when it is published. Older items would stay untagged.';
 

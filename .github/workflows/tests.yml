@@ -31,7 +31,7 @@ jobs:
           XRT_ADMIN_PIN: "1111"
           XRT_STAFF_PIN: "2222"
       - name: Listings2 logic and end-to-end tests
-        run: node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js test/listings2-round4.test.js test/listings2-round4-e2e.test.js test/listings2-round4c.test.js test/listings2-round5.test.js test/listings2-round5-e2e.test.js test/listings2-round5b-e2e.test.js test/pricing-engine.test.js test/pricing-engine-e2e.test.js test/intel.test.js test/workflow-fixes.test.js test/dec14-fixes.test.js test/promoted-report.test.js test/dec15-fixes.test.js test/test-level.test.js test/photo-base-ignore.test.js test/listings2-schedule.test.js test/throughput.test.js test/power-cord-box.test.js
+        run: node --test test/listings2.test.js test/listings2-e2e.test.js test/weight-paths.test.js test/listings2-round4.test.js test/listings2-round4-e2e.test.js test/listings2-round4c.test.js test/listings2-round5.test.js test/listings2-round5-e2e.test.js test/listings2-round5b-e2e.test.js test/pricing-engine.test.js test/pricing-engine-e2e.test.js test/intel.test.js test/workflow-fixes.test.js test/dec14-fixes.test.js test/promoted-report.test.js test/dec15-fixes.test.js test/test-level.test.js test/photo-base-ignore.test.js test/listings2-schedule.test.js test/throughput.test.js test/power-cord-box.test.js test/wallboard.test.js
       - name: Listings2 phone checks (390 px)
         run: npx playwright test --config=playwright.listings2.config.js --trace off
         env:
@@ -81,6 +81,17 @@ jobs:
         run: npx playwright test --config=playwright.throughput.config.js --trace off
         env:
           CI: true
+      - name: Team Wallboard browser checks (390x844 and 1920x1080)
+        run: npx playwright test --config=playwright.wallboard.config.js --trace off
+        env:
+          CI: true
+      - name: Upload Team Wallboard screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallboard-screenshots
+          if-no-files-found: ignore
+          path: test-results/wallboard-shots
       - name: Upload phone UI screenshots
         if: failure()
         uses: actions/upload-artifact@v4
