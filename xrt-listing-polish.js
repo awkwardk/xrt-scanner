@@ -101,7 +101,7 @@ function dropSkuIdentifiers(spec, sku, customSku) {
 
 var ACCESSORY_TYPE_RE = /\b(switch(?:es)?|firewalls?|desktops?|workstations?|servers?|dock(?:s|ing)?(?:\s+stations?)?|port replicators?|scanners?|barcode|speakers?|soundbars?|sound\s*bars?|subwoofers?|laptops?|notebooks?|chromebooks?|macbooks?|netbooks?|printers?|monitors?|projectors?|thin clients?|label makers?|routers?|access points?|cameras?|tablets?)\b/i;
 var ACC_KEYS = [
-  { key: 'power', label: 'Power supply / adapter', short: 'power supply', box: 'Power supply/adapter included' },
+  { key: 'power', label: 'Power supply / adapter', short: 'power supply', box: 'Power cord / AC adapter included' },
   { key: 'cables', label: 'Cables / wires', short: 'cables and wires', box: 'Cables/wires included' }
 ];
 /** Docks, scanners, speakers, laptops, printers and similar: the items that normally ship with a power supply and cables. */
@@ -333,10 +333,14 @@ function compareAccessories(record, seen) {
       return;
     }
     if (st.from[a.key] === 'notes') return;                              // the notes already say it: no photo argument
+    // An older stored reading counted a power cord as "cables", not "power": with a cable in the photo it cannot say the ticked power item is missing.
+    if (a.key === 'power' && st.power === true && sv === false && seen.power_rule !== 'any_cord' && seen.cables === true) return;
     if (st[a.key] === true && sv === false) out.push((a.key === 'power' ? powerLabel(record) : a.label) + ' is ticked as included, but the first photo does not show one.');
     if (st[a.key] === false && sv === true) {
       // the cable in the photo is attached to the item, or What's Included already lists it: not a mismatch
       if (a.key === 'cables' && (listedAsIncluded(html, 'cables') || cableAttached(record))) return;
+      // an older stored reading counted the power cord as "cables": with the power box ticked, that cable may be the power cord
+      if (a.key === 'cables' && seen.power_rule !== 'any_cord' && st.power === true) return;
       out.push((a.key === 'power' ? powerLabel(record) : a.label) + ' is unticked, but the first photo shows one.');
     }
   });
@@ -346,7 +350,9 @@ function accessoryPrompt(record) {
   return [
     'Look only at this one photo. It is the first photo of an eBay listing and shows everything that is included.',
     'Answer with JSON only: {"power": true|false|null, "cables": true|false|null, "other": "short list of other accessories shown, or empty"}.',
-    '"power" = a power supply, AC adapter or charger is visible in the photo. "cables" = a cable, cord or wire is visible (speaker wires, USB, Ethernet, power cords count).',
+    '"power" = any power item is visible in the photo: a power cord, AC cable, a power cord attached to the item, a power brick, an AC adapter or a charger. All of these count the same.',
+    '"cables" = a cable, cord or wire that is not a power item is visible (speaker wires, USB, Ethernet, video, audio). A power cord or AC cable never counts as "cables".',
+    'A data or signal cable attached to the item (a scanner or speaker lead) still counts as "cables".',
     'Use null only if the photo is too unclear to tell. Do not guess from what such items usually come with.',
     PHOTO_STAND_RULE
   ].join('\n');
@@ -354,7 +360,8 @@ function accessoryPrompt(record) {
 function parseAccessoryReading(data) {
   if (!data || typeof data !== 'object') return null;
   function tri(v) { return v === true ? true : v === false ? false : null; }
-  return { power: tri(data.power), cables: tri(data.cables), other: str(data.other).slice(0, 160) };
+  // power_rule marks a reading made with today's prompt, where any power cord counts as "power" (older readings counted power cords as "cables")
+  return { power: tri(data.power), cables: tri(data.cables), other: str(data.other).slice(0, 160), power_rule: 'any_cord' };
 }
 
 // ───────────────────────── 3b. every description has a Condition section ─────────────────────────

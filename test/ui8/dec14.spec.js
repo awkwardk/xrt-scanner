@@ -29,6 +29,8 @@ test('accessories: the first-photo mismatch shows on the card; the sheet has the
   await expect(c).toContainText('Accessories do not match the first photo');
   await c.locator('[data-edit="offered"]').click();
   await expect(page.locator('#accp')).not.toBeChecked();
+  await expect(page.locator('label:has(#accp)')).toHaveText('Power cord / AC adapter included');
+  await expect(page.locator('#accphelp')).toHaveText('Check if a power cable, AC power brick/adapter, or attached cord is included.');
   await expect(page.locator('#accc')).toBeChecked();
   await expect(page.locator('.err')).toContainText('first photo does not show one');
   // Cancel: nothing changes

@@ -753,7 +753,8 @@ var CLIENT = String(function () {
     var warn = a.check && a.check.status === 'mismatch' && !a.check.confirmed ? '<div class="err">' + a.check.mismatches.map(esc).join(' ') + ' The first photo shows everything included.</div>' : '';
     var note = a.confirmed ? '' : '<div class="small">Not confirmed yet. Saving here confirms both boxes: an unticked box is stated as not included.</div>';
     return '<label>Included accessories (the first photo shows everything included)</label>' + warn + note
-      + '<label><input type="checkbox" id="accp"' + (a.power === true ? ' checked' : '') + '> Power supply/adapter included</label>'
+      + '<label><input type="checkbox" id="accp"' + (a.power === true ? ' checked' : '') + '> Power cord / AC adapter included</label>'
+      + '<div class="small" id="accphelp">Check if a power cable, AC power brick/adapter, or attached cord is included.</div>'
       + '<label><input type="checkbox" id="accc"' + (a.cables === true ? ' checked' : '') + '> Cables/wires included</label>'
       + '<label for="acco">Other accessories</label><input id="acco" maxlength="120" value="' + esc(a.other || '') + '">'
       + '<button type="button" id="accsave">Save these boxes</button><div class="small">Saving the other fields never confirms the boxes. Only this button, or changing a box, does.</div>';
