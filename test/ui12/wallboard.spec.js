@@ -115,7 +115,7 @@ test('refresh every 60 seconds updates numbers and fills in place: no reload, no
     await expect(page.locator('#m-listed .count')).toHaveText('130 / 100');
     expect(await fillPct(page, 'processed')).toBe('100%');
     expect(await fillPct(page, 'listed')).toBe('100%');
-    await expect(page.locator('#m-processed')).toHaveClass(/met/);
+    await expect(page.locator('#m-processed')).toHaveClass(/(^|\s)met(\s|$)/);
     expect(await boxes(page)).toEqual(before);
     // a failed refresh keeps the last numbers and says so, without moving anything
     fail = true;
@@ -129,7 +129,7 @@ test('refresh every 60 seconds updates numbers and fills in place: no reload, no
     await page.clock.fastForward(60000);
     await expect(page.locator('#m-processed .count')).toHaveText('5 / 15');
     await expect(page.locator('#stale')).toBeHidden();
-    await expect(page.locator('#m-processed')).not.toHaveClass(/met/);
+    await expect(page.locator('#m-processed')).not.toHaveClass(/(^|\s)met(\s|$)/);
     expect(await boxes(page)).toEqual(before);
     // no hours today: the pace block is hidden completely
     answer = payload({ perHourToday: null });

@@ -72,9 +72,6 @@ jobs:
         run: npx playwright test --config=playwright.wallboard.config.js --trace off
         env:
           CI: true
-      - name: TEMP print wallboard screenshots for the PR description (removed in the next commit)
-        if: always()
-        run: for f in test-results/wallboard-shots/*.png; do echo "SHOT $f"; base64 -w0 "$f"; echo; echo "ENDSHOT"; done
       - name: Upload Team Wallboard screenshots
         if: always()
         uses: actions/upload-artifact@v4
