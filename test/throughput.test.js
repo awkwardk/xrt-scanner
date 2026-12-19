@@ -99,10 +99,10 @@ test('listed day is listed_at, else published_at, and only with an ebay_item_id'
   assert.equal(T.processedAtOf({ meta: {}, generatedAt: C }), C);
 });
 
-test('quota: listed this week against 100 and 70 (constants), reusing the profit LIST_TARGET', function () {
+test('quota: listed this week against the one weekly target of 100 (14.3 a day, 100 over 7 days)', function () {
   const r = build(fixed());
-  assert.equal(T.WEEK_QUOTA_BACKLOG, 100); assert.equal(T.DAILY_TARGET, profit.LIST_TARGET); assert.equal(T.WEEK_QUOTA_STEADY, 70);
-  assert.deepEqual(r.quota, { weekStart: '2026-12-14', listed: 3, backlog: { target: 100, left: 97, met: false }, steady: { target: 70, perDay: 10, left: 67, met: false } });
+  assert.equal(T.WEEK_QUOTA_BACKLOG, undefined, 'no 100 backlog quota any more'); assert.equal(T.DAILY_TARGET, 14.3); assert.equal(T.WEEK_QUOTA_STEADY, 100);
+  assert.deepEqual(r.quota, { weekStart: '2026-12-14', listed: 3, steady: { target: 100, perDay: 14.3, left: 97, met: false } });
 });
 
 test('funnel: processed not listed split by effectiveStatus, listed, sold, hidden counted separately', function () {
@@ -342,7 +342,7 @@ test('fix 1: a scheduled listing whose time has passed is listed on the day it w
   const r = build(withScheduled()), d = byDate(r.daily);
   assert.equal(d['2026-12-15'].listed, 2, '3182 (hidden, listed) plus 3192 which went live on the 15th at 17:00Z');
   assert.equal(d['2026-12-11'].listed, 0, 'the day 3192 was scheduled is not its listed day');
-  assert.equal(r.weekly[7].listed, 4); assert.equal(r.quota.listed, 4); assert.equal(r.quota.backlog.left, 96); assert.equal(r.quota.steady.left, 66);
+  assert.equal(r.weekly[7].listed, 4); assert.equal(r.quota.listed, 4); assert.equal(r.quota.backlog, undefined); assert.equal(r.quota.steady.left, 96);
   // before it went live (the 15th, noon UTC) it was still scheduled and stuck
   const early = build(withScheduled(), Date.parse('2026-12-15T12:00:00Z'));
   assert.equal(early.stuck.items.filter(function (x) { return x.sku === '3192'; }).length, 1);
@@ -512,16 +512,16 @@ test('planner: days left in the week (today included), items per hour from days 
   const mon = build(fixed(), MON).planner, thu = build(fixed()).planner, sun = build(fixed(), SUN).planner;
   assert.deepEqual([mon.daysLeft, thu.daysLeft, sun.daysLeft], [7, 4, 1]);
   assert.equal(thu.itemsPerHour, 0.4, 'processed 2 on 12-16 (6 h) and 2 on 12-17 (4 h): 4 over 10 hours; the 0-hour day is left out'); assert.equal(thu.hoursDays, 2); assert.equal(thu.hoursTotal, 10);
-  assert.equal(thu.need70PerDay, 16.8, '67 still to list over 4 days = 16.75, rounded up to a tenth'); assert.equal(thu.need100PerDay, 24.3);
-  assert.equal(sun.need70PerDay, 67); assert.equal(mon.need70PerDay, 9.9, '69 over 7 days, rounded up to a tenth');
+  assert.equal(thu.need70PerDay, 24.3, '97 still to list over 4 days = 24.25, rounded up to a tenth'); assert.equal(thu.need100PerDay, undefined, 'no second target');
+  assert.equal(sun.need70PerDay, 97); assert.equal(mon.need70PerDay, 14.2, '99 over 7 days, rounded up to a tenth');
   const noHours = build(tmp()).planner; assert.equal(noHours.itemsPerHour, null); assert.equal(noHours.hoursDays, 0); assert.ok(/No hours entered/.test(noHours.hoursNote));
   // suggestion math (the same function the page runs)
-  let g = PG.planSuggestion(thu, '4'); assert.deepEqual([g.hours, g.process, g.list70, g.list100], [4, 2, 17, 25]); assert.ok(/Process about 2 items/.test(g.lines[0]) && /List about 17/.test(g.lines[1]));
+  let g = PG.planSuggestion(thu, '4'); assert.deepEqual([g.hours, g.process, g.list70, g.list100], [4, 2, 25, undefined]); assert.ok(/Process about 2 items/.test(g.lines[0]) && /List about 25/.test(g.lines[1]) && /pace for 100 this week/.test(g.lines[1]));
   g = PG.planSuggestion(thu, 8); assert.equal(g.process, 3);
-  g = PG.planSuggestion(noHours, 6); assert.equal(g.process, null); assert.ok(/no items-per-hour yet and no estimate/.test(g.lines[0]) && /list 10 today/.test(g.lines[0]), 'daily target, no guess');
+  g = PG.planSuggestion(noHours, 6); assert.equal(g.process, null); assert.ok(/no items-per-hour yet and no estimate/.test(g.lines[0]) && /list 14.3 today/.test(g.lines[0]), 'daily target, no guess');
   ['', 'abc', '0', '-3', null, undefined].forEach(function (x) { const z = PG.planSuggestion(thu, x); assert.equal(z.hours, 0); assert.equal(z.process, null); assert.ok(/Pick the hours/.test(z.lines[0])); });
   assert.equal(PG.planSuggestion(thu, 99).hours, 16, 'capped at 16 hours');
-  const met = build(dirWith([[3186, none]], { listedMonday: 70 })).planner; g = PG.planSuggestion(met, 4); assert.equal(met.need70PerDay, 0); assert.ok(/already at 70 listed/.test(g.lines.join(' ')));
+  const met = build(dirWith([[3186, none]], { listedMonday: 100 })).planner; g = PG.planSuggestion(met, 4); assert.equal(met.need70PerDay, 0); assert.ok(/already at 100 listed/.test(g.lines.join(' ')));
 });
 
 test('planner groups: oldest stuck, Kendall to set price, Ready, Ready for Kendall, with counts and top SKUs by days waiting; scheduled, hidden and protected are left out', function () {
@@ -536,18 +536,18 @@ test('planner groups: oldest stuck, Kendall to set price, Ready, Ready for Kenda
 
 test('pace to target: Monday (no full day), midweek and Sunday, never a divide by zero, and the status words', function () {
   const mon = build(fixed(), MON).projection;
-  assert.deepEqual([mon.daysPassed, mon.daysLeft, mon.listedSoFar, mon.listedToday, mon.pace, mon.paceBasis, mon.paceUsed], [0, 7, 1, 1, null, 'target', 10]);
-  assert.equal(mon.projectedEnd, 70, 'the daily target is used when no full day has passed'); assert.equal(mon.steady.status, 'on pace'); assert.equal(mon.backlog.status, 'behind'); assert.ok(/No full day has passed/.test(mon.note));
+  assert.deepEqual([mon.daysPassed, mon.daysLeft, mon.listedSoFar, mon.listedToday, mon.pace, mon.paceBasis, mon.paceUsed], [0, 7, 1, 1, null, 'target', 14.3]);
+  assert.equal(mon.projectedEnd, 100.1, 'the daily target of 14.3 is used when no full day has passed (7 x 14.3)'); assert.equal(mon.steady.status, 'on pace'); assert.equal(mon.backlog, undefined); assert.ok(/No full day has passed/.test(mon.note));
   const thu = build(fixed()).projection;
   assert.deepEqual([thu.daysPassed, thu.daysLeft, thu.listedSoFar, thu.pace, thu.paceBasis, thu.projectedEnd], [3, 4, 3, 1, 'actual', 7]);
-  assert.deepEqual([thu.steady.left, thu.steady.perDayNeeded, thu.steady.status, thu.backlog.left, thu.backlog.perDayNeeded, thu.backlog.status], [67, 16.8, 'behind', 97, 24.3, 'behind']);
+  assert.deepEqual([thu.steady.target, thu.steady.left, thu.steady.perDayNeeded, thu.steady.status], [100, 97, 24.3, 'behind']); assert.equal(thu.backlog, undefined);
   const sun = build(fixed(), SUN).projection;
-  assert.deepEqual([sun.daysPassed, sun.daysLeft, sun.pace, sun.projectedEnd, sun.steady.perDayNeeded], [6, 1, 0.5, 3.5, 67]);
+  assert.deepEqual([sun.daysPassed, sun.daysLeft, sun.pace, sun.projectedEnd, sun.steady.perDayNeeded], [6, 1, 0.5, 3.5, 97]);
   // met, and on pace by actual pace
-  assert.equal(build(dirWith([[3186, none]], { listedMonday: 70 })).projection.steady.status, 'met');
-  assert.equal(build(dirWith([[3186, none]], { listedMonday: 70 })).projection.steady.perDayNeeded, 0);
+  assert.equal(build(dirWith([[3186, none]], { listedMonday: 100 })).projection.steady.status, 'met');
+  assert.equal(build(dirWith([[3186, none]], { listedMonday: 100 })).projection.steady.perDayNeeded, 0);
   const brisk = build(dirWith([[3186, none]], { listedMonday: 30 }), Date.parse('2026-12-15T20:00:00Z')).projection;     // Tue: 30 in 1 full day -> 30 a day
-  assert.equal(brisk.pace, 30); assert.equal(brisk.steady.status, 'on pace'); assert.equal(brisk.backlog.status, 'on pace');
+  assert.equal(brisk.pace, 30); assert.equal(brisk.steady.status, 'on pace');
   // empty data on every weekday: all finite, no NaN or Infinity anywhere in the answer
   for (let k = 0; k < 7; k++) { const r = build(tmp(), Date.parse('2026-12-14T20:00:00Z') + k * 86400000); finiteDeep(r, 'day' + k); }
   finiteDeep(build(fixed(), MON), 'mon'); finiteDeep(build(fixed(), SUN), 'sun');
@@ -556,16 +556,16 @@ test('pace to target: Monday (no full day), midweek and Sunday, never a divide b
 test('daily report: the numbers for a chosen day, the comparison, and the copy text', function () {
   const r = build(fixed()), rep = byDate(r.reports, 'date')['2026-12-16'];
   assert.equal(r.reports.length, 14); assert.equal(r.reports[13].date, TODAY);
-  assert.deepEqual([rep.dayName, rep.processed, rep.listed, rep.soldUnits, rep.soldLines, rep.hours, rep.perHour, rep.stillWaiting, rep.avg7Processed, rep.avg7Listed, rep.listTarget], ['Wed', 2, 1, 4, 3, 6, 0.33, 1, 0.9, 0.3, 10]);
+  assert.deepEqual([rep.dayName, rep.processed, rep.listed, rep.soldUnits, rep.soldLines, rep.hours, rep.perHour, rep.stillWaiting, rep.avg7Processed, rep.avg7Listed, rep.listTarget], ['Wed', 2, 1, 4, 3, 6, 0.33, 1, 0.9, 0.3, 14.3]);
   assert.equal(rep.text, [
     'XRT daily report: Wed 2026-12-16 (Pacific)',
     'Processed (everyone): 2 (7-day average 0.9, 1.1 above the average)',
-    'Listed: 1 (target 10 a day, 9 short; 7-day average 0.3)',
+    'Listed: 1 (target 14.3 a day, 13.3 short; 7-day average 0.3)',
     'Sold: 4 units on 3 order lines',
     'Hours: 6, 0.33 items per hour',
     'Still waiting from that day: 1',
     'Stuck now: 6 items processed and not listed, oldest 7 days',
-    'Pace this week: 3 listed so far, on track for about 7 by Sunday. For 70 that is behind (need 16.8 a day); for 100 it is behind (need 24.3 a day).',
+    'Pace this week: 3 listed so far, on track for about 7 by Sunday. For 100 that is behind (need 24.3 a day).',
     'Counts are everyone: the app does not record who processed an item.'].join('\n'));
   const none14 = byDate(r.reports, 'date')['2026-12-14'];
   assert.equal(none14.hours, null); assert.equal(none14.perHour, null); assert.ok(/Hours: not entered/.test(none14.text));
@@ -579,12 +579,12 @@ test('daily report: the numbers for a chosen day, the comparison, and the copy t
 test('charts: the chart data is the table data, and the SVG draws exactly those numbers (target line on the daily listed chart)', function () {
   const r = build(fixed());
   assert.deepEqual(r.charts.daily.labels, r.daily.map(function (x) { return x.date; })); assert.deepEqual(r.charts.daily.processed, r.daily.map(function (x) { return x.processed; }));
-  assert.deepEqual(r.charts.daily.listed, r.daily.map(function (x) { return x.listed; })); assert.deepEqual(r.charts.daily.sold, r.daily.map(function (x) { return x.soldUnits; })); assert.equal(r.charts.daily.target, 10);
+  assert.deepEqual(r.charts.daily.listed, r.daily.map(function (x) { return x.listed; })); assert.deepEqual(r.charts.daily.sold, r.daily.map(function (x) { return x.soldUnits; })); assert.equal(r.charts.daily.target, 14.3);
   assert.deepEqual(r.charts.weekly.labels, r.weekly.map(function (x) { return x.weekStart; })); assert.deepEqual(r.charts.weekly.listed, r.weekly.map(function (x) { return x.listed; })); assert.equal(r.charts.weekly.target, undefined);
-  const svg = PG.barChartSvg({ labels: r.charts.daily.labels, values: r.charts.daily.listed, title: 'Listed', target: 10 });
+  const svg = PG.barChartSvg({ labels: r.charts.daily.labels, values: r.charts.daily.listed, title: 'Listed', target: 14.3 });
   const bars = [...svg.matchAll(/<rect class="bar"[^>]*data-label="([^"]+)" data-v="([^"]+)"/g)];
   assert.equal(bars.length, 14); assert.deepEqual(bars.map(function (m) { return +m[2]; }), r.daily.map(function (x) { return x.listed; })); assert.deepEqual(bars.map(function (m) { return m[1]; }), r.charts.daily.labels);
-  assert.ok(svg.indexOf('class="target"') > 0 && /target 10/.test(svg), 'the 10 a day line'); assert.ok(/<title>2026-12-16: 1<\/title>/.test(svg), 'hover value');
+  assert.ok(svg.indexOf('class="target"') > 0 && /target 14\.3/.test(svg), 'the 14.3 a day line'); assert.ok(/<title>2026-12-16: 1<\/title>/.test(svg), 'hover value');
   // bar heights are in proportion to the numbers
   const hs = [...svg.matchAll(/<rect class="bar"[^>]*height="([\d.]+)"[^>]*data-v="(\d+)"/g)].map(function (m) { return [+m[1], +m[2]]; });
   hs.filter(function (x) { return x[1] > 0; }).forEach(function (x) { assert.ok(Math.abs(x[0] / x[1] - hs.filter(function (y) { return y[1] > 0; })[0][0] / hs.filter(function (y) { return y[1] > 0; })[0][1]) < 0.7, 'same scale'); });
@@ -602,11 +602,11 @@ test('charts: the chart data is the table data, and the SVG draws exactly those 
 test('bottleneck: the sentence, the rule that picked it, and the link', function () {
   const kindOf = function (d, now) { return build(d, now).bottleneck; };
   // rule 1: nothing waiting
-  let b = kindOf(tmp()); assert.equal(b.kind, 'process_more'); assert.equal(b.anchor, 'sec-quota'); assert.ok(/processing is the slowdown: 0 listed this week, need 70 more for 70/.test(b.text));
-  b = kindOf(dirWith([], { listedMonday: 70 })); assert.equal(b.kind, 'clear'); assert.ok(/listing is not behind pace/.test(b.text));
+  let b = kindOf(tmp()); assert.equal(b.kind, 'process_more'); assert.equal(b.anchor, 'sec-quota'); assert.ok(/processing is the slowdown: 0 listed this week, need 100 more for 100/.test(b.text));
+  b = kindOf(dirWith([], { listedMonday: 100 })); assert.equal(b.kind, 'clear'); assert.ok(/listing is not behind pace/.test(b.text));
   // rule 2: Ready items waiting and listing behind pace (the main fixture)
   b = kindOf(fixed()); assert.equal(b.kind, 'listing_behind'); assert.equal(b.anchor, 'sec-stuck');
-  assert.equal(b.text, 'Listing is behind pace: 3 listed this week, need 67 more for 70 (16.8 a day for the 4 days left). 1 item is Ready to list.');
+  assert.equal(b.text, 'Listing is behind pace: 3 listed this week, need 97 more for 100 (24.3 a day for the 4 days left). 1 item is Ready to list.');
   // rule 3: the biggest of Kendall price, Ready for Kendall, Needs attention; a tie goes Kendall price, Ready for Kendall, Needs attention
   const rfk = function (r) { r.l2 = { stage: L.STAGES.RFK }; };
   const held = function (r) { r.l2 = { stage: L.STAGES.RFK }; delete r.listing.price_override; r.listing.price_needs_kendall = { text: 'x' }; };
@@ -615,7 +615,7 @@ test('bottleneck: the sentence, the rule that picked it, and the link', function
   b = kindOf(dirWith([[3185, rfk], [3183, none], [3181, none], [3188, none]])); assert.equal(b.kind, 'needs_attention'); assert.equal(b.text, 'The biggest group waiting is Needs attention (3), oldest 1 day.');
   b = kindOf(dirWith([[3185, held]])); assert.equal(b.kind, 'kendall_price', 'one held item is 1 in Kendall price and 1 in Ready for Kendall: a tie goes to Kendall price'); assert.equal(b.anchor, 'sec-held'); assert.equal(b.text, '1 item waits for Kendall to set price, oldest 1 day.');
   // rule 4: only Ready items, and listing is not behind
-  b = kindOf(dirWith([[3186, none]], { listedMonday: 70 })); assert.equal(b.kind, 'ready'); assert.ok(/1 item is Ready to list, oldest 1 day\. Nothing else is holding them\./.test(b.text));
+  b = kindOf(dirWith([[3186, none]], { listedMonday: 100 })); assert.equal(b.kind, 'ready'); assert.ok(/1 item is Ready to list, oldest 1 day\. Nothing else is holding them\./.test(b.text));
   // Ready items but on pace is NOT rule 2; Ready items and behind pace is
   assert.equal(kindOf(dirWith([[3186, none]])).kind, 'listing_behind');
   // every answer explains itself and a scheduled item is not "waiting"
