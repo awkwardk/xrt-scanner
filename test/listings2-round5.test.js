@@ -19,7 +19,9 @@ test('item 6: model numbers (HP 87X, 58A, 3000X, CF287X) are never lot counts; e
   });
   assert.equal(desc('lot of 5 monitors'), 5);
   assert.equal(note('pack of 10 cables'), 10);
-  assert.equal(note('qty 4 phones'), 4);
+  // Changed on purpose (multi-quantity fix): "qty 4" is eBay Quantity 4, not a lot; with lot words it still is one.
+  assert.equal(note('qty 4 phones'), 0);
+  assert.equal(note('qty 4 phones, sold as a lot'), 4);
   assert.equal(note('6-pack of mice'), 6);
   assert.equal(note('(6) pack of keyboards'), 6);
   assert.equal(desc('4 x Dell monitors'), 4);
