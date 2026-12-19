@@ -65,6 +65,9 @@ for (const size of [['phone', PHONE], ['desktop', DESKTOP]]) {
     const text = await page.locator('body').innerText();
     expect(text).not.toMatch(/\$|profit|revenue|labor|wage|reese|kendall/i);
     await noSideways(page);
+    // glanceable: the whole board fits on one screen, no vertical scrolling either
+    const tall = await page.evaluate(function () { return { sh: document.documentElement.scrollHeight, ch: document.documentElement.clientHeight }; });
+    expect(tall.sh, 'fits on one screen').toBeLessThanOrEqual(tall.ch + 1);
     // the thermometers are big: at least a quarter of the screen tall
     const tube = await page.locator('#m-processed .tube').boundingBox();
     expect(tube.height).toBeGreaterThan(size[1].height * 0.2);
